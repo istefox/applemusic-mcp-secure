@@ -38,13 +38,13 @@ The names must match the job names in `.github/workflows/test.yml`. If a job is 
 
 Before adding an action to a workflow, add it to the list, together with any action it calls. Otherwise the run fails.
 
-`test.yml` is active.
+`test.yml` is active. Its `pytest on macOS (Python 3.12)` job runs on a standard GitHub-hosted runner and is not a required check.
 
 ## Pinned build tools
 
 These live in the repository, not in the GitHub settings.
 
-- **uv.** Every `setup-uv` step sets `version` and `checksum`. The checksum is the SHA-256 of `uv-x86_64-unknown-linux-gnu.tar.gz` in that uv release. Change both together.
+- **uv.** Every `setup-uv` step sets `version` and `checksum`. The checksum is the SHA-256 of the release archive the runner downloads: `uv-x86_64-unknown-linux-gnu.tar.gz` on Linux, `uv-aarch64-apple-darwin.tar.gz` in the macOS job. Change version and checksums together.
 - **Lockfile.** The `pytest` jobs use `--locked`, so they fail when `uv.lock` does not match `pyproject.toml`. `fresh-install` and `mcp-2x` resolve without the lockfile on purpose.
 - **Release build.** `publish.yml` builds without a cache and takes the build backend and its dependencies from `build-constraints.txt`, with hashes. To update them, edit `build-constraints.in` and run the command in the header of `build-constraints.txt` with `--upgrade`.
 - **PyPI publish action.** `publish.yml` pins a newer release of `pypa/gh-action-pypi-publish` than upstream.

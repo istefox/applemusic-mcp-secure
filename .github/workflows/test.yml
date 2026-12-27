@@ -53,6 +53,41 @@ jobs:
         # macOS-only branches aren't exercised here, so this is a floor, not 100%.
         run: uv run --locked pytest tests/ -q --tb=short --cov=applemusic_mcp --cov-report=term-missing
 
+  macos:
+    name: pytest on macOS (Python 3.12)
+    # Standard Apple silicon runner, free on public repositories. Never a
+    # "-large" or "-xlarge" label: those are billed.
+    runs-on: macos-26
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # Bump the two together: the checksum is the SHA-256 of that release's
+          # uv-aarch64-apple-darwin.tar.gz, the archive this runner downloads.
+          version: "0.14.0"
+          checksum: "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1"
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install project
+        run: uv sync --locked --all-extras --dev --managed-python --python 3.12
+
+      - name: Run tests + coverage
+        # The default pytest options leave out the slow and live tests, and
+        # TEST_API / TEST_UI stay unset: no account and no real app is used.
+        run: uv run --locked pytest tests/ -q -rs --tb=short --cov=applemusic_mcp --cov-report=term-missing
+
+      - name: Check version numbers
+        run: uv run --locked python scripts/check_versions.py
+
   fresh-install:
     name: fresh pip install (unpinned resolution)
     runs-on: ubuntu-latest
