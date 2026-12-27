@@ -2,6 +2,8 @@
 web API delete removes all of them. Removing one copy must keep the others.
 Fix and tests ported from zongwei-tang's fork (d920f9e3)."""
 
+import pytest
+
 from applemusic_mcp import amp_api, server
 
 
@@ -32,6 +34,7 @@ def _playlist(monkeypatch, entries, after_add=None):
 IDOL = {"relationship_id": "i.X", "name": "Idol", "artist": "YOASOBI", "catalog_id": "1"}
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_removing_one_copy_keeps_the_others(monkeypatch):
     other = {"relationship_id": "i.Y", "name": "Blue", "artist": "YOASOBI", "catalog_id": "2"}
     state = _playlist(monkeypatch, [IDOL, other, dict(IDOL), dict(IDOL)])
@@ -42,6 +45,7 @@ def test_removing_one_copy_keeps_the_others(monkeypatch):
     assert "other track(s) also matched" not in out  # copies aren't "other tracks"
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_single_copy_needs_no_restore(monkeypatch):
     state = _playlist(monkeypatch, [IDOL])
     out = server._playlist_remove_api("T", "Idol")
@@ -49,12 +53,14 @@ def test_single_copy_needs_no_restore(monkeypatch):
     assert state["adds"] == [] and state["tracks"] == []
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_failed_restore_is_reported_not_hidden(monkeypatch):
     _playlist(monkeypatch, [IDOL, dict(IDOL)], after_add="nothing lands")
     out = server._playlist_remove_api("T", "Idol")
     assert out.startswith("Warning:") and "left 0 in the playlist" in out
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_distinct_other_matches_still_noted(monkeypatch):
     a = {"relationship_id": "i.A", "name": "Love", "artist": "X", "catalog_id": "1"}
     b = {"relationship_id": "i.B", "name": "Love Song", "artist": "X", "catalog_id": "2"}

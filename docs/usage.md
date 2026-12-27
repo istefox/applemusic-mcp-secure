@@ -21,3 +21,24 @@ Just talk to your assistant:
 - **Apple Music Replay**, your yearly listening recap: `library(action="replay")` shows the latest year's top songs with play counts and its Replay playlist. Add `year="2018"` or `year="all-time"` for other periods (`year="list"` shows which you have), and `types="albums"`, `"artists"` or `"all"` for the other top lists. Signed in, JSON and CSV include `rank`, `plays`, `minutes` and `replay`, and `library(action="replay", replay_action="add")` adds every Replay playlist to your library (or one, with `year=`) and skips ones already there. Without the sign-in (or at `--level music`), the recap reads the Replay playlists you added to Music.app from Replay: Your Top Music on the Home page: top songs in rank order for those years and All Time, without play counts or album and artist lists.
 - **URL playback** handles albums, playlists, and songs: `playback(action="play", url="https://music.apple.com/...")`.
 - **Storefronts:** catalog actions take an optional `storefront` (for example `storefront="it"`) to query other regions without changing your default.
+
+## Not in this release
+
+[This fork only reads](../README.md#read-only-in-this-fork) for now. The operations below stay excluded even when creating playlists and adding songs become available. They are refused at every permission level, and no setting turns them on. The reply is always "This operation is excluded from this release. Perform it manually in Music.app."
+
+| Area | Excluded | Do this instead |
+|---|---|---|
+| Playlists and folders | Delete, rename | Use Music.app |
+| Songs in a playlist | Remove, `add` with `replace` | Use Music.app |
+| Sorting | `sort` with `in_place=True` | View it sorted: `playlist(action="tracks", sort_by=…)` |
+| Copying | `copy`, because repairing a failed copy deletes tracks | Use Music.app |
+| Folders | `move`, into a folder or out of one, and `create` with both a name and a folder | Use Music.app |
+| Library | Remove songs | Use Music.app |
+| Ratings | Love, dislike, set and clear, for songs and artists. `rate_action="get"` still reads | Use Music.app |
+| Local data | `clear-tracks`, `clear-exports`, `clear-audit-log`, `snapshot delete`, `logout`, `reset` | `applemusic-mcp logout` or `applemusic-mcp reset` in a terminal, see [Deleting local data](configuration.md#deleting-local-data) |
+
+Preview options such as `dry_run` don't change the answer. Old exports are no longer deleted when a new one is written, so that folder can grow: delete the files you don't need by hand. Likewise, a library baseline is never replaced, and an old change record is never dropped to make room for a new one.
+
+Adding songs will follow the same rule: if it stops halfway, the ones already added stay. Nothing is removed to undo it: check the playlist and correct it in Music.app.
+
+**When an operation can come back.** Each one is considered separately. It needs a reviewed specification, explicit approval, an exact check of the target, safe handling of a partial failure, a redacted audit record and independent tests of what is sent. Two of the fork's work items come first: #2 for sorting built-in playlists, and #3 for targets that are incomplete or ambiguous. Finishing them enables nothing by itself. Local deletion needs its own review of ownership, consent and recovery.

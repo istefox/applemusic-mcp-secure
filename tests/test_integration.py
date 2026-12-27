@@ -19,6 +19,8 @@ from pathlib import Path
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
+import pytest
+
 from applemusic_mcp import applescript as asc
 from applemusic_mcp import auth
 
@@ -112,6 +114,7 @@ def test_partial_matching_track_removal(monkeypatch):
     assert success and "Removed" in result, f"Partial track name removal failed: {result}"
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_array_removal(monkeypatch):
     """Test removing multiple tracks at once (comma-separated)."""
     print("\n" + "=" * 80)

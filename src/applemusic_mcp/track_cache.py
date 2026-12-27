@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
+from . import destructive
 from .redaction import get_logger
 
 logger = get_logger(__name__)
@@ -23,9 +24,7 @@ def get_cache_dir() -> Path:
     """Get cache directory (env-overridable; see paths.cache_dir)."""
     from . import paths
 
-    cache_dir = paths.cache_dir()
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir
+    return paths.ensure_root(paths.cache_dir(), "cache")
 
 
 def _normalize_name_key(name: str, artist: str = "") -> str:
@@ -304,16 +303,19 @@ class TrackCache:
 
     def clear(self) -> None:
         """Clear entire cache (for testing/maintenance)."""
+        destructive.deny()
         self._cache = {"tracks": {}, "albums": {}, "name_index": {}}
         self._save()
 
     def clear_tracks(self) -> None:
         """Clear only track cache."""
+        destructive.deny()
         self._cache["tracks"] = {}
         self._save()
 
     def clear_albums(self) -> None:
         """Clear only album cache."""
+        destructive.deny()
         self._cache["albums"] = {}
         self._save()
 

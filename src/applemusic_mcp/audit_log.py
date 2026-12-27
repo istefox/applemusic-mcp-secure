@@ -34,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from . import redaction
+from . import destructive, redaction
 
 try:
     import fcntl
@@ -344,8 +344,7 @@ def get_audit_log_path() -> Path:
     """Get the audit log file path (env-overridable; see paths.cache_dir)."""
     from . import paths
 
-    log_dir = paths.cache_dir()
-    log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    log_dir = paths.ensure_root(paths.cache_dir(), "cache")
     return log_dir / "audit_log.jsonl"
 
 
@@ -589,6 +588,7 @@ def clear_audit_log() -> bool:
     Returns:
         True only if nothing is left, False if any file couldn't be deleted.
     """
+    destructive.deny()
     try:
         log_path = get_audit_log_path()
         if not log_path.parent.exists():

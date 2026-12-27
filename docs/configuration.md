@@ -15,3 +15,30 @@ Four engines back the server. **Native** drives the local Music.app on macOS via
 **Browser (Chrome web player) features** — cross-platform playback + the Up Next queue — need Google Chrome plus Playwright. Off macOS, Playwright is installed by default; **on macOS it's an opt-in extra** (`pip install 'applemusic-mcp[browser]'`) since Safari sign-in + native Music.app playback already cover the Mac. After installing, run the one-time browser download (`playwright install chromium`, or `uvx --from applemusic-mcp playwright install chromium`). The bundled Chromium can't decode Apple's DRM, so a real Chrome install is required, and these features open a local Chrome window (not for headless servers). You don't sign in twice: the web player authorizes off your existing sign-in (the Safari-harvested or developer token is bridged into its profile automatically), so on macOS a single `login` covers the API, native playback, *and* the Chrome web player/queue.
 
 **From source:** `git clone … && pip install -e .`, then point the config `command` at `<repo>/venv/bin/applemusic-mcp` or use `python -m applemusic_mcp`.
+
+## Deleting local data
+
+Only the command line deletes local data. The MCP server can't.
+
+- `applemusic-mcp logout` signs out.
+- `applemusic-mcp reset --force` deletes the sign-ins and `config.json`, and keeps your `.p8` key.
+- `applemusic-mcp reset --all --force` deletes everything below, including the `.p8`. Apple lets you download a key only once.
+
+| Directory | Default | Moved by | What it may contain |
+|---|---|---|---|
+| Config | `~/.config/applemusic-mcp` | `APPLEMUSIC_CONFIG_DIR` | `config.json`, `developer_token.json`, `music_user_token.json`, `harvested_token.json`, `auth.html`, `*.p8` |
+| Data | `~/.applemusic-mcp` | `APPLEMUSIC_DATA_DIR` | `chrome/` |
+| Cache | `~/.cache/applemusic-mcp` | `APPLEMUSIC_CACHE_DIR` | `cache.json`, `track_cache.json`, `audit_log.*`, exports such as `songs_20260101_120000.csv`, `snapshots/` |
+
+`APPLEMUSIC_MCP_HOME` moves all three at once. Set these variables before the first use.
+
+`reset --all` runs in a terminal and asks you to type a sentence. It checks every directory first, and if one doesn't pass, nothing is deleted:
+
+- The directory has the ownership file `applemusic-mcp-owner`, written when this version created it. Copying the file or the directory doesn't work, and neither does creating the directory yourself.
+- It contains only the names in the table. Anything else stops the reset, including the `.DS_Store` that Finder adds.
+- It belongs to you, other users can't write to it, and its path contains no links.
+- It isn't your home directory or one that contains it, and no directory is inside another.
+
+**If it refuses**, read the reason, look inside the directories, and delete them yourself. This is the normal case for directories made by an earlier version, moved to another disk, or restored from a backup, and on Windows, where `reset --all` isn't available.
+
+**If it stops halfway**, it says that the reset is incomplete and exits with code 2. What was deleted isn't restored, and nothing is tried again. Without the config directory, the sign-ins in the keychain are left alone.

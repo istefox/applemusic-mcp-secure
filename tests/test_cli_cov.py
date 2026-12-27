@@ -330,17 +330,18 @@ def test_dunder_main_entrypoint(monkeypatch):
 
 
 def test_reset_all_wipes_all_state_dirs(tmp_path, monkeypatch):
-    """reset --all --force removes every state root (full uninstall)."""
-    import types
+    """reset --all --force removes every state root (full uninstall), once a person
+    confirms it. test_reset_ownership.py covers what it refuses."""
+    # Not tmp_path itself: a fixture already made an unmarked cache directory there.
+    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path / "home"))
+    from applemusic_mcp import browser, paths
 
-    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path))
-    from applemusic_mcp import auth, browser, paths
-
-    monkeypatch.setattr(browser, "clear_session", lambda: None)
-    monkeypatch.setattr(auth, "secret_delete", lambda k: None)
-    for d in paths.all_state_dirs():
-        d.mkdir(parents=True, exist_ok=True)
-        (d / "marker").write_text("x")
+    monkeypatch.setattr(browser._engine, "shutdown", lambda: None)
+    monkeypatch.setattr(cli, "_is_terminal", lambda stream: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: cli._FULL_RESET_PHRASE)
+    for role, root in zip(paths.ROLES, paths.all_state_dirs()):
+        paths.ensure_root(root, role)
+    (paths.config_dir() / "AuthKey_TEST.p8").write_text("x")
     rc = cli.cmd_reset(types.SimpleNamespace(force=True, all=True))
     assert rc == 0
     assert all(not d.exists() for d in paths.all_state_dirs())

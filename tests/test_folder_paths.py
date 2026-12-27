@@ -7,6 +7,8 @@ Music.app; these tests pin the generated script and the tree building."""
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from applemusic_mcp import applescript as asc
 from applemusic_mcp import server
 
@@ -97,6 +99,7 @@ class TestFolderTree:
         assert asc.get_folder_tree() == (False, "boom")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_create_in_existing_single_folder_does_not_make_a_duplicate(monkeypatch):
     """`create_folder` always makes a new folder, so using it to "ensure" the
     folder exists left an empty duplicate every time."""
@@ -126,6 +129,7 @@ def test_moving_a_folder_is_refused_not_faked(monkeypatch):
     assert seen[0].index("class of targetPlaylist") < seen[0].index("move targetPlaylist")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_move_to_root_keeps_the_original_when_the_copy_is_short(monkeypatch):
     """A refused track used to stop the copy, and the original was deleted anyway."""
     seen = _scripts(monkeypatch, "ERROR:x")

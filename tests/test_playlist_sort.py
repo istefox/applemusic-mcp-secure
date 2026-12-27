@@ -160,12 +160,14 @@ def test_dry_run_writes_nothing(music):
     assert "1. A — Album A — a" in out and "nothing written" in out.lower()
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_already_sorted_is_a_noop(music):
     fake = music([UNSORTED[2], UNSORTED[1], UNSORTED[0]])
     out = server._playlist_sort("Mix", in_place=True)
     assert list(fake.pl) == ["SRC"] and "already sorted" in out
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_in_place_reorders_and_removes_the_backup(music):
     fake = music()
     out = server._playlist_sort("Mix", in_place=True)
@@ -175,6 +177,7 @@ def test_in_place_reorders_and_removes_the_backup(music):
     assert "backup" in out and "date added" in out.lower()
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_in_place_refused_track_leaves_the_original_alone(music):
     fake = music(UNSORTED + [_row("Refused", "C")])
     out = server._playlist_sort("Mix", in_place=True)
@@ -182,6 +185,7 @@ def test_in_place_refused_track_leaves_the_original_alone(music):
     assert "NEW1" in fake.pl and "Refused" in out and "unchanged" in out.lower()
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_in_place_refill_failure_keeps_the_backup(music):
     fake = music()
     fake.fail.add("copy_all")
@@ -193,6 +197,7 @@ def test_in_place_refill_failure_keeps_the_backup(music):
     assert fake.audit, "a failed in-place run leaves an audit record of the backup"
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_in_place_clear_failure_keeps_the_backup(music):
     fake = music()
     fake.fail.add("clear")
@@ -200,6 +205,7 @@ def test_in_place_clear_failure_keeps_the_backup(music):
     assert "NEW1" in fake.pl and out.startswith("Error") and "NEW1" in out
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_smart_playlist_can_only_be_copied(music):
     fake = music(kind="smart")
     out = server._playlist_sort("Mix", in_place=True)
@@ -288,6 +294,7 @@ def test_web_copy(web):
     assert "original is unchanged" in out.lower()
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_web_in_place_with_a_repeated_song(web):
     rows = WEB_UNSORTED + [dict(WEB_UNSORTED[0])]  # "b" twice, same id
     fake = web(rows)
@@ -296,6 +303,7 @@ def test_web_in_place_with_a_repeated_song(web):
     assert "p.NEW1" not in fake.pl and "backup" in out
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_web_in_place_refill_failure_keeps_backup(web):
     fake = web()
     fake.fail.add("add")
@@ -304,12 +312,14 @@ def test_web_in_place_refill_failure_keeps_backup(web):
     assert wnames(fake, "p.NEW1") == ["a", "z", "b"]
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_web_in_place_needs_an_editable_playlist(web):
     fake = web(can_edit=False)
     out = server._playlist_sort("Mix", in_place=True)
     assert out.startswith("Error") and list(fake.pl) == ["p.SRC"]
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_backup_name_is_unique_per_run(music):
     fake = music()
     fake.fail.add("copy_all")
@@ -318,6 +328,7 @@ def test_backup_name_is_unique_per_run(music):
     assert fake.pl["NEW1"]["name"] != "Mix (backup before sort)"
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_failed_backup_delete_is_reported(music):
     fake = music()
     fake.fail.add("delete")
@@ -326,6 +337,7 @@ def test_failed_backup_delete_is_reported(music):
     assert "couldn't be deleted" in out and "NEW1" in out
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_in_place_refuses_a_loose_name_match(music, monkeypatch):
     fake = music()
     fuzzy = server.FuzzyMatchResult(matched_name="Mix", query="Mx", normalized_query="mx", normalized_match="mix", transformations=[], match_type="partial")
@@ -339,6 +351,7 @@ def test_in_place_refuses_a_loose_name_match(music, monkeypatch):
     assert list(fake.pl) == ["SRC"]
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_in_place_refuses_two_playlists_with_the_name(music, monkeypatch):
     fake = music()
     fake.pl["OTHER"] = {"name": "Mix", "kind": "user", "tracks": []}
@@ -353,6 +366,7 @@ def test_in_place_refuses_two_playlists_with_the_name(music, monkeypatch):
     assert names(fake, "SRC") == ["b", "z", "a"]
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_new_name_with_in_place_is_rejected(music):
     fake = music()
     out = server._playlist_sort("Mix", new_name="X", in_place=True)
@@ -381,6 +395,7 @@ def test_web_order_check_waits_for_a_lagging_read(web, monkeypatch):
     assert out.startswith("Created")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_web_in_place_refuses_a_loose_name_match(web, monkeypatch):
     fake = web()
     fuzzy = server.FuzzyMatchResult(matched_name="Mix", query="Mx", normalized_query="mx", normalized_match="mix", transformations=[], match_type="partial")
@@ -425,6 +440,7 @@ class TestMusicAppReplies:
         self._run(monkeypatch, "ERROR:CHANGED")
         assert server.asc.copy_tracks_in_order("S", "D", [2, 1], 2) == (False, server.asc._PLAYLIST_CHANGED)
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_clear_playlist(self, monkeypatch):
         self._run(monkeypatch, "0")
         assert server.asc.clear_playlist("X") == (True, 0)
@@ -461,6 +477,7 @@ def test_sort_still_defaults_to_artist(music):
 # --- PR #91 bot findings ---
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_in_place_stops_if_the_playlist_changed_before_clearing(music, monkeypatch):
     fake = music()
     real = fake.copy_in_order
@@ -477,6 +494,7 @@ def test_in_place_stops_if_the_playlist_changed_before_clearing(music, monkeypat
     assert "NEW1" in fake.pl
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_in_place_checks_the_backup_holds_the_planned_songs(music, monkeypatch):
     fake = music()
 
@@ -489,6 +507,7 @@ def test_in_place_checks_the_backup_holds_the_planned_songs(music, monkeypatch):
     assert out.startswith("Error") and names(fake, "SRC") == ["b", "z", "a"]
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_in_place_refuses_when_the_name_check_fails(music, monkeypatch):
     fake = music()
     monkeypatch.setattr(server, "_resolve_playlist", lambda p: server.ResolvedPlaylist(raw_input=p, applescript_name="Mix"))
@@ -497,6 +516,7 @@ def test_in_place_refuses_when_the_name_check_fails(music, monkeypatch):
     assert out.startswith("Error") and list(fake.pl) == ["SRC"]
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_backup_names_differ_across_runs(music, monkeypatch):
     fake = music()
     fake.fail.add("copy_all")
@@ -521,6 +541,7 @@ def test_accented_names_sort_under_their_letter():
     assert [rows[i]["artist"] for i in playlist_sort.order(rows, "artist")] == ["Eagles", "Élise", "Zed"]
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_web_in_place_stops_if_the_playlist_changed(web, monkeypatch):
     fake = web()
     real = fake.add_tracks

@@ -160,6 +160,7 @@ def test_rotation_skipped_when_missing(tmp_path):
     audit_log._rotate_if_needed(tmp_path / "absent.jsonl")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_clear_audit_log_removes_file(tmp_path, monkeypatch):
     log_path = tmp_path / "log.jsonl"
     monkeypatch.setattr(audit_log, "get_audit_log_path", lambda: log_path)
@@ -168,11 +169,13 @@ def test_clear_audit_log_removes_file(tmp_path, monkeypatch):
     assert not log_path.exists()
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_clear_audit_log_no_file(tmp_path, monkeypatch):
     monkeypatch.setattr(audit_log, "get_audit_log_path", lambda: tmp_path / "absent.jsonl")
     assert audit_log.clear_audit_log() is True
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_clear_audit_log_failure(tmp_path, monkeypatch, caplog):
     # Path is a non-empty directory -> unlink() raises (lines 262-264).
     log_dir = tmp_path / "log.jsonl"

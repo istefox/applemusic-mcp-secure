@@ -8,7 +8,8 @@ AppleScript, HTTP request or file access. Whatever has no row is refused.
 The mode is a property of the running server, decided in ``current_mode``.
 Nothing a client sends, no permission level and no saved preference takes part.
 
-The module only looks at names and values. It performs no I/O of any kind.
+The module only looks at names and values. It reads and writes nothing; the
+refusal of an excluded operation leaves one fixed line in the server's log.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Final, Optional
 
+from . import destructive
 from .capabilities import Level
 
 
@@ -226,6 +228,30 @@ RESOURCES: Final[Mapping[str, Access]] = MappingProxyType(
 # client that sets one expects a change, so it gets an answer instead of silence.
 EFFECT_PARAMETERS: Final = ("export", "auto_add", "replace", "in_place", "add_to_library")
 
+# Actions that this release never runs, in any mode. Listed by their advertised
+# name. They get the fixed answer of ``destructive`` instead of the read-only one,
+# which would suggest that another way of starting the server allows them.
+EXCLUDED: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+    {
+        # copy is here because its repair of a failed copy deletes the new playlist.
+        # move is here with any target: whether it goes through the API, which is excluded,
+        # can depend on the kind of playlist, and that takes a look at the library.
+        "playlist": frozenset({"delete", "remove", "rename", "copy", "move"}),
+        "library": frozenset({"remove"}),
+        "config": frozenset(
+            {"clear-tracks", "clear-exports", "clear-audit-log", "logout", "reset"}
+        ),
+    }
+)
+
+# Same, for the sub-actions of an action that is otherwise allowed.
+EXCLUDED_SUB_ACTIONS: Final[Mapping[tuple[str, str], frozenset[str]]] = MappingProxyType(
+    {
+        ("library", "rate"): frozenset({"love", "dislike", "set", "clear"}),
+        ("library", "snapshot"): frozenset({"delete"}),
+    }
+)
+
 
 # -- mode ---------------------------------------------------------------------
 
@@ -330,6 +356,37 @@ def _check_sub_action(tool: str, action: str, sub: SubActions, value: object) ->
     return name
 
 
+def is_excluded(tool: str, action: str, arguments: Mapping[str, Any]) -> bool:
+    """Return whether a call asks for an operation that this release never runs.
+
+    Args:
+        tool: Name of the tool.
+        action: The action, spelled as in ``TOOLS``.
+        arguments: Every parameter of the call, defaults included.
+    """
+    rule = TOOLS[tool][action]
+    if (rule.alias_of or action) in EXCLUDED.get(tool, frozenset()):
+        return True
+
+    if rule.sub is not None:
+        value = arguments.get(rule.sub.parameter)
+        names = EXCLUDED_SUB_ACTIONS.get((tool, action), frozenset())
+        if isinstance(value, str) and value.split():
+            # The first word is enough: "delete FILE" carries its target along.
+            return _match(value.split()[0], names) is not None
+        return False
+
+    if tool != "playlist":
+        return False
+    if action == "add":  # replace swaps a track, so it also removes one
+        return bool(arguments.get("replace"))
+    if action == "sort":  # in_place empties the playlist and fills it again
+        return bool(arguments.get("in_place"))
+    if action == "create":  # inside a folder, a failed move deletes the new playlist
+        return bool(arguments.get("name")) and bool(arguments.get("folder"))
+    return False
+
+
 def authorize(tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     """Check one tool call and return the arguments to run it with.
 
@@ -342,6 +399,8 @@ def authorize(tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         exact spelling that was checked.
 
     Raises:
+        DestructiveOperationDenied: The call asks for an operation that this
+            release never runs.
         PolicyDenied: The call is not a read, or the table does not know it.
         PolicyError: The server runs in a mode this function does not know.
     """
@@ -357,6 +416,10 @@ def authorize(tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
             f"{_shown(tool)} has no action '{_shown(requested)}'; nothing was run.{known}"
         )
     rule = rules[action]
+    if is_excluded(tool, action, arguments):
+        destructive.deny()
+    # An excluded call would be refused below as well: this check does not
+    # depend on the one above.
     if rule.access is not Access.READ:
         raise _refusal(tool, action, rule.access)
 

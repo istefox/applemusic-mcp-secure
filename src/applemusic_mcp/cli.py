@@ -17,6 +17,7 @@ import argparse
 import json
 import sys
 import time
+from typing import Optional, TextIO
 
 from .auth import (
     get_config_dir,
@@ -135,6 +136,8 @@ def _login_dev(args):
     """Guided Apple Developer token setup: ensure config.json, generate the
     developer token, then authorize for a user token. Prompts for anything
     missing."""
+    from . import paths
+
     config_dir = get_config_dir()
     config_file = config_dir / "config.json"
 
@@ -146,7 +149,7 @@ def _login_dev(args):
         if not (team_id and key_id and key_path):
             print("Error: team ID, key ID, and .p8 path are all required.")
             return 1
-        config_dir.mkdir(parents=True, exist_ok=True)
+        paths.ensure_root(config_dir, "config")
         with open(config_file, "w") as f:
             json.dump(
                 {"team_id": team_id, "key_id": key_id, "private_key_path": key_path}, f, indent=2
@@ -180,16 +183,95 @@ def cmd_logout(args):
     return 0
 
 
+# Typed in full: a "y" out of habit must not delete a signing key.
+_FULL_RESET_PHRASE = "delete all applemusic-mcp data"
+
+
+def _full_reset() -> int:
+    """Delete every state directory, after checking them and asking on the terminal.
+
+    Returns:
+        0 when everything is gone, 1 when nothing was deleted, 2 when the reset
+        started and could not finish.
+    """
+    from . import browser, destructive, full_reset
+    from .auth import keychain_delete
+
+    def refuse(reason: str) -> int:
+        destructive.log_refusal()
+        print(f"Nothing was deleted: {reason}.")
+        return 1
+
+    if not full_reset.is_supported():
+        return refuse(
+            "reset --all is not available on this platform; delete the directories by hand"
+        )
+    if not (_is_terminal(sys.stdin) and _is_terminal(sys.stdout)):
+        return refuse("reset --all needs a person at a terminal")
+
+    started = False
+    try:
+        wanted = full_reset.snapshot()  # read once: the environment cannot change it later
+        with full_reset.checked_targets(wanted) as targets:
+            print("This deletes these directories and everything in them:")
+            for target in targets:
+                print(f"  {target.path}")
+            print("Your sign-ins, the browser session, the cache, exports, snapshots and activity")
+            print("log are lost, and so is every .p8 key in there. Apple lets you download a key")
+            print("only once. This cannot be undone.")
+            answer = input(f"Type '{_FULL_RESET_PHRASE}' to go on: ")
+            if answer != _FULL_RESET_PHRASE:
+                return refuse("not confirmed")
+            full_reset.recheck(wanted, targets)
+
+            started = True
+            # Only the engine: clear_session would look the profile up again by its path.
+            browser._engine.shutdown()
+            # The keychain belongs to the sign-ins, so it goes only with their directory.
+            if any(target.role == "config" for target in targets):
+                for key in full_reset.SECRET_KEYS:
+                    if not keychain_delete(key):
+                        raise full_reset.IncompleteReset(f"the keychain still holds {key}")
+            for target in targets:
+                full_reset.remove(target)
+    except full_reset.UnsafeTarget as exc:
+        return refuse(str(exc))
+    except (EOFError, KeyboardInterrupt):
+        print()
+        if not started:
+            return refuse("not confirmed")
+        print("The reset was interrupted and is incomplete. Check the directories by hand.")
+        return 2
+    except Exception as exc:
+        if not started:
+            return refuse(f"the check failed ({type(exc).__name__})")
+        reason = str(exc) if isinstance(exc, full_reset.IncompleteReset) else type(exc).__name__
+        print(f"The reset is incomplete: {reason}. Some data was already deleted.")
+        print("Nothing is retried. Check the directories listed above by hand.")
+        return 2
+
+    print("Full reset complete — all applemusic-mcp state removed (including your .p8).")
+    print("Run `applemusic-mcp login` to start fresh.")
+    return 0
+
+
+def _is_terminal(stream: Optional[TextIO]) -> bool:
+    try:
+        return stream is not None and stream.isatty()
+    except ValueError:  # closed
+        return False
+
+
 def cmd_reset(args):
     """Wipe ALL credentials (developer token, config.json, user/web tokens,
     browser session). The downloaded .p8 key file is left in place — unless
     --all, which is a full uninstall that removes every state directory."""
-    import shutil
-
     from . import browser, paths
     from .auth import secret_delete
 
     full = getattr(args, "all", False)
+    if full and args.force:
+        return _full_reset()
     if not args.force:
         if full:
             print("--all is a FULL UNINSTALL: it deletes every applemusic-mcp state directory —")
@@ -204,15 +286,6 @@ def cmd_reset(args):
 
     for key in ("developer_token", "music_user_token", "harvested_token"):
         secret_delete(key)
-
-    if full:
-        # Full uninstall: nuke all three state roots (keychain secrets cleared above).
-        browser.clear_session()  # shut the engine down before removing the profile
-        for d in paths.all_state_dirs():
-            shutil.rmtree(d, ignore_errors=True)
-        print("Full reset complete — all applemusic-mcp state removed (including your .p8).")
-        print("Run `applemusic-mcp login` to start fresh.")
-        return 0
 
     cfg_file = get_config_dir() / "config.json"
     if cfg_file.exists():

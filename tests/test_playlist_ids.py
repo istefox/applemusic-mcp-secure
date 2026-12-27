@@ -66,6 +66,7 @@ def test_play_by_id(rec):
 # --- Ambiguity names each candidate's ID -----------------------------------
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_same_name_refusal_lists_ids_counts_and_folders(rec):
     rec.text = (
         "ERROR:AMBIGUOUS_EXACT:2:\n1111111111111111|||12|||Road; Trip\n2222222222222222|||0|||"
@@ -79,6 +80,7 @@ def test_same_name_refusal_lists_ids_counts_and_folders(rec):
     )
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_same_name_script_reports_ids(rec):
     asc.rename_playlist("Mix", "Mix 2")
     script = rec.calls[0]
@@ -116,6 +118,7 @@ def test_subscription_check_and_name_lookup_by_id(rec):
     assert asc.playlist_name_by_id("Replay 2018") is None
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_moving_an_apple_music_playlist_by_id_uses_the_api_with_its_name(monkeypatch):
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
@@ -174,6 +177,7 @@ def copy_env(monkeypatch):
     return monkeypatch
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_copy_to_a_name_in_use_warns_with_the_new_id(copy_env):
     copy_env.setattr(server.asc, "get_playlist_names", lambda: (True, ["Mix", "Road"]))
     out = server._playlist_copy("Road", "Mix")
@@ -183,11 +187,13 @@ def test_copy_to_a_name_in_use_warns_with_the_new_id(copy_env):
     )
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_copy_to_a_new_name_has_no_warning(copy_env):
     copy_env.setattr(server.asc, "get_playlist_names", lambda: (True, ["Road"]))
     assert "already named" not in server._playlist_copy("Road", "Mix")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_api_copy_to_a_name_in_use_warns_too(monkeypatch):
     import responses
 
@@ -208,6 +214,7 @@ def test_api_copy_to_a_name_in_use_warns_too(monkeypatch):
     )
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_copy_failure_still_warns_about_the_name(copy_env):
     copy_env.setattr(server.asc, "get_playlist_names", lambda: (True, ["Mix"]))
     copy_env.setattr(server.asc, "copy_playlist_tracks", lambda s, d: (False, "boom"))
@@ -217,18 +224,21 @@ def test_copy_failure_still_warns_about_the_name(copy_env):
 # --- Copy script minors -----------------------------------------------------
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_copy_reads_range_ids_as_a_list(rec):
     rec.text = "1,1"
     asc.copy_playlist_tracks(PID, "9999999999999999")
     assert "persistent ID of tracks pos thru endPos of targetPlaylist) as list" in rec.calls[0]
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_copy_treats_a_repeated_track_as_an_unknown_stop(rec):
     rec.text = "1,1"
     asc.copy_playlist_tracks(PID, "9999999999999999")
     assert "if hits > 1 then set stopAt to 0" in rec.calls[0]
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_copy_never_recopies_when_it_cant_tell_where_it_stopped(rec):
     rec.text = "1,1"
     asc.copy_playlist_tracks(PID, "9999999999999999")
@@ -265,6 +275,7 @@ def test_chrome_hints_give_a_uvx_command_that_runs():
                 assert tail.lstrip(" `\"").startswith(("serve", "login")), line
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_delete_and_rename_by_id_log_the_real_name(monkeypatch):
     logged = []
     monkeypatch.setattr(server.audit_log, "log_action", lambda *a, **k: logged.append((a, k)))
@@ -278,6 +289,7 @@ def test_delete_and_rename_by_id_log_the_real_name(monkeypatch):
     assert logged[1][1]["undo_info"]["note"] == "Rename back to 'Mix'"
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_rename_log_handles_an_arrow_in_the_new_name(monkeypatch):
     logged = []
     monkeypatch.setattr(server.audit_log, "log_action", lambda *a, **k: logged.append(a))
