@@ -2397,7 +2397,7 @@ class TestRemainingCoverage:
 
     # --- Lines 7056, 7060: _macos_only returns error for reveal / airplay ---
 
-    def test_reveal_macos_only_gate(self, monkeypatch):
+    def test_reveal_macos_only_gate(self, monkeypatch, api_unreachable):
         """Line 7056: reveal with no AppleScript and no browser -> _macos_only error."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         monkeypatch.setattr(server, "_use_browser_playback", lambda: False)
