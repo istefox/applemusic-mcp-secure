@@ -16,7 +16,6 @@ import json
 import socket
 import threading
 import time
-from pathlib import Path
 
 import jwt
 import pytest
@@ -166,19 +165,25 @@ class TestSecretStore:
         assert auth.secret_get("nope") is None
 
     def test_get_handles_unreadable_file(self, mock_config_dir, monkeypatch):
-        """File exists but read_text raises OSError → None (lines 100-101, 115)."""
+        """File exists but reading it raises OSError → None."""
         f = auth._secret_file("k")
         auth._write_private(f, "v")
 
-        real_read = Path.read_text
+        def boom(self, name):
+            assert name == f.name
+            raise OSError("unreadable")
 
-        def boom(self, *a, **k):
-            if self == f:
-                raise OSError("unreadable")
-            return real_read(self, *a, **k)
-
-        monkeypatch.setattr(Path, "read_text", boom)
+        monkeypatch.setattr(auth.paths.Folder, "read_bytes", boom)
         assert auth.secret_get("k") is None
+
+    def test_get_refuses_a_link(self, mock_config_dir, tmp_path):
+        """A link is not "no credential": saying so would hide the cause."""
+        target = tmp_path / "elsewhere.json"
+        target.write_text("SENTINEL")
+        (mock_config_dir / "k.json").symlink_to(target)
+        with pytest.raises(auth.paths.PathRefused):
+            auth.secret_get("k")
+        assert target.read_text() == "SENTINEL"
 
     def test_set_drops_stale_keychain_copy_on_file_write(self, mock_config_dir, monkeypatch):
         """Keychain not used for write (POSIX) but a keyring exists: the
@@ -418,13 +423,17 @@ class TestResolveTokens:
 # --------------------------------------------------------------------------- #
 class TestGetConfigDir:
     def test_chmod_oserror_is_swallowed(self, mock_config_dir, monkeypatch):
-        """A platform/FS that rejects chmod must not break dir creation (268-269)."""
+        """A platform/FS that rejects chmod must not break dir creation."""
+        mock_config_dir.chmod(0o755)
+        calls = []
 
         def boom(*a, **k):
+            calls.append(a)
             raise OSError("no chmod here")
 
-        monkeypatch.setattr(auth.os, "chmod", boom)
+        monkeypatch.setattr(auth.os, "fchmod", boom)
         assert auth.get_config_dir() == mock_config_dir
+        assert calls
 
 
 class TestLoadConfigCaching:
@@ -440,19 +449,17 @@ class TestLoadConfigCaching:
         assert auth.load_config() == {}
         assert auth._config_cache is None
 
-    def test_stat_oserror_uses_zero_mtime(self, mock_config_dir, monkeypatch):
-        """exists() True but stat() raises → mtime 0.0, still parses (287-288)."""
-        cfg = mock_config_dir / "config.json"
-        cfg.write_text(json.dumps({"ok": 1}))
+    def test_a_config_that_cannot_be_checked_is_not_read(
+        self, mock_config_dir, tmp_path, monkeypatch
+    ):
+        """The file is opened before it is trusted, so a link never gets parsed."""
+        target = tmp_path / "elsewhere.json"
+        target.write_text(json.dumps({"ok": 1}))
+        (mock_config_dir / "config.json").symlink_to(target)
         monkeypatch.setattr(auth, "_config_cache", None)
-        monkeypatch.setattr(auth, "get_config_dir", lambda: mock_config_dir)
-        monkeypatch.setattr(Path, "exists", lambda self: True)
-
-        def boom_stat(self, *a, **k):
-            raise OSError("no stat")
-
-        monkeypatch.setattr(Path, "stat", boom_stat)
-        assert auth.load_config() == {"ok": 1}
+        with pytest.raises(auth.paths.PathRefused):
+            auth.load_config()
+        assert auth._config_cache is None
 
 
 # --------------------------------------------------------------------------- #
@@ -738,8 +745,9 @@ class TestRunAuthServer:
 
         monkeypatch.setattr(auth, "HTTPServer", _KIServer)
 
-        def boom_unlink(self, *a, **k):
+        def boom_unlink(*a, **k):
             raise OSError("wedged")
 
-        monkeypatch.setattr(Path, "unlink", boom_unlink)
+        monkeypatch.setattr(auth.os, "unlink", boom_unlink)
         assert auth.run_auth_server(port=_free_port()) is None  # OSError swallowed
+        assert (mock_config_dir / "auth.html").exists()

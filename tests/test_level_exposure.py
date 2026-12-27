@@ -7,26 +7,34 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
 import sys
 
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-# What is playing and Up Next are read from Music.app and Safari: only on macOS.
+# Music.app is only on macOS: there is nothing playing elsewhere, and at the music
+# level no playlists either. Up Next belongs to a web player, which no level reads.
 _MACOS = sys.platform == "darwin"
-LIBRARY = {"config", "library", "playlist"} | ({"playback"} if _MACOS else set())
-ALL = LIBRARY | {"catalog", "discover"} | ({"queue"} if _MACOS else set())
+LIBRARY = {"config", "library"} | ({"playback", "playlist"} if _MACOS else set())
+ALL = LIBRARY | {"catalog", "discover"}  # playlists come from Music.app only
 
 # (serve args) -> tools a client is offered
 EXPOSURE = [
     (["--level", "music"], LIBRARY),
-    (["--level", "music", "--allow-ui"], LIBRARY),
-    (["--level", "api"], LIBRARY | {"catalog", "discover"}),
-    (["--level", "api", "--allow-ui"], LIBRARY | {"catalog", "discover"}),
+    (["--level", "api"], ALL),
     (["--level", "web"], ALL),
     (["--level", "full"], ALL),
-    ([], ALL),
+    ([], LIBRARY),
+]
+
+# A setting the server cannot honour stops it before it answers anyone.
+REFUSED = [
+    ["--level", "music", "--allow-ui"],
+    ["--level", "api", "--allow-ui"],
+    ["--level", "apis"],
+    ["--level", ""],
 ]
 
 
@@ -69,6 +77,24 @@ def test_tools_offered_per_level(args, expected, tmp_path):
     assert _run(args, tmp_path, _tools) == expected
 
 
+@pytest.mark.parametrize("args", REFUSED, ids=[" ".join(a) for a in REFUSED])
+def test_a_refused_setting_stops_the_server(args, tmp_path):
+    env = {**os.environ, "APPLEMUSIC_MCP_HOME": str(tmp_path)}
+    env.pop("APPLEMUSIC_LEVEL", None)
+    env.pop("APPLEMUSIC_ALLOW_UI", None)
+    done = subprocess.run(
+        [sys.executable, "-m", "applemusic_mcp", "serve", *args],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 2
+    assert done.stdout == ""  # stdout belongs to the MCP messages
+    assert "applemusic-mcp: " in done.stderr
+
+
 @pytest.mark.parametrize("level", ["music", "api", "web"])
 @pytest.mark.parametrize("mode", ["api", "safari", "chrome"])
 def test_no_level_saves_a_mode_over_the_wire(level, mode, tmp_path):
@@ -92,12 +118,12 @@ def test_assistant_signin_refused_at_every_level(level, tmp_path):
 @pytest.mark.parametrize(
     "args,shown",
     [
-        (["--level", "music"], "Permission level: music"),
-        (["--level", "api", "--allow-ui"], "Permission level: api + UI scripting"),
-        (["--level", "full"], "Permission level: full"),
-        ([], "Permission level: not set"),
+        (["--level", "music"], "Permission level: music (set in the MCP client config)"),
+        (["--level", "api"], "Permission level: api (set in the MCP client config)"),
+        (["--level", "full"], "Permission level: api (set in the MCP client config)"),
+        ([], "Permission level: music (the default)"),
     ],
-    ids=["music", "api+ui", "full", "unset"],
+    ids=["music", "api", "full", "unset"],
 )
 def test_config_info_reports_level(args, shown, tmp_path):
     out = _run(args, tmp_path, lambda s: _call(s, "config", {"action": "info"}))
@@ -116,13 +142,14 @@ async def _call_result(s, tool, arguments):
     "args,tool,arguments",
     [
         (["--level", "music"], "library", {"action": "browse", "item_type": "albums"}),
-        (["--level", "music", "--allow-ui"], "library", {"action": "browse", "item_type": "albums"}),
+        ([], "library", {"action": "browse", "item_type": "albums"}),
     ],
-    ids=["music-library-browse-albums", "music+ui-library-browse-albums"],
+    ids=["music-library-browse-albums", "unset-library-browse-albums"],
 )
 def test_api_only_action_at_music_returns_refusal_text(args, tool, arguments, tmp_path):
     # Visible tools whose specific action needs the network must answer with the
     # level refusal as normal tool text, not a raw exception.
     is_error, text = _run(args, tmp_path, lambda s: _call_result(s, tool, arguments))
     assert not is_error, text
-    assert text.startswith("Error: ") and "--level api" in text and "client config" in text
+    assert text.startswith("Error: library action 'browse' was not run (network capability): ")
+    assert "network access is off at level 'music'" in text and "--level" not in text

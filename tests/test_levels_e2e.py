@@ -1,6 +1,10 @@
 """Permission levels through the tool entry points: what a user at each level
-actually gets back, with the network guard installed as `serve` installs it."""
+actually gets back, with the network guard installed as `serve` installs it.
 
+Most calls go to the plain functions, behind the read-only check: they show that the
+code further down refuses too. test_access_boundaries covers the served tools."""
+
+import dataclasses
 import runpy
 import sys
 
@@ -13,14 +17,17 @@ from applemusic_mcp import capabilities, safari_player
 
 @pytest.fixture
 def level(monkeypatch, mock_config_dir):
-    """Set a level the way `serve` does: env plus the network guard."""
+    """Set a level the way `serve` does: the frozen record plus the network guard.
 
-    def _set(name, ui=False, mac=True):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", name)
-        if ui:
-            monkeypatch.setenv("APPLEMUSIC_ALLOW_UI", "1")
+    ``ui`` and ``web`` turn on a route that no startup setting reaches, for the
+    tests of the dormant code behind it."""
+
+    def _set(name, ui=False, web=False, mac=True):
+        record = dataclasses.replace(capabilities.resolve(name), ui=ui, web=web)
+        monkeypatch.setattr(capabilities, "_frozen", record)
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", mac)
-        monkeypatch.setattr(requests.Session, "request", requests.Session.request)
+        for name in ("request", "send"):  # undone with the test
+            monkeypatch.setattr(requests.Session, name, getattr(requests.Session, name))
         capabilities.install_network_guard()
 
     return _set
@@ -48,7 +55,7 @@ def test_now_playing_at_music_skips_web_peeks(monkeypatch, level):
     assert "Strobe" in out
 
 
-# -- catalog search at music + --allow-ui uses Music.app's UI search ---------
+# -- catalog search at music with the UI route uses Music.app's UI search ----
 
 
 def test_catalog_search_at_music_with_ui_uses_ui_search(monkeypatch, level):
@@ -87,7 +94,7 @@ def _catalog_hit(monkeypatch):
 
 
 def test_play_by_name_at_web_falls_back_to_browser(monkeypatch, level):
-    level("web")
+    level("api", web=True)
     _no_applescript(monkeypatch)
     _catalog_hit(monkeypatch)
     monkeypatch.setattr(server, "has_user_token", lambda: True)
@@ -98,13 +105,14 @@ def test_play_by_name_at_web_falls_back_to_browser(monkeypatch, level):
     assert "Browser" in out and "Playing Strobe" in out
 
 
-def test_play_by_name_at_api_names_what_to_change(monkeypatch, level):
+def test_play_by_name_at_api_names_the_capability(monkeypatch, level):
     level("api")
     _no_applescript(monkeypatch)
     _catalog_hit(monkeypatch)
     monkeypatch.setattr(server, "has_user_token", lambda: True)
     out = server.playback(action="play", track="Strobe", artist="deadmau5")
-    assert "--allow-ui" in out and "Falling back" not in out and "Chrome" not in out
+    assert "Accessibility capability" in out and "--" not in out
+    assert "Falling back" not in out and "Chrome" not in out
 
 
 def test_play_by_name_at_music_not_in_library_says_level(monkeypatch, level):
@@ -112,7 +120,7 @@ def test_play_by_name_at_music_not_in_library_says_level(monkeypatch, level):
     _no_applescript(monkeypatch)
     monkeypatch.setattr(server.asc, "search_library", lambda *a, **k: (True, []))
     out = server.playback(action="play", track="Strobe", artist="deadmau5")
-    assert "--level api" in out
+    assert "network capability" in out and "--level" not in out
     assert "not found in library or catalog" not in out.lower()
 
 
@@ -130,7 +138,7 @@ def test_catalog_song_search_does_not_swallow_the_level(monkeypatch, level):
 def test_library_add_at_music_says_level_not_login(monkeypatch, level):
     level("music")
     out = server.library(action="add", track="Strobe", artist="deadmau5")
-    assert "--level api" in out and "login" not in out
+    assert "network capability" in out and "--level" not in out and "login" not in out
 
 
 # -- no-player message points at the real fix -------------------------------
@@ -140,25 +148,27 @@ def test_no_player_msg_api_mode_at_api_suggests_native(monkeypatch, level):
     level("api")
     monkeypatch.setattr(server, "get_user_preferences", lambda: {"mode": "api"})
     msg = server._no_player_msg()
-    assert "--level web" not in msg and "native" in msg
+    assert "capability" not in msg and "native" in msg
     assert "safari" not in msg.lower() and "chrome" not in msg.lower()
 
 
-def test_no_player_msg_queue_at_api_names_level(monkeypatch, level):
+def test_no_player_msg_queue_at_api_names_the_capability(monkeypatch, level):
     level("api")
     monkeypatch.setattr(server, "get_user_preferences", lambda: {"mode": "auto"})
-    assert "--level web" in server._no_player_msg(for_queue=True)
+    msg = server._no_player_msg(for_queue=True)
+    assert "browser capability" in msg and "--level" not in msg
 
 
 # -- python -m applemusic_mcp honors serve --level ---------------------------
 
 
-def test_module_entry_honors_level(monkeypatch, capsys):
+def test_module_entry_honors_level(monkeypatch, capsys, production_level):
     monkeypatch.setattr(sys, "argv", ["applemusic_mcp", "serve", "--level", "apis"])
     monkeypatch.delitem(sys.modules, "applemusic_mcp.__main__", raising=False)
     with pytest.raises(SystemExit) as e:
         runpy.run_module("applemusic_mcp", run_name="__main__")
     assert e.value.code == 2
+    assert "Unknown level 'apis'" in capsys.readouterr().err
 
 
 def test_module_entry_without_args_serves(monkeypatch):
@@ -186,4 +196,5 @@ def test_play_album_at_music_not_in_library_says_level(monkeypatch, level):
     monkeypatch.setattr(server.asc, "search_library", lambda *a, **k: (True, []))
     monkeypatch.setattr(server, "get_headers", lambda: {"Authorization": "Bearer x"})
     out = server.playback(action="play", album="Random Access Memories", artist="Daft Punk")
-    assert "--level api" in out and "Random Access Memories" in out
+    assert "network capability" in out and "--level" not in out
+    assert "Random Access Memories" in out

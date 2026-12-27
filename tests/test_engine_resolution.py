@@ -135,57 +135,73 @@ def test_no_player_msg_api(mode):
         ("music", "chrome", "native"),
         ("music", "api", "native"),
         ("api", "safari", "native"),
-        ("web", "safari", "safari"),
+        ("api", "api", "native"),  # that mode reads the library online
+        ("web", "safari", "native"),  # the old level names mean "api"
+        ("full", "chrome", "native"),
     ],
 )
-def test_stored_mode_above_level_is_clamped(mode, monkeypatch, level, stored, expected):
+def test_stored_mode_above_level_is_clamped(mode, production_level, level, stored, expected):
     mode(stored, mac=True)
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", level)
+    production_level(level)
     assert server._playback_engine() == expected
 
 
-def test_engine_override_cannot_exceed_level(mode, monkeypatch):
+def test_engine_override_cannot_exceed_level(mode, production_level):
     mode("auto", mac=True)
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
+    production_level("api")
     assert server._playback_engine("safari") == "none"
     assert server._playback_engine("chrome") == "none"
     assert server._queue_engine() == "none"
 
 
-def test_auto_off_mac_below_web_has_no_player(mode, monkeypatch):
+def test_auto_off_mac_below_web_has_no_player(mode, production_level):
     mode("auto", mac=False)
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
+    production_level("api")
     assert server._playback_engine() == "none"
 
 
-def test_data_engine_native_at_music_even_if_mode_api(mode, monkeypatch):
+def test_data_engine_native_at_music_even_if_mode_api(mode, production_level):
     mode("api", mac=True)
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+    production_level("music")
     assert server._engine() == "native"
 
 
-def test_mode_pinned_native_respects_clamp(mode, monkeypatch):
+@pytest.mark.parametrize("mac", [True, False])
+@pytest.mark.parametrize("forced", [True, False])
+def test_no_mode_reads_the_library_online(monkeypatch, mode, production_level, mac, forced):
+    """A saved ``api`` must not turn a library read that Music.app can answer into
+    a refusal."""
+    mode("api", mac=mac)
+    if forced:  # after ``mode``, which clears it
+        monkeypatch.setenv("APPLEMUSIC_FORCE_API_MODE", "1")
+    production_level("api")
+    assert server._engine() == "native"
+
+
+def test_mode_pinned_native_respects_clamp(mode, production_level):
     mode("native", mac=True)
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+    production_level("music")
     assert server._mode_pinned_native() is True
 
 
-def test_no_player_msg_names_level_not_chrome(mode, monkeypatch):
+def test_no_player_msg_names_the_capability_and_no_way_round(mode, production_level):
     mode("auto", mac=True)
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
+    production_level("api")
     msg = server._no_player_msg(for_queue=True)
-    assert "--level web" in msg and "Chrome" not in msg
+    assert "browser capability" in msg
+    assert "--level" not in msg and "install" not in msg
 
 
-def test_web_player_refused_below_web(monkeypatch):
+def test_web_player_refused_below_web(production_level):
     from applemusic_mcp.capabilities import CapabilityDenied
 
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
+    production_level("api")
     with pytest.raises(CapabilityDenied):
         server._web_player("safari")
 
 
-def test_conversational_signin_refused_below_web(monkeypatch):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
+def test_conversational_signin_refused_below_web(production_level):
+    production_level("api")
     out = server.config(action="signin")
-    assert "--level web" in out and "applemusic-mcp login" in out
+    assert out.startswith("Error") and "browser capability" in out
+    assert "applemusic-mcp login" not in out

@@ -1,4 +1,4 @@
-"""macOS privacy permissions, read without ever showing a prompt.
+"""macOS privacy permissions: what a level needs, and passive reads of their state.
 
 Automation (Apple Events) comes from AEDeterminePermissionToAutomateTarget
 with askUserIfNeeded=false, and Accessibility from AXIsProcessTrusted. Both
@@ -14,9 +14,9 @@ import platform
 import struct
 import subprocess
 import sys
-import time
 from typing import Optional
 
+from . import processes
 from .capabilities import Level
 
 ALLOWED = "allowed"
@@ -101,78 +101,38 @@ _COL = 26  # label column width, so the states line up
 _INDENT = "      "
 
 
-def _row(label: str, state: str) -> str:
-    return f"  {label:<{_COL}} {state}".rstrip()
-
-
 def _start_hidden(bundle_id: str) -> None:
     """Launch a background app without bringing it forward."""
+    processes.refuse_program("Starting another app", "ui")
     subprocess.run(["open", "-g", "-j", "-b", bundle_id], capture_output=True, timeout=5)
 
 
-def _automation_rows(app: str, bundle_id: str, used_for: str, who: str) -> list[str]:
-    state = automation(bundle_id)
-    if state == NOT_RUNNING and bundle_id == "com.apple.systemevents":
-        # A background agent macOS starts on demand; start it so it can be read.
-        try:
-            _start_hidden(bundle_id)
-        except (subprocess.SubprocessError, OSError):
-            pass
-        for _ in range(10):
-            time.sleep(0.2)
-            state = automation(bundle_id)
-            if state != NOT_RUNNING:
-                break
-    label = f"Automation > {app}"
-    shown = {
-        ALLOWED: "allowed",
-        DENIED: "denied",
-        NOT_ASKED: "not asked yet (macOS asks on first use)",
-        NOT_RUNNING: f"not checked (open {app} and run this again)",
-    }.get(state, "couldn't check")
-    rows = [_row(label, shown), f"{_INDENT}Used for: {used_for}"]
-    if state == DENIED:
-        rows += [
-            f"{_INDENT}Fix: System Settings > Privacy & Security > Automation > {who} > {app}",
-            f"{_INDENT}Not listed? `tccutil reset AppleEvents <the app's bundle id>`, "
-            "then you're asked again",
-        ]
-    return rows
+def report_lines(level: Level, who: str) -> list[str]:
+    """Describe the macOS permissions a level needs, without asking macOS.
 
+    Reading a permission can start the app it is about, and the answer would only
+    hold for the app that launched this process. So the report states what is
+    required and leaves the state open: the first read that needs it finds out.
 
-def report_lines(level: Level, who: str, *, read_only: bool = False) -> list[str]:
-    """Status lines for the permissions ``level`` needs. ``who`` names the app
-    macOS asks (e.g. "your terminal"). Empty off macOS.
+    Args:
+        level: The level in force.
+        who: The app macOS asks about, e.g. "your terminal".
 
-    A ``read_only`` server never clicks or signs in, so the Accessibility rows
-    are left out and the others name only what it reads."""
+    Returns:
+        The lines to print, or [] off macOS, where these permissions do not exist.
+    """
     if sys.platform != "darwin":
         return []
-    lines = [f"macOS permissions (granted to {who}):"]
-    music = "your library, playlists and playback in Music.app"
-    safari = "signing in, and the Safari web player"
-    if read_only:
-        music = "reading your library, playlists and what is playing in Music.app"
-        safari = "reading a Safari web player that is already open"
-    lines += _automation_rows("Music", "com.apple.Music", music, who)
+    lines = [
+        f"macOS permissions (granted to {who}, and shared with other programs it starts):",
+        f"  {'Automation > Music':<{_COL}} required, state unknown (macOS asks on first use)",
+        f"{_INDENT}Used for: reading your library, playlists and what is playing in Music.app",
+        f"{_INDENT}Setting: System Settings > Privacy & Security > Automation > {who} > Music",
+    ]
     if level.web:
-        lines += _automation_rows("Safari", "com.apple.Safari", safari, who)
-    if level.ui and not read_only:
-        trusted = accessibility()
-        state = {True: "granted", False: "not granted"}.get(trusted, "couldn't check")
-        lines += [
-            _row(ui_permission(), state),
-            f"{_INDENT}Used for: playing catalog songs that aren't in your library, and "
-            "catalog search without the sign-in (clicks in Music.app)",
-        ]
-        if trusted is False:
-            lines.append(
-                f"{_INDENT}Fix: System Settings > Privacy & Security > {ui_permission()} > {who}"
-            )
-        lines += _automation_rows(
-            "System Events",
-            "com.apple.systemevents",
-            "the clicks and keystrokes above (macOS routes them through System Events)",
-            who,
-        )
+        lines.append(f"  {'Automation > Safari':<{_COL}} required, state unknown")
+    if level.ui:
+        lines.append(f"  {ui_permission():<{_COL}} required, state unknown")
+    else:
+        lines.append(f"  {ui_permission():<{_COL}} not required: UI control is disabled")
     return lines

@@ -4131,8 +4131,17 @@ class TestClassifyApplescriptError:
 
         # Older / variant macOS wording
         assert (
-            asc.classify_error("Application is not allowed assistive access")
+            asc.classify_error("Not authorised to send Apple events to Music.")
             == asc.ERROR_AUTOMATION_DENIED
+        )
+
+    def test_accessibility_denied_is_not_automation(self):
+        """Another permission, with its own pane in System Settings."""
+        from applemusic_mcp import applescript as asc
+
+        assert (
+            asc.classify_error("Application is not allowed assistive access")
+            == asc.ERROR_ACCESSIBILITY_DENIED
         )
 
     def test_music_not_running_by_code_609(self):
@@ -4556,17 +4565,17 @@ class TestNotAllowedOvermatchFix:
         assert asc.classify_error("operation not allowed on smart playlists") == asc.ERROR_UNKNOWN
         assert asc.classify_error("editing not allowed for this playlist") == asc.ERROR_UNKNOWN
 
-    def test_full_assistive_phrase_still_classifies_as_automation_denied(self):
+    def test_full_assistive_phrase_classifies_as_accessibility_denied(self):
         from applemusic_mcp import applescript as asc
 
-        # The actual -1743 phrase variant should still match.
+        # Still a permission denial, but for Accessibility, not Automation.
         assert (
             asc.classify_error("Application is not allowed assistive access")
-            == asc.ERROR_AUTOMATION_DENIED
+            == asc.ERROR_ACCESSIBILITY_DENIED
         )
         assert (
             asc.classify_error("requires assistive access to control Music")
-            == asc.ERROR_AUTOMATION_DENIED
+            == asc.ERROR_ACCESSIBILITY_DENIED
         )
 
 
@@ -4705,8 +4714,10 @@ class TestPlaylistAddIdsRequireToken:
         assert "Song - Artist" in result
 
     @pytest.mark.parametrize("track, album", [("6776384588", ""), ("", "1440783617")])
-    def test_music_level_refuses_ids_and_albums_by_permission(self, track, album, monkeypatch):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+    def test_music_level_refuses_ids_and_albums_by_permission(
+        self, track, album, monkeypatch, production_level
+    ):
+        production_level("music")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
         mock_asc = MagicMock()
@@ -6106,10 +6117,10 @@ class TestLibrarySearchEmptyDoesNotLeakToken:
         result = server._library_search("anything")
         assert "catalog(action='search'" in result
 
-    def test_music_level_empty_as_stays_local_when_signed_in(self, monkeypatch):
+    def test_music_level_empty_as_stays_local_when_signed_in(self, monkeypatch, production_level):
         from applemusic_mcp import applescript as real_asc
 
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+        production_level("music")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         mock_asc = MagicMock()
         mock_asc.search_library_page.return_value = (True, [], 0, "")

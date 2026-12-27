@@ -23,6 +23,26 @@ def _args(**kw):
 
 
 # --- login (web) -----------------------------------------------------------
+# The browser sign-ins are dormant: these tests run with the hand-built record of
+# conftest, which allows them.
+
+
+@pytest.mark.parametrize("flags", [{}, {"safari": True}, {"chrome": True}])
+@pytest.mark.parametrize("system", ["Darwin", "Linux"])
+def test_login_without_dev_is_refused(monkeypatch, capsys, production_level, system, flags):
+    """No startup level brings a browser sign-in back, whatever the flag."""
+
+    def used(*args, **kwargs):
+        pytest.fail("a browser route was used")
+
+    monkeypatch.setattr("platform.system", lambda: system)
+    monkeypatch.setattr(cli, "_login_safari", used)
+    monkeypatch.setattr(cli, "_login_chrome", used)
+    production_level("full")
+    assert cli.cmd_login(_args(dev=False, **flags)) == 1
+    out = capsys.readouterr().out
+    assert "Signing in through a browser is not available (browser capability)" in out
+    assert "applemusic-mcp login --dev" in out
 
 
 def test_login_web_delegates_to_browser(monkeypatch):
@@ -150,23 +170,34 @@ def test_login_dev_authorize_fails(monkeypatch, tmp_path):
     assert cli.cmd_login(_args(dev=True)) == 1
 
 
+def test_login_dev_ends_with_the_developer_token(monkeypatch, tmp_path, capsys, production_level):
+    """The sign-in page needs a browser, so setup stops before it and still succeeds."""
+    (tmp_path / "config.json").write_text("{}")
+    monkeypatch.setattr(cli, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(cli, "generate_developer_token", lambda expiry_days=180: "DEVTOK")
+    monkeypatch.setattr(cli, "run_auth_server", lambda port=8765: pytest.fail("server started"))
+    production_level("api")
+    assert cli.cmd_login(_args(dev=True)) == 0
+    out = capsys.readouterr().out
+    assert "Developer token generated." in out and "disabled in this version" in out
+    assert "DEVTOK" not in out
+
+
 # --- logout ----------------------------------------------------------------
 
 
 def test_logout(monkeypatch, capsys):
-    # `from . import browser` reads the package attribute, so patch the real
-    # module's clear_session (not a sys.modules fake). `from .auth import
-    # secret_delete` reads from the module, so patch that on the real module too.
+    # `from .auth import secret_delete` reads from the module, so patch it there.
     import applemusic_mcp.auth as real_auth
     import applemusic_mcp.browser as real_browser
 
     deleted = []
-    cleared = {}
-    monkeypatch.setattr(real_browser, "clear_session", lambda: cleared.setdefault("y", True))
+    monkeypatch.setattr(real_browser, "clear_session", lambda: pytest.fail("profile touched"))
     monkeypatch.setattr(real_auth, "secret_delete", lambda k: deleted.append(k))
     assert cli.cmd_logout(_args()) == 0
     assert "music_user_token" in deleted and "harvested_token" in deleted
-    assert cleared["y"] and "Signed out" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Signed out" in out and "browser profile" in out
 
 
 # --- reset -----------------------------------------------------------------
@@ -206,72 +237,72 @@ def test_reset_force_no_config(monkeypatch, tmp_path):
 # --- status ----------------------------------------------------------------
 
 
-def _status_auth(dev_info, user):
-    return types.SimpleNamespace(developer_token_info=lambda: dev_info, has_user_token=lambda: user)
+def _status(monkeypatch, tmp_path, start, level="api", **files):
+    """Run `status` in a new process whose config folder holds ``files``.
+
+    Returns the exit code. Any request fails the test: status only reads files."""
+    import json
+
+    from applemusic_mcp import auth, transport
+
+    monkeypatch.delenv("APPLEMUSIC_USER_TOKEN", raising=False)
+    monkeypatch.setattr(auth, "DEFAULT_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(transport, "_send", lambda *a, **k: pytest.fail("a request was sent"))
+    for name, content in files.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps(content))
+    start(level)
+    return cli.cmd_status(_args())
 
 
-def test_status_valid_and_api_ok(monkeypatch, tmp_path, capsys):
+def _developer_token(seconds):
     import time
 
-    monkeypatch.setattr(cli, "get_config_dir", lambda: tmp_path)
-    monkeypatch.setitem(
-        sys.modules, "applemusic_mcp.auth", _status_auth({"expires": time.time() + 99999}, True)
-    )
-    monkeypatch.setattr(cli, "get_developer_token", lambda: "D")
-    monkeypatch.setattr(cli, "get_user_token", lambda: "U")
-    fake_requests = types.SimpleNamespace(
-        get=lambda *a, **k: types.SimpleNamespace(status_code=200)
-    )
-    monkeypatch.setitem(sys.modules, "requests", fake_requests)
-    assert cli.cmd_status(_args()) == 0
+    return {"token": "D-SECRET", "expires": time.time() + seconds}
+
+
+def test_status_valid_and_api_ok(monkeypatch, tmp_path, capsys, production_level):
+    """With both credentials saved, the catalog is on and account data stays off."""
+    files = {
+        "developer_token": _developer_token(99999),
+        "music_user_token": {"music_user_token": "U-SECRET"},
+    }
+    assert _status(monkeypatch, tmp_path, production_level, **files) == 0
     out = capsys.readouterr().out
-    assert "valid" in out and "present" in out and "API: ok" in out
+    assert "Credentials: Apple developer credential (" in out
+    assert "not checked with Apple" in out
+    assert "Apple Music catalog: enabled" in out
+    assert "Apple Music account data: disabled (personal data online" in out
+    assert "a saved Music User Token is not used" in out
+    assert "SECRET" not in out
 
 
-def test_status_expired_nonok_api(monkeypatch, tmp_path, capsys):
-    import time
-
-    monkeypatch.setattr(cli, "get_config_dir", lambda: tmp_path)
-    monkeypatch.setitem(
-        sys.modules, "applemusic_mcp.auth", _status_auth({"expires": time.time() - 10}, False)
-    )
-    monkeypatch.setattr(cli, "get_developer_token", lambda: "D")
-    monkeypatch.setattr(cli, "get_user_token", lambda: "U")
-    fake_requests = types.SimpleNamespace(
-        get=lambda *a, **k: types.SimpleNamespace(status_code=403)
-    )
-    monkeypatch.setitem(sys.modules, "requests", fake_requests)
-    assert cli.cmd_status(_args()) == 0
+def test_status_expired_nonok_api(monkeypatch, tmp_path, capsys, production_level):
+    files = {"developer_token": _developer_token(-10)}
+    assert _status(monkeypatch, tmp_path, production_level, **files) == 0
     out = capsys.readouterr().out
-    assert "expired" in out and "none" in out and "status 403" in out
+    assert "Credentials: no usable Apple developer credential" in out
+    assert "Apple Music catalog: disabled (no usable Apple developer credential is stored)" in out
 
 
-def test_status_no_token_filenotfound(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(cli, "get_config_dir", lambda: tmp_path)
-    monkeypatch.setitem(sys.modules, "applemusic_mcp.auth", _status_auth(None, False))
+def test_status_no_token_filenotfound(monkeypatch, tmp_path, capsys, production_level):
+    assert _status(monkeypatch, tmp_path, production_level) == 0
+    out = capsys.readouterr().out
+    assert "Credentials: no usable Apple developer credential" in out
+    assert "Public iTunes Search: enabled" in out  # it needs no credential
+
+
+def test_status_api_generic_error(monkeypatch, tmp_path, capsys, production_level):
+    """Unreadable credentials are reported, and count as none."""
+    from applemusic_mcp import auth
 
     def boom():
-        raise FileNotFoundError()
+        raise RuntimeError("store down")
 
-    monkeypatch.setattr(cli, "get_developer_token", boom)
-    monkeypatch.setattr(cli, "get_user_token", lambda: "U")
-    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(get=lambda *a, **k: None))
-    assert cli.cmd_status(_args()) == 0
-    assert "not configured" in capsys.readouterr().out
-
-
-def test_status_api_generic_error(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(cli, "get_config_dir", lambda: tmp_path)
-    monkeypatch.setitem(sys.modules, "applemusic_mcp.auth", _status_auth(None, True))
-    monkeypatch.setattr(cli, "get_developer_token", lambda: "D")
-    monkeypatch.setattr(cli, "get_user_token", lambda: "U")
-
-    def boom(*a, **k):
-        raise RuntimeError("net down")
-
-    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(get=boom))
-    assert cli.cmd_status(_args()) == 0
-    assert "error" in capsys.readouterr().out.lower()
+    monkeypatch.setattr(auth, "official_tier", boom)
+    assert _status(monkeypatch, tmp_path, production_level) == 0
+    out = capsys.readouterr().out
+    assert "Credentials: could not be read (" in out
+    assert "Apple Music catalog: disabled" in out
 
 
 # --- serve -----------------------------------------------------------------
@@ -329,48 +360,64 @@ def test_dunder_main_entrypoint(monkeypatch):
         runpy.run_module("applemusic_mcp.cli", run_name="__main__")
 
 
-def test_reset_all_wipes_all_state_dirs(tmp_path, monkeypatch):
-    """reset --all --force removes every state root (full uninstall)."""
+def test_reset_all_wipes_all_state_dirs(tmp_path, monkeypatch, capsys):
+    """reset --all --force removes every file this server writes, and nothing else."""
     import types
 
     monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path))
     from applemusic_mcp import auth, browser, paths
 
-    monkeypatch.setattr(browser, "clear_session", lambda: None)
+    monkeypatch.setattr(browser, "clear_session", lambda: pytest.fail("profile touched"))
     monkeypatch.setattr(auth, "secret_delete", lambda k: None)
-    for d in paths.all_state_dirs():
-        d.mkdir(parents=True, exist_ok=True)
-        (d / "marker").write_text("x")
+    ours = [
+        paths.config_dir() / "config.json",
+        paths.config_dir() / "AuthKey_X.p8",
+        paths.cache_dir() / "track_cache.json",
+        paths.cache_dir() / "songs_1.csv",
+        paths.cache_dir() / "audit_log.jsonl",
+        paths.cache_dir() / "snapshots" / "snapshot-1-baseline.json",
+    ]
+    profile = paths.data_dir() / "chrome" / "Cookies"
+    for f in (*ours, profile):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
     rc = cli.cmd_reset(types.SimpleNamespace(force=True, all=True))
     assert rc == 0
-    assert all(not d.exists() for d in paths.all_state_dirs())
-
-
-def test_status_web_session_not_misreported(monkeypatch, tmp_path, capsys):
-    """A signed-in web/Safari user (no generated dev token) must read as OK, not
-    'not configured' — the regression that told a just-signed-in user to sign in.
-
-    Patches the real modules' attributes (not sys.modules): cmd_status uses
-    `from . import amp_api` / `from .auth import ...`, which read the already-bound
-    package attributes regardless of a sys.modules swap (order-dependent otherwise)."""
-    import applemusic_mcp.amp_api as real_amp
-    import applemusic_mcp.auth as real_auth
-
-    monkeypatch.setattr(cli, "get_config_dir", lambda: tmp_path)
-    monkeypatch.setattr(real_auth, "developer_token_info", lambda: None)
-    monkeypatch.setattr(real_auth, "has_user_token", lambda: True)
-    monkeypatch.setattr(real_amp, "session_status", lambda: "ok")
-
-    def _no_dev():
-        raise FileNotFoundError("no generated developer token")
-
-    monkeypatch.setattr(cli, "get_developer_token", _no_dev)
-    monkeypatch.setattr(cli, "get_user_token", lambda: "U")
-    assert cli.cmd_status(_args()) == 0
+    # Both roots held only our files, so they go too.
+    assert not paths.config_dir().exists() and not paths.cache_dir().exists()
+    assert profile.read_text() == "x"
     out = capsys.readouterr().out
-    assert "API: ok (web session)" in out
-    assert "not configured" not in out
-    assert "web-player token" in out  # dev-token line clarifies the web path
+    assert f"{len(ours)} files deleted" in out and "not touched" in out
+
+
+def test_reset_all_keeps_files_of_other_programs(tmp_path, monkeypatch):
+    import types
+
+    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path))
+    from applemusic_mcp import auth, paths
+
+    monkeypatch.setattr(auth, "secret_delete", lambda k: None)
+    paths.cache_dir().mkdir(parents=True)
+    (paths.cache_dir() / "songs_1.csv").write_text("x")
+    other = paths.cache_dir() / "notes.txt"
+    other.write_text("mine")
+    assert cli.cmd_reset(types.SimpleNamespace(force=True, all=True)) == 0
+    assert other.read_text() == "mine"
+    assert not (paths.cache_dir() / "songs_1.csv").exists()
+
+
+def test_status_web_session_not_misreported(monkeypatch, tmp_path, capsys, production_level):
+    """A web session saved by an older version is no credential: status says which
+    one is missing, and does not send the user to a sign-in that is disabled."""
+    files = {
+        "harvested_token": _developer_token(99999),
+        "music_user_token": {"music_user_token": "U-SECRET"},
+    }
+    assert _status(monkeypatch, tmp_path, production_level, **files) == 0
+    out = capsys.readouterr().out
+    assert "Credentials: no usable Apple developer credential" in out
+    assert "Safari, Chrome and web sign-in: disabled (" in out
+    assert "applemusic-mcp login" not in out and "SECRET" not in out
 
 
 # ---------------------------------------------------------------------------
@@ -382,44 +429,57 @@ def _fake_server(monkeypatch, main):
     monkeypatch.setitem(sys.modules, "applemusic_mcp.server", types.SimpleNamespace(main=main))
 
 
-def test_serve_level_sets_env(monkeypatch):
-    import os
+def _serve(monkeypatch, *options):
+    """Run `serve` and return the record the server would start with."""
+    from applemusic_mcp import capabilities
 
-    seen = {}
-    _fake_server(
-        monkeypatch,
-        lambda: seen.update(
-            level=os.environ.get("APPLEMUSIC_LEVEL"), ui=os.environ.get("APPLEMUSIC_ALLOW_UI")
-        ),
-    )
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "serve", "--level", " API ", "--allow-ui"])
+    seen = []
+    _fake_server(monkeypatch, lambda: seen.append(capabilities._frozen))
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "serve", *options])
     cli.main()
-    assert seen == {"level": "api", "ui": "1"}
+    return seen[0]
 
 
-def test_serve_without_level_leaves_env_unset(monkeypatch):
-    import os
-
-    seen = {}
-    _fake_server(monkeypatch, lambda: seen.update(level=os.environ.get("APPLEMUSIC_LEVEL")))
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "serve"])
-    cli.main()
-    assert seen == {"level": None}
+def test_serve_level_is_settled_before_the_server_starts(monkeypatch, production_level):
+    monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")  # the option wins
+    level = _serve(monkeypatch, "--level", " API ")
+    assert (level.name, level.network, level.web, level.ui) == ("api", True, False, False)
 
 
-def test_serve_bad_level_exits_2(monkeypatch, capsys):
+def test_serve_without_level_is_music(monkeypatch, production_level):
+    level = _serve(monkeypatch)
+    assert (level.name, level.network, level.web, level.ui) == ("music", False, False, False)
+    assert not level.explicit
+
+
+def test_serve_allow_ui_exits_2(monkeypatch, capsys, production_level):
+    _fake_server(monkeypatch, lambda: pytest.fail("server started"))
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "serve", "--level", "api", "--allow-ui"])
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    assert e.value.code == 2
+    captured = capsys.readouterr()
+    assert "Accessibility" in captured.err and "disabled" in captured.err
+    assert captured.out == ""
+
+
+def test_serve_bad_level_exits_2(monkeypatch, capsys, production_level):
     _fake_server(monkeypatch, lambda: pytest.fail("server started"))
     monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "serve", "--level", "apis"])
     with pytest.raises(SystemExit) as e:
         cli.main()
     assert e.value.code == 2
-    assert "music, api, web" in capsys.readouterr().err
+    assert "Choose one of: music, api." in capsys.readouterr().err
 
 
-def test_status_shows_level(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(cli, "get_config_dir", lambda: tmp_path)
-    monkeypatch.setitem(sys.modules, "applemusic_mcp.auth", _status_auth(None, False))
-    monkeypatch.setattr(cli, "get_developer_token", lambda: None)
+def test_status_shows_level(monkeypatch, tmp_path, capsys, production_level):
     monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
-    cli.cmd_status(_args())
-    assert "Permission level: api" in capsys.readouterr().out
+    assert _status(monkeypatch, tmp_path, production_level, level=None) == 0
+    assert "Permission level: api (set when the server started)" in capsys.readouterr().out
+
+
+def test_status_explains_an_invalid_setting(monkeypatch, tmp_path, capsys, production_level):
+    """The server refuses to start on it, so status is where the user finds out why."""
+    monkeypatch.setenv("APPLEMUSIC_LEVEL", "apis")
+    assert cli.cmd_status(_args()) == 0
+    assert "Permission level: invalid (Unknown level 'apis'" in capsys.readouterr().out

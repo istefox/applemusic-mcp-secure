@@ -178,21 +178,21 @@ class TestClearExports:
 
     def test_clears_all_files(self, tmp_path):
         # Write a couple of export files
-        (tmp_path / "export.csv").write_text("a,b,c")
-        (tmp_path / "data.json").write_text('{"x":1}')
+        (tmp_path / "playlist_1.csv").write_text("a,b,c")
+        (tmp_path / "library_1.json").write_text('{"x":1}')
         # track_cache.json should be skipped
         (tmp_path / "track_cache.json").write_text("{}")
         with patch.object(server, "get_cache_dir", return_value=tmp_path):
             out = server.config(action="clear-exports")
         assert "Deleted" in out
-        assert not (tmp_path / "export.csv").exists()
-        assert not (tmp_path / "data.json").exists()
+        assert not (tmp_path / "playlist_1.csv").exists()
+        assert not (tmp_path / "library_1.json").exists()
         # track_cache.json stays
         assert (tmp_path / "track_cache.json").exists()
 
     def test_keeps_files_newer_than_days(self, tmp_path):
         # Create a file that is "fresh" (mtime = now)
-        f = tmp_path / "fresh.csv"
+        f = tmp_path / "playlist_fresh.csv"
         f.write_text("data")
         with patch.object(server, "get_cache_dir", return_value=tmp_path):
             out = server.config(action="clear-exports", days_old=30)
@@ -203,7 +203,7 @@ class TestClearExports:
     def test_reports_kb_size(self, tmp_path):
         # Write a file large enough to report in KB
         content = "x" * 1025
-        (tmp_path / "big.csv").write_text(content)
+        (tmp_path / "playlist_big.csv").write_text(content)
         with patch.object(server, "get_cache_dir", return_value=tmp_path):
             out = server.config(action="clear-exports")
         assert "KB" in out or "bytes" in out
@@ -394,7 +394,7 @@ class TestConfigInfo:
         mock_cache._cache = {}
         mock_cache.cache_file = tmp_path / "tc.json"
 
-        f = tmp_path / "big.json"
+        f = tmp_path / "library_big.json"
         f.write_bytes(b"x" * (1024 * 1024 + 100))
 
         from applemusic_mcp import audit_log as al
@@ -1066,7 +1066,7 @@ class TestAuthActionGaps:
         (mock_config_dir / "config.json").write_text("{}")
         with (
             patch.object(server, "_clear_credentials", return_value=([], [])),
-            patch("pathlib.Path.unlink", side_effect=OSError("locked")),
+            patch("os.unlink", side_effect=OSError("locked")),
         ):
             out = server._auth_action("reset", confirm=True)
         # failed now contains "config.json" → ⚠️ Partial reset
@@ -1118,7 +1118,7 @@ class TestClearExportsMbSize:
     """Line 6230: clear-exports total_size >= 1MB → MB suffix."""
 
     def test_reports_mb_size(self, tmp_path):
-        f = tmp_path / "huge.csv"
+        f = tmp_path / "playlist_huge.csv"
         f.write_bytes(b"x" * (1024 * 1024 + 1))
         with patch.object(server, "get_cache_dir", return_value=tmp_path):
             out = server.config(action="clear-exports")
@@ -1162,7 +1162,7 @@ class TestConfigInfoCacheSizes:
         mock_cache.cache_file = tmp_path / "tc.json"
 
         # Small file (< 1024 bytes) so it hits the `B` branch
-        (tmp_path / "tiny.csv").write_bytes(b"a" * 100)
+        (tmp_path / "playlist_tiny.csv").write_bytes(b"a" * 100)
         snap_dir = tmp_path / "snaps"
         snap_dir.mkdir()
 
@@ -1176,7 +1176,7 @@ class TestConfigInfoCacheSizes:
             patch.object(server, "_get_snapshot_dir", return_value=snap_dir),
         ):
             out = server.config(action="info")
-        assert "tiny.csv" in out
+        assert "playlist_tiny.csv" in out
         assert "100B" in out or "B)" in out
 
     def test_export_file_mb_in_listing(self, mock_config_dir, tmp_path):
@@ -1185,7 +1185,7 @@ class TestConfigInfoCacheSizes:
         mock_cache._cache = {}
         mock_cache.cache_file = tmp_path / "tc.json"
 
-        (tmp_path / "big.csv").write_bytes(b"x" * (1024 * 1024 + 1))
+        (tmp_path / "playlist_big.csv").write_bytes(b"x" * (1024 * 1024 + 1))
         snap_dir = tmp_path / "snaps"
         snap_dir.mkdir()
 
@@ -1306,34 +1306,68 @@ def _info(tmp_path):
 class TestConfigLevel:
     @pytest.mark.parametrize(
         "level,mode,needs",
-        [("api", "safari", "--level web"), ("music", "api", "--level api"), ("music", "chrome", "--level web")],
+        [
+            ("api", "safari", "browser capability"),
+            ("music", "api", "network capability"),
+            ("api", "api", "account capability"),
+            ("music", "chrome", "browser capability"),
+        ],
     )
-    def test_set_pref_mode_refuses_above_level(self, monkeypatch, mock_config_dir, level, mode, needs):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", level)
+    def test_set_pref_mode_refuses_above_level(
+        self, monkeypatch, production_level, mock_config_dir, level, mode, needs
+    ):
+        production_level(level)
         from applemusic_mcp import auth
 
         monkeypatch.setattr(auth, "load_config", lambda: pytest.fail("preference was written"))
         out = server.config(action="set-pref", preference="mode", string_value=mode)
         assert needs in out
 
-    def test_set_pref_mode_within_level_saves(self, monkeypatch, mock_config_dir):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+    def test_set_pref_mode_within_level_saves(self, production_level, mock_config_dir):
+        production_level("music")
         out = server.config(action="set-pref", preference="mode", string_value="native")
         assert "Updated: mode = native" in out
 
-    def test_info_shows_level(self, monkeypatch, mock_config_dir, tmp_path):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
-        assert "Permission level: music" in _info(tmp_path)
+    @pytest.mark.parametrize(
+        "level,line",
+        [
+            ("music", "Permission level: music (set in the MCP client config)"),
+            ("full", "Permission level: api (set in the MCP client config)"),
+            (None, "Permission level: music (the default)"),
+        ],
+    )
+    def test_info_shows_level(self, production_level, mock_config_dir, tmp_path, level, line):
+        production_level(level)
+        assert line in _info(tmp_path)
 
-    def test_info_shows_ui_flag(self, monkeypatch, mock_config_dir, tmp_path):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
+    def test_info_offers_no_ui_flag(self, monkeypatch, production_level, mock_config_dir, tmp_path):
+        """A request made after the start changes nothing and is not echoed."""
+        production_level("api")
         monkeypatch.setenv("APPLEMUSIC_ALLOW_UI", "1")
-        assert "Permission level: api + UI scripting" in _info(tmp_path)
+        out = _info(tmp_path)
+        assert "Permission level: api (" in out
+        assert "UI scripting" not in out
 
-    def test_info_unrestricted_hint(self, mock_config_dir, tmp_path):
-        assert "Permission level: unrestricted" in _info(tmp_path)
+    def test_info_ignores_a_saved_mode_that_is_not_available(
+        self, production_level, mock_config_dir, tmp_path
+    ):
+        (mock_config_dir / "config.json").write_text('{"preferences": {"mode": "safari"}}')
+        production_level("music")
+        assert "Mode: auto (the saved mode, safari, is ignored" in _info(tmp_path)
 
-    def test_info_warns_music_off_mac(self, monkeypatch, mock_config_dir, tmp_path):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+    def test_info_warns_music_off_mac(
+        self, monkeypatch, production_level, mock_config_dir, tmp_path
+    ):
+        production_level("music")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         assert "needs macOS" in _info(tmp_path)
+
+
+def test_other_files_in_the_cache_folder_are_not_exports(tmp_path):
+    """Only names this server writes are listed or cleared."""
+    other = tmp_path / "notes.csv"
+    other.write_text("not ours")
+    with patch.object(server, "get_cache_dir", return_value=tmp_path):
+        out = server.config(action="clear-exports")
+    assert "No export files" in out
+    assert other.read_text() == "not ours"

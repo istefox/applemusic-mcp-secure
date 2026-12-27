@@ -269,7 +269,7 @@ def test_timestamps_are_compared_in_utc(stamp, shown, log_path):
 def test_expired_rows_stay_hidden_when_the_file_cannot_be_rewritten(log_path, monkeypatch, caplog):
     log_path.write_text(_row(31) + _row(1))
 
-    def denied(*args):
+    def denied(*args, **kwargs):
         raise PermissionError("denied")
 
     monkeypatch.setattr(audit_log.os, "replace", denied)
@@ -340,14 +340,14 @@ def test_clear_removes_every_file(log_path):
 def test_clear_reports_a_file_it_could_not_delete(stuck, log_path, monkeypatch):
     log_path.write_text(HISTORIC)
     _copy(log_path).write_text(HISTORIC)
-    real_unlink = Path.unlink
+    real_unlink = os.unlink
 
-    def unlink(self, missing_ok=False):
-        if self.name == stuck:
+    def unlink(path, *, dir_fd=None):
+        if path == stuck:
             raise PermissionError("denied")
-        real_unlink(self, missing_ok=missing_ok)
+        real_unlink(path, dir_fd=dir_fd)
 
-    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(audit_log.os, "unlink", unlink)
     assert audit_log.clear_audit_log() is False
     remaining = {p.name for p in log_path.parent.iterdir() if p.suffix != ".lock"}
     assert remaining == {stuck}
@@ -389,7 +389,8 @@ def test_files_are_private_from_creation(tmp_path, monkeypatch, open_umask):
 
     def recording_open(path, flags, mode=0o777, **kwargs):
         fd = real_open(path, flags, mode, **kwargs)
-        created.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        if flags & os.O_CREAT:  # folders on the way are opened too, and made by mkdir
+            created.append(stat.S_IMODE(os.fstat(fd).st_mode))
         return fd
 
     monkeypatch.setattr(audit_log.os, "open", recording_open)
@@ -416,16 +417,14 @@ def test_existing_files_and_directory_are_made_private(trigger, log_path, open_u
 
 
 @posix_only
-def test_directory_owned_by_someone_else_does_not_stop_the_log(log_path, monkeypatch, caplog):
-    log_path.parent.chmod(0o755)
-
-    def denied(*args):
-        raise PermissionError("denied")
-
-    monkeypatch.setattr(audit_log.os, "chmod", denied)
+def test_directory_owned_by_someone_else_is_not_used(log_path, monkeypatch, caplog):
+    """The log is skipped, with a warning, and the caller goes on."""
+    other_user = os.geteuid() + 1
+    monkeypatch.setattr(audit_log.os, "geteuid", lambda: other_user)
     audit_log.log_action("rating", {})
-    assert _mode(log_path) == 0o600
-    assert "Audit log directory is not private" in caplog.text
+    assert not log_path.exists()
+    assert "Failed to write audit log" in caplog.text
+    assert "belongs to another user" in caplog.text
 
 
 def test_numeric_names_are_hidden_in_lists_and_old_rows(log_path):
@@ -804,7 +803,8 @@ def test_config_io_error_does_not_show_the_user_name(action, user_cache):
     user_cache.parent.mkdir(parents=True)
     user_cache.touch()  # a file where the directory should be
     msg = server.config(action=action)
-    assert msg.startswith("Error: ") and "File exists" in msg and "[PATH]" in msg
+    assert msg.startswith("Error: ")
+    assert "a part of a storage path is a link or not a folder" in msg
     assert "sentineluser" not in msg
 
 

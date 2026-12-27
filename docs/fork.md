@@ -13,7 +13,7 @@ Fixes made here may also be proposed to upstream. The rule for each change:
 | Generic fix: a bug or weakness that affects any user | Lands here, and is a candidate for upstream |
 | Personal policy: stricter defaults, disabled features, repository settings | Stays here |
 
-**State on 2026-12-27:** the server code is based on upstream 0.25.1. The MCP server is read-only (AM-004): each action is classified in `src/applemusic_mcp/policy.py`, and only reads are run. The protections marked "Planned" below are not implemented yet. Update this line and the table below when a work item lands.
+**State on 2026-12-27:** the server code is based on upstream 0.25.1. The MCP server is read-only (AM-004): each action is classified in `src/applemusic_mcp/policy.py`, and only reads are run. It reaches Music.app and, at level `api`, Apple's public search and official catalog; the browser routes, control of the interface and personal data online are disabled (AM-007, [ADR 0003](adr/0003-startup-access.md)). How changes are tested: [testing and CI](TESTING_AND_CI.md). The protections marked "Planned" below are not implemented yet. Update this line and the table below when a work item lands.
 
 ## Risks
 
@@ -36,17 +36,19 @@ Not covered, now or by this plan:
 
 ## Recommended permission level
 
-Use `--level music`, without `--allow-ui`, and with `APPLEMUSIC_ALLOW_UI` set to `0`. The server then reaches only the Music app on the Mac: no Apple web API, no web player, no clicking inside apps.
+Use `--level music`. The server then reaches only the Music app on the Mac: no network, no web player, no clicking inside apps. It is also what you get without `--level`; setting it keeps your config clear and overrides an `APPLEMUSIC_LEVEL` in the environment.
 
-Always set the level explicitly. Without `--level` the server runs unrestricted, the same as `full`.
+Choose `api` only if you want the online catalog. No setting turns on a browser or clicking inside apps: `--allow-ui` and `APPLEMUSIC_ALLOW_UI=1` stop the server at startup, and the old levels `web` and `full` mean `api`. If your shell or client sets `APPLEMUSIC_ALLOW_UI=1`, remove it or set it to `0`, as in the example below.
 
-Leaving out `--allow-ui` is not enough on its own: if the server inherits `APPLEMUSIC_ALLOW_UI=1` (or `true`, or `yes`) from its environment, clicking inside apps stays on. Set the variable to `0` in the MCP client config, as in the example below, and unset it in any shell where you run the server yourself.
+Each access, its reason and its macOS permission are in the [capability matrix](configuration.md#capability-matrix).
+
+If you used an earlier version, you can turn off the macOS permissions that this one doesn't use: see [macOS permissions](configuration.md#macos-permissions).
 
 > **Levels limit the routes the server uses. Read-only mode limits what it does.** At every level the server runs only the actions classified as reads, and no tool, preference or level changes that.
 
 ## Install this fork's code
 
-The package name and version are the same as upstream's, so `uvx applemusic-mcp`, `pip install applemusic-mcp` and the Claude Code plugin (including the copy in this repository, which currently runs `uvx applemusic-mcp==0.25.1`) all install **upstream's package from PyPI**. The plugin also sets no level.
+The package name and version are the same as upstream's, so `uvx applemusic-mcp`, `pip install applemusic-mcp` and the Claude Code plugin (including the copy in this repository, which currently runs `uvx applemusic-mcp==0.25.1`) all install **upstream's package from PyPI**. The plugin also sets no level, which upstream's package treats as unrestricted.
 
 Install from the fork's Git URL instead, pinned to a commit you have reviewed. Get the current commit of `main`:
 

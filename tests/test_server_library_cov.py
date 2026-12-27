@@ -1447,7 +1447,7 @@ class TestLibraryReplayRecapMusicApp:
     def test_missing_year_lists_the_ones_in_music_app(self, replay_local):
         out = server.library(action="replay", year="2019")
         assert out.startswith("Error: no Replay 2019 playlist in Music.app. Available: 2025, 2024.")
-        assert "applemusic-mcp login" in out
+        assert "applemusic-mcp login" not in out  # it wouldn't add the missing year
 
     def test_all_time_reads_the_replay_all_time_playlist(self, replay_local):
         replay_local.lib["Replay All Time"] = 100
@@ -1461,7 +1461,7 @@ class TestLibraryReplayRecapMusicApp:
     def test_all_time_not_added_says_where_to_get_it(self, replay_local):
         out = server.library(action="replay", year="all-time")
         assert out.startswith("Error: no Replay All Time playlist in Music.app.")
-        assert "Home page" in out and "applemusic-mcp login" in out
+        assert "Home page" in out and "applemusic-mcp login" not in out
         assert replay_local.reads == []
 
     def test_no_replay_playlists_says_how_to_get_one(self, replay_local):
@@ -1469,19 +1469,18 @@ class TestLibraryReplayRecapMusicApp:
             del replay_local.lib[name]
         out = server.library(action="replay")
         assert "No Replay playlists in your Music library" in out
-        assert "Home page" in out and "applemusic-mcp login" in out
+        assert "Home page" in out and "applemusic-mcp login" not in out
 
-    def test_albums_or_artists_alone_need_the_sign_in(self, replay_local):
+    def test_albums_or_artists_alone_are_not_available(self, replay_local):
         out = server.library(action="replay", types="artists")
-        assert out.startswith("Error:") and "applemusic-mcp login" in out
+        assert out.startswith("Error:") and "not available in this version" in out
         assert replay_local.reads == []
 
     def test_all_types_gives_songs_and_says_why(self, replay_local):
         out = server.library(action="replay", types="all", limit=1)
         assert "1. Song 1 - Artist 1 PID1" in out
-        assert out.endswith(
-            "Top albums and artists need the Apple Music sign-in (`applemusic-mcp login`)."
-        )
+        assert "top albums and artists" in out
+        assert out.endswith("are not available in this version.")
 
     def test_music_app_failure_is_reported(self, replay_local, monkeypatch):
         monkeypatch.setattr(
@@ -1489,15 +1488,19 @@ class TestLibraryReplayRecapMusicApp:
             "get_playlist_names_starting_with",
             lambda prefix: (False, "Music got an error: -1743"),
         )
-        assert server.library(action="replay") == "Error: Music got an error: -1743"
+        out = server.library(action="replay")
+        assert out.startswith("Error: Automation permission denied (read Replay playlists)")
+        assert "Accessibility" not in out
 
-    def test_music_level_uses_music_app_even_when_signed_in(self, replay_local, monkeypatch):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+    def test_music_level_uses_music_app_even_when_signed_in(
+        self, replay_local, monkeypatch, production_level
+    ):
+        production_level("music")
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         assert "Replay 2025 playlist in Music.app" in server.library(action="replay")
 
-    def test_music_level_without_music_app_explains(self, monkeypatch):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+    def test_music_level_without_music_app_explains(self, monkeypatch, production_level):
+        production_level("music")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         out = server.library(action="replay")
         assert out.startswith("Error:") and "Music.app" in out
@@ -1668,10 +1671,10 @@ class TestReplayBotFixes:
         rows = json.loads(server.library(action="replay", year="list", format="json"))
         assert {r["in_library"] for r in rows} == {None}
 
-    def test_music_app_json_says_which_lists_need_the_sign_in(self, replay_local):
+    def test_music_app_json_says_which_lists_are_not_available(self, replay_local):
         rows = json.loads(server.library(action="replay", types="all", limit=1, format="json"))
-        assert rows["needs_sign_in"] == ["albums", "artists"]
-        assert "needs_sign_in" not in json.loads(
+        assert rows["not_available"] == ["albums", "artists"]
+        assert "not_available" not in json.loads(
             server.library(action="replay", limit=1, format="json")
         )
 
@@ -1763,11 +1766,13 @@ class TestLibraryReplayAdd:
 
     def test_without_sign_in_says_how_in_music(self, replay_local):
         out = server.library(action="replay", replay_action="add")
-        assert "Replay: Your Top Music" in out and "applemusic-mcp login" in out
+        assert "Replay: Your Top Music" in out and "click Add" in out
 
-    def test_recap_points_to_replay_add_when_a_year_is_missing(self, replay_local):
+    def test_recap_says_how_to_add_a_missing_year_in_music(self, replay_local):
         out = server.library(action="replay", year="2019")
-        assert "library(action='replay', replay_action='add')" in out
+        # replay_action='add' is a write, which this server refuses.
+        assert "Add it in Music from Replay: Your Top Music" in out
+        assert "replay_action" not in out
 
     def test_unknown_replay_action(self):
         out = server.library(action="replay", replay_action="delete")

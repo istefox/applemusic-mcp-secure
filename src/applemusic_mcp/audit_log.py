@@ -34,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from . import redaction
+from . import paths, redaction
 
 try:
     import fcntl
@@ -211,19 +211,9 @@ def _temp_path(log_path: Path) -> Path:
     return log_path.with_suffix(".jsonl.tmp")
 
 
-def _restrict(path: Path, mode: int) -> None:
-    """Take group and other access away from ``path`` (POSIX only)."""
-    if os.name == "posix" and path.stat().st_mode & 0o777 != mode:
-        os.chmod(path, mode)
-
-
-def _restrict_dir(directory: Path) -> None:
-    try:
-        _restrict(directory, 0o700)
-    except PermissionError as e:
-        # Someone else's directory, chosen through APPLEMUSIC_CACHE_DIR. The files
-        # in it are still created 0600.
-        logger.warning("Audit log directory is not private: %s", e)
+def _folder(log_path: Path) -> paths.Folder:
+    """The register's folder. It opens no link, and keeps folder and files private."""
+    return paths.Folder(log_path.parent)
 
 
 @contextmanager
@@ -244,7 +234,7 @@ def _locked(log_path: Path) -> Iterator[None]:
         if fcntl is None:  # pragma: no cover - Windows
             yield
             return
-        fd = os.open(log_path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fd = _folder(log_path).open_lock(log_path.with_suffix(".lock").name)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
@@ -261,11 +251,11 @@ def _apply_retention(path: Path) -> None:
     Raises:
         OSError: If the file can't be read or replaced.
     """
+    folder = _folder(path)
     try:
-        data = path.read_bytes()
+        data = folder.read_bytes(path.name)
     except FileNotFoundError:
         return
-    _restrict(path, 0o600)
     cutoff = _now() - RETENTION
     kept: list[bytes] = []
     for line in data.splitlines():
@@ -286,20 +276,13 @@ def _apply_retention(path: Path) -> None:
     if result == data:
         return
     if not result:
-        path.unlink()
+        folder.delete(path.name)
         return
     # Written beside the original and moved over it, so a crash leaves one of the
-    # two complete. O_EXCL with the mode: never readable by others, not even briefly.
+    # two complete. The fixed name lets ``_maintain`` find what a crash left behind.
     temp = _temp_path(path if path.suffix == ".jsonl" else path.with_suffix(""))
-    temp.unlink(missing_ok=True)
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(result)
-        os.replace(temp, path)
-    except OSError:
-        temp.unlink(missing_ok=True)
-        raise
+    folder.delete(temp.name)
+    folder.write(path.name, result, temp=temp.name)
 
 
 def _maintain(log_path: Path) -> None:
@@ -310,7 +293,7 @@ def _maintain(log_path: Path) -> None:
     """
     try:
         # Left behind only by a crash; it would otherwise escape retention.
-        _temp_path(log_path).unlink(missing_ok=True)
+        _folder(log_path).delete(_temp_path(log_path).name)
     except OSError as e:
         logger.warning("Failed to apply audit log retention: %s", e)
     for path in (log_path, _copy_path(log_path)):
@@ -331,8 +314,10 @@ def _rotate_if_needed(log_path: Path, incoming: int = 0) -> bool:
         True when the row fits, False when the file couldn't be rotated.
     """
     try:
-        if log_path.exists() and log_path.stat().st_size + incoming > MAX_LOG_SIZE:
-            os.replace(log_path, _copy_path(log_path))
+        folder = _folder(log_path)
+        info = folder.stat(log_path.name)
+        if info is not None and info.st_size + incoming > MAX_LOG_SIZE:
+            folder.rename(log_path.name, _copy_path(log_path).name)
             logger.info("Rotated audit log (%d byte limit)", MAX_LOG_SIZE)
         return True
     except OSError as e:
@@ -342,11 +327,7 @@ def _rotate_if_needed(log_path: Path, incoming: int = 0) -> bool:
 
 def get_audit_log_path() -> Path:
     """Get the audit log file path (env-overridable; see paths.cache_dir)."""
-    from . import paths
-
-    log_dir = paths.cache_dir()
-    log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return log_dir / "audit_log.jsonl"
+    return paths.cache().ensure() / "audit_log.jsonl"
 
 
 def _encode(entry: dict[str, Any]) -> bytes:
@@ -378,15 +359,12 @@ def log_action(
             entry.pop("undo_info", None)
             line = _encode(entry)
         log_path = get_audit_log_path()
-        _restrict_dir(log_path.parent)
         with _locked(log_path):
             _maintain(log_path)
             if len(line) > MAX_LOG_SIZE or not _rotate_if_needed(log_path, len(line)):
                 logger.warning("Audit log entry not written: it doesn't fit the size limit")
                 return
-            fd = os.open(log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-            with os.fdopen(fd, "ab") as f:
-                f.write(line)
+            _folder(log_path).append(log_path.name, line)
     except Exception as e:  # noqa: BLE001 - auditing must not break the operation
         logger.warning("Failed to write audit log: %s", e)
 
@@ -404,16 +382,18 @@ def get_recent_entries(limit: int = 50) -> list[dict]:
         List of audit log entries (most recent first)
     """
     log_path = get_audit_log_path()
-    if not (log_path.exists() or _copy_path(log_path).exists()):
-        return []
-
     names = names_enabled()
     entries: list[dict] = []
     try:
-        _restrict_dir(log_path.parent)
+        folder = _folder(log_path)
+        if not any(folder.stat(p.name) for p in (log_path, _copy_path(log_path))):
+            return []
         with _locked(log_path):
             _maintain(log_path)
-            data = log_path.read_bytes() if log_path.exists() else b""
+            try:
+                data = folder.read_bytes(log_path.name)
+            except FileNotFoundError:
+                data = b""
         cutoff = _now() - RETENTION
         # Newest first, so only the rows that are shown need to be cleaned.
         for line in reversed(data.splitlines()):
@@ -597,7 +577,7 @@ def clear_audit_log() -> bool:
         with _locked(log_path):
             for path in (log_path, _copy_path(log_path), _temp_path(log_path)):
                 try:
-                    path.unlink(missing_ok=True)
+                    _folder(log_path).delete(path.name)
                 except OSError as e:
                     # Go on: one file that stays is no reason to keep the others.
                     logger.warning("Failed to clear audit log: %s", e)

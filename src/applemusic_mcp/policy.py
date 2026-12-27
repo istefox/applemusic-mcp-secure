@@ -8,13 +8,17 @@ AppleScript, HTTP request or file access. Whatever has no row is refused.
 The mode is a property of the running server, decided in ``current_mode``.
 Nothing a client sends, no permission level and no saved preference takes part.
 
+A read that the mode allows still needs a way to its data. ``routes`` says which
+ways each read has, and ``check_routes`` refuses the call when none of them is
+available with this level, system and credentials (ADR 0003).
+
 The module only looks at names and values. It performs no I/O of any kind.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -22,6 +26,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Final, Optional
 
+from . import capabilities
 from .capabilities import Level
 
 
@@ -291,11 +296,11 @@ def _match(value: object, spellings: Collection[str]) -> Optional[str]:
 def _refusal(tool: str, action: str, access: Access) -> PolicyDenied:
     if access is Access.FORBIDDEN:
         return PolicyDenied(
-            f"{tool} action '{action}' was not run: it is never available to an assistant."
+            f"{tool} action '{action}' was not run (credentials capability): it is never "
+            "available to an assistant."
         )
     return PolicyDenied(
-        f"{tool} action '{action}' was not run: this server is read-only, and that action "
-        "needs a server that was started differently."
+        f"{tool} action '{action}' was not run (changes capability): this server is read-only."
     )
 
 
@@ -322,8 +327,8 @@ def _check_sub_action(tool: str, action: str, sub: SubActions, value: object) ->
     if name is None:
         reads = ", ".join(n for n, a in sub.values.items() if a is Access.READ)
         raise PolicyDenied(
-            f"{tool} action '{action}' was not run: this server is read-only and accepts it "
-            f"only with {sub.parameter} set to: {reads}."
+            f"{tool} action '{action}' was not run (changes capability): this server is "
+            f"read-only and accepts it only with {sub.parameter} set to: {reads}."
         )
     if sub.values[name] is not Access.READ:
         raise _refusal(tool, f"{action} {name}", sub.values[name])
@@ -373,12 +378,210 @@ def authorize(tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         if not value or (name == "export" and _match(value, ("none", "")) is not None):
             continue
         raise PolicyDenied(
-            f"{tool} action '{action}' was not run: this server is read-only, and '{name}' "
-            "needs a server that was started differently."
+            f"{tool} action '{action}' was not run (changes capability): this server is "
+            f"read-only and does not accept '{name}'."
         )
     if "export" in checked:
         checked["export"] = "none"
     return checked
+
+
+# -- routes -------------------------------------------------------------------
+
+
+class Route(Enum):
+    """A way to the data of a read, and what it depends on."""
+
+    LOCAL = "files of this server"
+    MUSIC = "Music.app"  # macOS
+    PUBLIC = "public iTunes Search"  # network, no credential
+    DEVELOPER = "Apple Music catalog"  # network and tier 1 of ADR 0001
+    USER = "Apple Music account data"  # network, account data on, tier 2 of ADR 0001
+    WITHHELD = "account data outside /v1/me"  # refused whatever is stored
+    WEB = "web player"  # disabled
+
+
+# The tier that a route needs, for the routes that need a credential.
+_TIERS: Final[Mapping[Route, int]] = MappingProxyType({Route.DEVELOPER: 1, Route.USER: 2})
+
+_MUSIC_OR_USER: Final = (Route.MUSIC, Route.USER)
+
+# Every read, aliases left out. ``routes`` narrows a row by the other parameters.
+ROUTES: Final[Mapping[str, Mapping[str, tuple[Route, ...]]]] = MappingProxyType(
+    {
+        "playlist": {
+            "list": _MUSIC_OR_USER,
+            "tracks": _MUSIC_OR_USER,
+            "search": _MUSIC_OR_USER,
+            "folders": (Route.MUSIC,),
+            "path": (Route.MUSIC,),
+        },
+        "library": {
+            "search": _MUSIC_OR_USER,
+            "recently_played": (Route.USER,),
+            "recently_added": (Route.USER,),
+            "browse": _MUSIC_OR_USER,
+            "favorites": (Route.MUSIC,),
+            "replay": (Route.MUSIC,),
+            "rate": (Route.MUSIC,),
+            "snapshot": (Route.LOCAL,),
+        },
+        "catalog": {
+            "search": (Route.DEVELOPER, Route.PUBLIC),
+            "resolve": (Route.DEVELOPER,),
+            "album_tracks": (Route.DEVELOPER,),
+            "album_details": (Route.DEVELOPER,),
+            "song_details": (Route.DEVELOPER,),
+            "artist_details": (Route.DEVELOPER,),
+            "genres": (Route.DEVELOPER,),
+            "suggestions": (Route.DEVELOPER,),
+        },
+        "discover": {
+            "recommendations": (Route.USER,),
+            "heavy_rotation": (Route.USER,),
+            # Its only address is in the catalog, where the user token never goes.
+            "personal_station": (Route.WITHHELD,),
+            "charts": (Route.DEVELOPER,),
+            "top_songs": (Route.DEVELOPER,),
+            "similar_artists": (Route.DEVELOPER,),
+            "song_station": (Route.DEVELOPER,),
+        },
+        "playback": {"now_playing": (Route.MUSIC,)},
+        "queue": {"list": (Route.WEB,)},
+        "config": {
+            "info": (Route.LOCAL,),
+            "list-storefronts": (Route.DEVELOPER,),
+            "audit-log": (Route.LOCAL,),
+            "auth-status": (Route.LOCAL,),
+        },
+    }
+)
+
+
+def _text(value: object) -> str:
+    return normalize(value) if isinstance(value, str) else ""
+
+
+def routes(tool: str, action: str, arguments: Mapping[str, Any]) -> tuple[Route, ...]:
+    """Return the routes of one authorized read.
+
+    Args:
+        tool: Name of the tool.
+        action: Action, spelled as ``authorize`` returned it.
+        arguments: The checked arguments. Some of them rule a route out.
+
+    Returns:
+        The routes, preferred first.
+    """
+    canonical = TOOLS[tool][action].alias_of or action
+    found = ROUTES[tool][canonical]
+    if tool == "library":
+        if canonical == "browse" and _text(arguments.get("item_type")) not in ("songs", ""):
+            return (Route.USER,)  # Music.app lists songs only
+        if canonical == "search" and _text(arguments.get("types")) == "genre":
+            return (Route.MUSIC,)  # Apple's library search has no genre filter
+        if canonical == "rate" and not arguments.get("track") and arguments.get("artist"):
+            return (Route.WEB,)  # favorite artists exist only in the web player's service
+    if (tool, canonical) == ("catalog", "search"):
+        songs = _text(arguments.get("types")) in ("songs", "")
+        if not (songs and arguments.get("query")):
+            return (Route.DEVELOPER,)
+    if (tool, canonical) == ("playback", "now_playing"):
+        if _text(arguments.get("engine")) in ("safari", "chrome", "browser", "web"):
+            return (Route.WEB,)
+    return found
+
+
+def _missing(route: Route, level: Level, music_app: bool) -> Optional[tuple[str, str]]:
+    """Return the capability and the reason that rule a route out, or None.
+
+    Credentials are left out: looking them up is I/O, so the caller does it last."""
+    if route is Route.MUSIC and not music_app:
+        return "Automation", "Music.app can be read on macOS only"
+    if route is Route.WEB and not level.web:
+        return "browser", capabilities.reason("web")
+    if route in (Route.PUBLIC, Route.DEVELOPER, Route.USER) and not level.network:
+        return "network", capabilities.reason("network")
+    if route is Route.USER and not level.account:
+        return "account", capabilities.reason("account")
+    if route is Route.WITHHELD:
+        return "account", (
+            "the personal station is served from a catalog address that needs the Music "
+            "User Token, and this server never sends that token there"
+        )
+    return None
+
+
+def available_actions(tool: str, level: Level, music_app: bool) -> list[str]:
+    """Return the reads of ``tool`` that this level and system can run at all.
+
+    Args:
+        tool: Name of the tool.
+        level: The capability record in force.
+        music_app: Whether Music.app can be reached on this system.
+
+    Returns:
+        Action names in table order. One that lacks only a credential is included:
+        the user can add it while the server runs.
+    """
+    return [
+        action
+        for action in read_actions(tool)
+        if any(_missing(r, level, music_app) is None for r in ROUTES[tool][action])
+    ]
+
+
+def check_routes(
+    tool: str,
+    arguments: Mapping[str, Any],
+    level: Level,
+    *,
+    music_app: bool,
+    tier: Callable[[], int],
+) -> tuple[Route, ...]:
+    """Refuse an authorized read that has no way to its data.
+
+    Args:
+        tool: Name of the tool.
+        arguments: What ``authorize`` returned.
+        level: The capability record in force.
+        music_app: Whether Music.app can be reached on this system.
+        tier: Reads the credential tier (ADR 0001). Called only when it decides.
+
+    Returns:
+        The routes that are available, preferred first.
+
+    Raises:
+        PolicyDenied: No route is available. The text gives each reason.
+    """
+    action = arguments["action"]
+    usable: list[Route] = []
+    why: list[tuple[str, str]] = []
+    held: Optional[int] = None
+    for route in routes(tool, action, arguments):
+        problem = _missing(route, level, music_app)
+        needed = _TIERS.get(route, 0)
+        # A stored credential decides only when no earlier route needs none.
+        if problem is None and needed and not usable:
+            held = tier() if held is None else held
+            if held < needed:
+                problem = (
+                    ("catalog credential", "no usable Apple developer credential is stored")
+                    if held < 1
+                    else ("account credential", "no Music User Token is stored")
+                )
+        if problem is None:
+            usable.append(route)
+        elif problem not in why:
+            why.append(problem)
+    if usable:
+        return tuple(usable)
+    names = ", ".join(name for name, _ in why)
+    noun = "capability" if len(why) == 1 else "capabilities"
+    raise PolicyDenied(
+        f"{tool} action '{action}' was not run ({names} {noun}): "
+        f"{'; '.join(reason for _, reason in why)}."
+    )
 
 
 # -- startup ------------------------------------------------------------------
@@ -405,6 +608,8 @@ def validate(tools: Iterable[str]) -> None:
                 raise PolicyError(f"{tool} has no actions")
             for action, rule in rules.items():
                 _validate_rule(f"{tool} action '{action}'", rule, rules)
+            if set(ROUTES[tool]) != set(read_actions(tool)) or not all(ROUTES[tool].values()):
+                raise PolicyError(f"{tool} has a read without a route")
     except PolicyError:
         raise
     except Exception as exc:  # a malformed table can fail in any way: never start on it
@@ -430,10 +635,10 @@ _SUMMARY: Final[Mapping[str, str]] = MappingProxyType(
     {
         "playlist": "Your playlists and playlist folders.",
         "library": "Your library.",
-        "catalog": "Apple Music catalog, through Apple's API.",
+        "catalog": "Apple Music catalog, through Apple's official services.",
         "discover": "Personalized discovery and charts.",
         "playback": "What is playing now.",
-        "queue": "The Up Next queue of Apple Music in Safari.",
+        "queue": "The Up Next queue of a web player.",
         "config": "Server settings, sign-in state and activity log.",
     }
 )
@@ -464,25 +669,14 @@ _DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxy
             ),
             ("favorites lists the songs marked Favorite in Music.app (macOS).", False, False),
             (
-                "replay is Apple Music Replay, the yearly listening recap: year='' is the latest "
+                "replay is Apple Music Replay, the yearly listening recap, read from the Replay "
+                "playlists already in Music.app (macOS, top songs only): year='' is the latest "
                 "year, '2018' a past one, 'all-time' everything, 'list' the years available; "
-                "types='songs' (default), 'albums', 'artists' or 'all'; limit=0 for all.",
-                False,
-                False,
-            ),
-            (
-                "Without the sign-in, replay reads the Replay playlists already in Music.app "
-                "(top songs only).",
+                "limit=0 for all.",
                 False,
                 False,
             ),
             ("rate needs rate_action='get': the rating of a track (macOS).", False, False),
-            (
-                "With track empty and artist set, rate says whether the artist is a favorite "
-                "(needs the sign-in).",
-                True,
-                False,
-            ),
             (
                 "snapshot needs query='list' (saved snapshot files) or query='history' "
                 "(recorded library changes) (macOS).",
@@ -491,7 +685,13 @@ _DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxy
             ),
         ),
         "catalog": (
-            ("search is discovery: one query in, a ranked list out.", True, False),
+            (
+                "search is discovery: one query in, a ranked list out. Without a stored "
+                "developer credential it finds songs only, through public iTunes Search; every "
+                "other action needs that credential.",
+                True,
+                False,
+            ),
             (
                 "resolve turns identifiers into catalog IDs; use it instead of repeated "
                 "searches. resolve(isrcs=...) is exact, 25 per request. resolve(tracks=...) "
@@ -503,8 +703,12 @@ _DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxy
         ),
         "discover": (
             (
-                "personal_station and song_station return the details of a station; they do "
-                "not play it.",
+                "song_station returns the details of a station; it does not play it.",
+                True,
+                False,
+            ),
+            (
+                "Every action needs a stored developer credential.",
                 True,
                 False,
             ),
@@ -533,8 +737,9 @@ _DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxy
         ),
         "config": (
             (
-                "info: level, preferences, cache and exported files. auth-status: which tokens "
-                "are present and whether they work. audit-log: past changes made by this server.",
+                "info: level, preferences, cache and exported files. auth-status: what this "
+                "server may reach and which permissions that needs, without asking macOS or "
+                "Apple. audit-log: past changes made by this server.",
                 False,
                 False,
             ),
@@ -543,8 +748,8 @@ _DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxy
 )
 
 
-def describe(tool: str, level: Level) -> str:
-    """Return the tool description for this mode and permission level."""
+def describe(tool: str, level: Level, music_app: bool = True) -> str:
+    """Return the tool description for this mode, permission level and system."""
     details = [
         text
         for text, network, web in _DETAILS[tool]
@@ -555,7 +760,7 @@ def describe(tool: str, level: Level) -> str:
             _SUMMARY[tool],
             "Read-only: it changes nothing in Apple Music. The server still updates its own "
             "cache and audit log.",
-            f"Actions: {', '.join(read_actions(tool))}.",
+            f"Actions: {', '.join(available_actions(tool, level, music_app))}.",
             *details,
         ]
     )

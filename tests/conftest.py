@@ -112,10 +112,53 @@ def api_unreachable(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _unrestricted_level(monkeypatch):
-    """Tests run unrestricted unless they set a permission level themselves, so
-    a level exported in the developer's shell can't leak into the suite."""
+    """Give the tests of the dormant upstream code the routes that code needs.
+
+    No startup setting can produce this record (test_access_boundaries proves it):
+    it is built by hand, here only, so the code kept for upstream compatibility
+    stays tested. For the same reason the modules send through the plain library,
+    where these tests put their fakes, and not through ``transport``.
+
+    So these tests say nothing about what production may reach. Tests about that
+    take ``production_level``, which undoes all of it. It also keeps a level
+    exported in the developer's shell out of the suite."""
+    from applemusic_mcp import amp_api, auth, capabilities, paths, server
+
     monkeypatch.delenv("APPLEMUSIC_LEVEL", raising=False)
     monkeypatch.delenv("APPLEMUSIC_ALLOW_UI", raising=False)
+    monkeypatch.delenv("APPLEMUSIC_USER_TOKEN", raising=False)
+    record = capabilities.Level(
+        "full", network=True, web=True, ui=True, explicit=False, account=True
+    )
+    monkeypatch.setattr(capabilities, "_frozen", record)
+    monkeypatch.setattr(paths, "_pinned", None)
+    for module in (server, amp_api, auth):
+        monkeypatch.setattr(module, "requests", requests)
+    # The files of a test hold no credentials; its fakes stand for a full set.
+    monkeypatch.setattr(server, "official_tier", lambda: 2)
+    # ``server.main`` and the guard tests wrap these for the whole process.
+    monkeypatch.setattr(requests.Session, "request", requests.Session.request)
+    monkeypatch.setattr(requests.Session, "send", requests.Session.send)
+
+
+@pytest.fixture
+def production_level(_unrestricted_level, monkeypatch):
+    """Run the test on the real startup path instead of the hand-built record.
+
+    Returns a function that starts "a new process" with a level: it freezes the
+    settings again, through the same call the server makes."""
+    from applemusic_mcp import amp_api, auth, capabilities, server, transport
+
+    for module in (server, amp_api, auth):
+        monkeypatch.setattr(module, "requests", transport)
+    monkeypatch.setattr(server, "official_tier", auth.official_tier)
+    monkeypatch.setattr(capabilities, "_frozen", None)
+
+    def start(level=None):
+        monkeypatch.setattr(capabilities, "_frozen", None)
+        return capabilities.freeze(level)
+
+    return start
 
 
 def _refuse_osascript(monkeypatch):
@@ -198,7 +241,11 @@ os.environ.setdefault("APPLEMUSIC_NO_KEYRING", "1")
 # ~/.applemusic-mcp, or ~/.cache, no matter what it forgets to mock.
 import tempfile as _tempfile
 
-os.environ.setdefault("APPLEMUSIC_MCP_HOME", _tempfile.mkdtemp(prefix="amc-test-home-"))
+# The real path: macOS keeps temporary files under /var, which is a link, and the
+# server refuses a storage folder that is reached through one.
+os.environ.setdefault(
+    "APPLEMUSIC_MCP_HOME", os.path.realpath(_tempfile.mkdtemp(prefix="amc-test-home-"))
+)
 
 from applemusic_mcp import applescript as asc
 from applemusic_mcp import audit_log

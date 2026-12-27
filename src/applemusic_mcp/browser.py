@@ -45,7 +45,7 @@ logger = get_logger(__name__)
 
 MUSIC_URL = "https://music.apple.com"
 BROWSE_URL = f"{MUSIC_URL}/us/browse"
-from . import paths
+from . import capabilities, paths, processes
 from .musickit_js import (  # shared MusicKit JS (Chrome + Safari engines)
     _ADD_JS,
     _CONTROL_JS,
@@ -83,6 +83,7 @@ def _looks_like_missing_browser(exc: BaseException) -> bool:
 
 def _install_playwright_chromium() -> bool:
     """One-time auto-install of Playwright's Chromium build. Returns True on success."""
+    processes.refuse_program("Installing a browser", "web")
     import subprocess
     import sys
 
@@ -112,6 +113,7 @@ def _profile_in_use() -> bool:
     """True if a Chrome is already running on our persistent profile (e.g. the MCP
     server holds it). Used so a standalone CLI login fails fast instead of fighting
     the server for the profile lock and tearing down its browser context."""
+    processes.refuse_program("Looking for a running browser", "web")
     import subprocess
 
     try:
@@ -148,6 +150,9 @@ class _BrowserEngine:
     # -- lifecycle -----------------------------------------------------------
 
     def _ensure_thread(self) -> None:
+        # Every browser call starts here, before Playwright is imported and before
+        # the profile folder is touched.
+        capabilities.require("web", "The Chrome web player")
         with self._lock:
             if self._thread and self._thread.is_alive():
                 if self._start_error:
@@ -986,6 +991,7 @@ def clear_session() -> None:
     """Shut the browser engine down and delete the persistent Chrome profile (the
     signed-in Apple ID session). Lets logout/reset hand the user a clean slate so
     the next sign-in can use a different account."""
+    capabilities.require("web", "Deleting the browser profile")
     import shutil
 
     try:

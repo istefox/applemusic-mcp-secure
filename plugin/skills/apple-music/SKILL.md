@@ -20,7 +20,11 @@ Invoke when users ask to:
 
 ## Permission Levels (MCP server)
 
-The applemusic-mcp server runs at a level the user picks in their MCP client config: `music` (Music.app only), `api` (+ Apple's music APIs), `web` (+ web players), or `full` (everything), optionally with `--allow-ui` (Accessibility clicks). If the server refuses something because of its level, tell the user what it needs and where to change it. Don't work around the refusal with `osascript`, a browser, or anything in this guide: the user chose that limit.
+The applemusic-mcp server runs at a level the user picks in their MCP client config: `music` (the default: Music.app only, no network) or `api` (+ Apple's public search and official catalog). `web` and `full` are old names for `api`. Safari, Chrome and Accessibility clicks are disabled, and no setting turns them on. The server is read-only: it lists, searches and shows, and refuses every change.
+
+If the server refuses something, tell the user which capability it named and why. Don't suggest a setting to get around it. Don't work around the refusal with `osascript`, a browser, or anything in this guide: the user chose that limit.
+
+The rest of this guide comes from the original project. Where it describes changes, web sign-in, the Safari or Chrome engine, or UI automation, it doesn't apply to this server.
 
 ## Critical Rule: Library-First Workflow
 
@@ -379,26 +383,10 @@ osascript stderr messages map to a small set of environmental states. When Apple
 
 # UI Automation (macOS)
 
-> **Add-to-library/playlist UI automation was removed in 0.15.0.** Catalog
-> add-to-library and auto_add→playlist run over the **unified Apple Music API**
-> (developer token generated **or** sourced from Apple's public web player, plus a
-> `media-user-token`). The old UI add path was version-fragile (it broke across
-> macOS/Music.app releases, #37). To enable the API path: `applemusic-mcp login`
-> (or `login --dev` with a developer token). On **macOS** `login` defaults to reading the
-> media-user-token from a signed-in **Safari** — no Chrome/Playwright — provided
-> Safari → Settings → Advanced → Develop → "Allow JavaScript from Apple Events" is
-> enabled; `login --chrome` uses the Chrome web player instead (needs
-> `pip install 'applemusic-mcp[browser]'`). **Off macOS**, `login` opens Chrome
-> (Playwright ships by default there). The UI primitives below remain only for
-> **playback / play-from-URL** and catalog *search*, not for adding.
->
-> **Engines (`mode` pref / per-call `engine=`):** `auto` (default — native Music.app
-> for playback, **Safari** for the Up Next queue, the API for data on macOS; Chrome
-> off-mac), `native`, `safari`, `chrome`, `api`. The **Safari** engine drives your
-> signed-in Safari's MusicKit through the same `do JavaScript` channel (DRM-native,
-> no Chrome) for play/control/now_playing/settings and the full queue — so on macOS
-> the whole web-player surface works without Playwright. Using the `queue` makes its
-> engine the active one, so `playback control` reaches it.
+> **The server doesn't use any of this.** UI automation, the Safari and Chrome engines and
+> signing in through a browser are disabled in this fork: never ask the user to grant
+> Accessibility, to change a Safari setting or to install a browser for it. This part is a
+> reference for people who script Music.app themselves.
 
 The remaining UI automation controls Music.app through System Events (Accessibility API) and CoreGraphics (mouse events).
 
@@ -485,22 +473,19 @@ When a user asks for something, the right MCP tool depends on whether they're se
 
 | Goal | Use | Notes |
 |---|---|---|
-| Find a song the user already has | `library(action='search', query='...')` | Local library only. AppleScript on macOS, API otherwise. |
+| Find a song the user already has | `library(action='search', query='...')` | Local library only, through Music.app on macOS. |
 | Find a playlist by name | `playlist(action='list', filter='alice')` | Loose name match, returns matching playlists with IDs. Do **not** use `action='search'` for this — that searches the *tracks inside* a given playlist and needs a `playlist` param. |
 | List the user's tracks in a genre | `library(action='search', query='Rock', types='genre')` | Filters on the track's genre field — **macOS-only**. Do NOT route a genre name through plain full-text search: it never looks at the genre field, so "Rock" would false-match a song titled *"Rock Your Body."* Zero matches returns "No tracks found"; off macOS it reports genre filtering isn't available via the API. |
-| Find a song in Apple Music's full catalog | `catalog(action='search', query='...')` | Tries API first, falls back to Music.app UI search on tokenless macOS. |
-| Favorite an artist (the red star in All Artists) | `library(action='rate', rate_action='love', artist='Radiohead')` | No `track`. `rate_action='clear'` removes it, `'get'` says which. Artist is a name or catalog artist ID; several artists with the same name refuse and list their IDs. Needs the sign-in (`applemusic-mcp login`): Music.app can't do this. Artists can't be disliked or star-rated. |
-| Add a catalog song to the user's library | `library(action='add', track='...')` | API only — needs a developer token (generated or harvested) + a media-user-token (`signin`). The UI-automation fallback was removed in 0.15.0 (see note above). |
-| Add a song (in library OR catalog) to a playlist | `playlist(action='add', track='...', auto_add=True)` | `auto_add=True` is required to reach the catalog when the song isn't already in the library. Default is False to avoid unwanted library writes — set it to True for "fill this playlist" workflows. |
-| Browse charts / recommendations | `discover` | API only. No UI fallback for this one. |
-| Sort a playlist (by artist, album, title or year) | `playlist(action='sort', playlist='...', sort_by='artist')` | Makes a sorted copy and leaves the original alone. Use `in_place=True` only when the user asks to reorder the playlist itself, and tell them it rewrites it: a backup is made first and kept if anything fails, and each song's date added becomes today. Smart and Apple Music playlists sort only as a copy. To just show it sorted, use `playlist(action='tracks', playlist='...', sort_by='year')` — nothing is written. |
+| Find a song in Apple Music's full catalog | `catalog(action='search', query='...')` | Needs level `api`. Songs work without a token, through Apple's public iTunes Search. Other types need a developer token. |
+| Browse charts / recommendations | `discover` | Charts need level `api` and a developer token. Recommendations and other personal data online are disabled. |
+| See a playlist sorted (by artist, album, title or year) | `playlist(action='tracks', playlist='...', sort_by='year')` | Nothing is written. |
 | Pick one of several playlists with the same name | `playlist(..., playlist='<ID>')` | On macOS every playlist input takes the 16-hex ID from `playlist(action='list')`. A same-name refusal lists each candidate's ID and song count: pass the ID, don't ask the user to rename. |
-| Apple Music Replay (top songs, albums, artists by year) | `library(action='replay', year='2018')` | `year='list'` shows every year's Replay playlist and link; `replay_action='add'` adds them to the library, where they play like other playlists; moving one into a folder needs the sign-in, because Music.app can't move them. Signed in gives play counts and every year; Music.app-only reads the Replay playlists the user added. |
-| Check sign-in and macOS permissions | `config(action='status')` | Shows sign-in, level and each macOS permission the level needs, what it's used for, and the fix when one is missing. |
+| Apple Music Replay (top songs by year) | `library(action='replay', year='2018')` | Reads the Replay playlists the user added to Music.app. `year='list'` shows which ones there are. No play counts, albums or artists. |
+| Check what the server may reach | `config(action='status')` | Shows the level, each route as enabled or disabled with the reason, the stored credentials and the macOS permissions needed. It doesn't check them, so it can't say if one was granted. |
 
 `library(action='search')` returns one page: `limit` (default 25) caps the results and `offset` pages through larger result sets. The text header shows `start-end of total`, so when `end < total` there are more results — bump `offset` by `limit` to fetch the next page (mirrors `action='browse'`).
 
-If `library(action='search')` returns "No songs found in library", it is **not** a hint to set up an API token — it's a hint to try `catalog(action='search')` or `playlist(action='add', auto_add=True)` instead. The tokenless macOS path covers all of these.
+If `library(action='search')` returns "No songs found in library", the song isn't in the library. At level `api`, try `catalog(action='search')`.
 
 ## Compound flows (no API)
 

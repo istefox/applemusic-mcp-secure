@@ -21,9 +21,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-import requests
-
-from . import auth, redaction
+from . import auth, capabilities, redaction
+from . import transport as requests
 
 AMP = "https://amp-api.music.apple.com/v1"
 ORIGIN = "https://music.apple.com"
@@ -181,6 +180,7 @@ def _headers() -> dict:
     # amp-api.music.apple.com is the web player's host: it accepts the harvested
     # AMPWebPlay token and 401s a generated (Apple Developer) token. Always use
     # the web token here — NOT resolve_developer_token(), which prefers generated.
+    capabilities.require("web", "The web player's service")
     return {
         "Authorization": f"Bearer {auth.resolve_web_token()}",
         "Music-User-Token": auth.get_user_token(),
@@ -205,6 +205,10 @@ def session_status() -> str:
     very count that's keeping us throttled."""
     if throttled_recently():
         return "throttled"
+    if not capabilities.current().web:
+        # The probe asks the web player's service, which is off. The official API
+        # keeps its own record of a throttle; anything else stays unexplained.
+        return "throttled" if throttled_recently(rail=API) else "error"
     try:
         r = requests.get(
             f"{AMP}/me/library/playlists", headers=_headers(), params={"limit": 1}, timeout=TIMEOUT

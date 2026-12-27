@@ -1,73 +1,115 @@
-"""Permission levels: parsing, the env contract, and refusal messages."""
+"""Permission levels: resolving the settings, freezing them, and refusal messages."""
 
 import pytest
 
 from applemusic_mcp import capabilities as caps
 
 
-def test_unset_is_unrestricted():
-    lvl = caps.parse(None, None)
+def _everything():
+    """The record of the dormant tests. No setting resolves to it."""
+    return caps.Level("full", network=True, web=True, ui=True, explicit=False, account=True)
+
+
+def test_unset_is_the_music_level():
+    lvl = caps.resolve(None, None)
     assert (lvl.name, lvl.network, lvl.web, lvl.ui, lvl.explicit) == (
-        "unrestricted",
-        True,
-        True,
-        True,
+        "music",
+        False,
+        False,
+        False,
         False,
     )
 
 
 @pytest.mark.parametrize(
-    "raw,network,web",
+    "raw,name,network",
     [
-        ("music", False, False),
-        ("api", True, False),
-        ("web", True, True),
-        (" Music ", False, False),
-        ("API", True, False),
+        ("music", "music", False),
+        ("api", "api", True),
+        ("web", "api", True),
+        (" Music ", "music", False),
+        ("API", "api", True),
+        (" Web\n", "api", True),
     ],
 )
-def test_levels_normalize(raw, network, web):
-    lvl = caps.parse(raw, None)
-    assert (lvl.network, lvl.web, lvl.ui, lvl.explicit) == (network, web, False, True)
+def test_levels_normalize(raw, name, network):
+    lvl = caps.resolve(raw, None)
+    assert (lvl.name, lvl.network, lvl.web, lvl.ui, lvl.explicit) == (
+        name,
+        network,
+        False,
+        False,
+        True,
+    )
 
 
-@pytest.mark.parametrize("raw", ["apis", "all", "", "native"])
+@pytest.mark.parametrize("raw", ["apis", "all", "", "native", "unrestricted"])
 def test_bad_level_raises(raw):
-    with pytest.raises(ValueError, match="music, api, web"):
-        caps.parse(raw, None)
+    with pytest.raises(ValueError, match="Choose one of: music, api\\."):
+        caps.resolve(raw, None)
 
 
-@pytest.mark.parametrize("ui,expected", [("1", True), ("true", True), ("0", False), (None, False)])
-def test_ui_flag(ui, expected):
-    assert caps.parse("music", ui).ui is expected
+@pytest.mark.parametrize("ui", ["1", "true", "YES", "on", "maybe"])
+def test_a_request_for_ui_control_is_an_error(ui):
+    with pytest.raises(ValueError, match="Accessibility .* cannot be turned on"):
+        caps.resolve("music", ui)
 
 
-def test_current_reads_env(monkeypatch):
+@pytest.mark.parametrize("ui", ["0", "false", " No ", "off", "", None])
+def test_ui_flag(ui):
+    assert caps.resolve("music", ui).ui is False
+
+
+def test_current_reads_env(monkeypatch, production_level):
     monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
-    monkeypatch.setenv("APPLEMUSIC_ALLOW_UI", "1")
+    monkeypatch.setenv("APPLEMUSIC_ALLOW_UI", "0")
     lvl = caps.current()
-    assert (lvl.name, lvl.ui) == ("api", True)
+    assert (lvl.name, lvl.ui) == ("api", False)
 
 
-def test_require_denies_with_client_config_hint(monkeypatch):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+def test_current_is_frozen_by_the_first_read(monkeypatch, production_level):
+    first = caps.current()
+    monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
+    assert caps.current() is first and first.name == "music"
+    assert caps.freeze("api") is first
+
+
+def test_the_option_wins_over_the_environment(monkeypatch, production_level):
+    monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
+    assert production_level("music").name == "music"
+
+
+def test_an_old_level_name_warns_on_stderr_only(capsys, production_level):
+    assert production_level("full").name == "api"
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.count("level 'full' is deprecated and now means 'api'") == 1
+    caps.current()
+    assert capsys.readouterr() == ("", "")
+
+
+def test_require_denies_with_the_capability_and_the_reason(production_level):
+    production_level("music")
     with pytest.raises(caps.CapabilityDenied) as e:
         caps.require("network", "Catalog search")
     msg = str(e.value)
-    assert "Catalog search" in msg and "--level api" in msg and "(music)" in msg
-    assert "client config" in msg
+    assert "Catalog search" in msg and "network capability" in msg and "'music'" in msg
+    # The text reaches the model: it says why, and does not tell it how to get more.
+    assert "--level" not in msg
 
 
-def test_require_ui_names_the_flag(monkeypatch):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "web")
-    with pytest.raises(caps.CapabilityDenied, match="--allow-ui"):
+def test_require_ui_names_the_capability(production_level):
+    production_level("web")
+    with pytest.raises(caps.CapabilityDenied, match="Accessibility capability") as e:
         caps.require("ui", "Playing a song that isn't in your library")
+    assert "--allow-ui" not in str(e.value)
 
 
-def test_require_passes_when_allowed(monkeypatch):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "web")
+def test_require_passes_when_allowed(production_level):
+    production_level("web")
     caps.require("network", "x")
-    caps.require("web", "x")
+    with pytest.raises(caps.CapabilityDenied, match="browser capability"):
+        caps.require("web", "x")
 
 
 def test_require_passes_unrestricted():
@@ -77,33 +119,33 @@ def test_require_passes_unrestricted():
 
 
 def test_modes_by_level():
-    assert caps.MODES_BY_LEVEL["music"] == ("auto", "native")
-    assert "api" in caps.MODES_BY_LEVEL["api"] and "safari" not in caps.MODES_BY_LEVEL["api"]
-    assert {"safari", "chrome", "web"} <= set(caps.MODES_BY_LEVEL["web"])
+    assert caps.allowed_modes(caps.resolve("music")) == ("auto", "native")
+    assert caps.allowed_modes(caps.resolve("api")) == ("auto", "native")
+    assert caps.allowed_modes(caps.resolve("web")) == ("auto", "native")
 
 
-# -- network guard at the music level ---------------------------------------
+# -- network guard ------------------------------------------------------------
 
 import requests  # noqa: E402
 
 
-def test_guard_blocks_requests_at_music(monkeypatch):
-    monkeypatch.setattr(requests.Session, "request", requests.Session.request)  # restored on teardown
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+def test_guard_blocks_requests_at_music(production_level):
+    production_level("music")
     assert caps.install_network_guard() is True
-    with pytest.raises(caps.CapabilityDenied, match="--level api") as e:
+    with pytest.raises(caps.CapabilityDenied, match="network capability") as e:
         requests.get("https://api.music.apple.com/v1/catalog/us/search")
-    assert "api.music.apple.com" in str(e.value)
+    assert "'music'" in str(e.value)
 
 
 @pytest.mark.parametrize("level", ["api", "web", None])
-def test_guard_not_installed_above_music(monkeypatch, level):
-    original = requests.Session.request
-    monkeypatch.setattr(requests.Session, "request", original)
-    if level:
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", level)
-    assert caps.install_network_guard() is False
-    assert requests.Session.request is original
+def test_guard_is_installed_at_every_level(production_level, level):
+    production_level(level)
+    assert caps.install_network_guard() is True
+    with pytest.raises(caps.CapabilityDenied):
+        requests.get("https://api.music.apple.com/v1/catalog/us/search")
+    installed = requests.Session.request
+    assert caps.install_network_guard() is True
+    assert requests.Session.request is installed  # not wrapped twice
 
 
 def test_guard_is_not_a_requests_exception():
@@ -122,29 +164,30 @@ FastMCP = server.FastMCP  # mcp 1.x FastMCP or 2.x MCPServer, per server's impor
 
 
 @pytest.mark.parametrize(
-    "level,ui,hidden",
+    "level,hidden,hidden_off_macos",
     [
-        ("music", None, {"catalog", "discover", "queue"}),
-        ("music", "1", {"catalog", "discover", "queue"}),
-        ("api", None, {"queue"}),
-        ("web", None, set()),
-        (None, None, set()),
+        ("music", {"catalog", "discover"}, {"catalog", "discover", "playlist"}),
+        ("api", set(), set()),
+        ("web", set(), set()),
+        ("full", set(), set()),
+        (None, {"catalog", "discover"}, {"catalog", "discover", "playlist"}),
     ],
 )
-def test_hidden_tools(monkeypatch, level, ui, hidden):
+def test_hidden_tools(monkeypatch, level, hidden, hidden_off_macos):
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-    assert server.hidden_tools(caps.parse(level, ui)) == hidden
-    # Off macOS there is no Music.app and no Safari, so nothing to read there.
+    # Up Next is a web player's queue, and no level reads a web player.
+    assert server.hidden_tools(caps.resolve(level)) == hidden | {"queue"}
+    # Off macOS there is no Music.app, so nothing is playing there.
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
-    assert server.hidden_tools(caps.parse(level, ui)) == hidden | {"queue", "playback"}
+    assert server.hidden_tools(caps.resolve(level)) == hidden_off_macos | {"queue", "playback"}
 
 
-def test_apply_level_removes_tools(monkeypatch):
+def test_apply_level_removes_tools(monkeypatch, production_level):
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     app = FastMCP("t")
     for name in ("playlist", "catalog", "discover", "queue"):
         app.tool(name=name)(lambda: "")
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+    production_level("music")
     removed = server.apply_level(app)
     names = {t.name for t in asyncio.run(app.list_tools())}
     assert set(removed) == {"catalog", "discover", "queue"} and names == {"playlist"}
@@ -165,24 +208,39 @@ def test_server_registers_the_tools_hidden_tools_names():
     assert {"catalog", "discover", "queue", "playback"} <= names
 
 
-# -- full: everything, named --------------------------------------------------
+# -- full: an old name for api, and the record of the dormant tests -----------
 
 
-def test_full_level_allows_everything():
-    lvl = caps.parse("full", None)
-    assert (lvl.name, lvl.network, lvl.web, lvl.ui, lvl.explicit) == ("full", True, True, True, True)
+def test_full_level_means_api():
+    lvl = caps.resolve("full", None)
+    assert (lvl.name, lvl.network, lvl.web, lvl.ui, lvl.explicit) == (
+        "api",
+        True,
+        False,
+        False,
+        True,
+    )
 
 
-def test_full_level_allows_every_mode():
-    assert set(caps.MODES_BY_LEVEL["full"]) == {"auto", "native", "api", "safari", "chrome", "web"}
+def test_every_route_allows_every_mode():
+    assert set(caps.allowed_modes(_everything())) == {
+        "auto",
+        "native",
+        "api",
+        "safari",
+        "chrome",
+        "web",
+    }
 
 
-def test_full_level_hides_no_tools(monkeypatch):
+def test_every_route_hides_no_tools(monkeypatch):
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-    assert server.hidden_tools(caps.parse("full", None)) == set()
+    assert server.hidden_tools(_everything()) == set()
 
 
-def test_full_level_requires_nothing(monkeypatch):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "full")
-    for cap in ("network", "web", "ui"):
-        caps.require(cap, "x")
+def test_full_level_requires_the_disabled_routes(production_level):
+    production_level("full")
+    caps.require("network", "x")
+    for cap in ("web", "ui", "account"):
+        with pytest.raises(caps.CapabilityDenied):
+            caps.require(cap, "x")

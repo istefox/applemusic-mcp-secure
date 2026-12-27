@@ -20,7 +20,6 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-import requests
 from urllib3.exceptions import MaxRetryError
 
 # mcp 2.0 (2026-07-28) renamed the module and the class; everything we use of it
@@ -44,9 +43,13 @@ from .auth import (
     can_generate_developer_token,
     developer_token_info,
     has_user_token,
+    official_tier,
     secret_get,
     secret_delete,
 )
+
+# Same shape as the library, but every request passes the checks of ADR 0003.
+from . import transport as requests
 from . import applescript as asc
 from . import amp_api
 from .track_cache import get_track_cache, get_cache_dir
@@ -55,6 +58,7 @@ from . import redaction
 from . import __version__ as _pkg_version
 from . import paths
 from . import capabilities
+from . import access_report
 from . import macperms
 from . import playlist_sort
 from . import policy
@@ -500,25 +504,48 @@ _EXPORT_TTL_S = 7 * 24 * 3600  # exports older than this are GC'd on the next wr
 _EXPORT_MAX_FILES = 50  # hard cap on retained exports regardless of age
 
 
+def _export_files(cache_dir: Path) -> list[tuple[str, os.stat_result]]:
+    """List the export files of a folder, newest first.
+
+    Args:
+        cache_dir: The cache root.
+
+    Returns:
+        Name and stat of each file. The other files that live there (track cache,
+        audit log) are not exports: a client may list and read exports only.
+    """
+    found = [
+        (name, info)
+        for name, info in paths.Folder(cache_dir).list("*_*.csv", "*_*.json")
+        if name != "track_cache.json"  # the old name of the track cache
+    ]
+    return sorted(found, key=lambda entry: entry[1].st_mtime, reverse=True)
+
+
+def _csv_text(rows: list[dict], fields: list[str]) -> str:
+    """Render rows as CSV. Keys outside ``fields`` are left out."""
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue()
+
+
 def _gc_exports(cache_dir: Path) -> None:
     """Keep the export dir bounded so artifacts never accumulate forever (release
     contract: "cleans up after itself"). Drops timestamped export files older than
     the TTL and caps the total count. Matches only ``prefix_timestamp`` exports
-    (the ``*_*`` glob) so it never touches ``cache.json``, the audit log, or the
-    snapshots subdir."""
+    (see ``_export_files``) so it never touches ``cache.json``, the audit log, or
+    the snapshots subdir."""
     try:
-        files = sorted(
-            list(cache_dir.glob("*_*.csv")) + list(cache_dir.glob("*_*.json")),
-            key=lambda f: f.stat().st_mtime,
-            reverse=True,
-        )
+        files = _export_files(cache_dir)
     except OSError:
         return
     now = time.time()
-    for i, f in enumerate(files):
+    for i, (name, info) in enumerate(files):
         try:
-            if i >= _EXPORT_MAX_FILES or (now - f.stat().st_mtime) > _EXPORT_TTL_S:
-                f.unlink()
+            if i >= _EXPORT_MAX_FILES or (now - info.st_mtime) > _EXPORT_TTL_S:
+                paths.Folder(cache_dir).delete(name)
         except OSError:
             pass
 
@@ -658,10 +685,7 @@ def write_tracks_csv(track_data: list[dict], csv_path: Path, include_extras: boo
             "artwork_url",
         ]
 
-    with open(csv_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=csv_fields, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(track_data)
+    paths.Folder(csv_path.parent).write(csv_path.name, _csv_text(track_data, csv_fields))
 
 
 def _format_full(t: dict) -> str:
@@ -845,10 +869,10 @@ def format_output(
     if export in ("csv", "json"):
         cache_dir = get_cache_dir()
         _gc_exports(cache_dir)  # bound the export dir before writing another file
-        timestamp = get_timestamp()
+        # The prefix can hold words of the user: a file name takes no separators.
+        file_name = re.sub(r"[/\\\0]", "_", file_prefix) + f"_{get_timestamp()}.{export}"
 
         if export == "csv":
-            file_path = cache_dir / f"{file_prefix}_{timestamp}.csv"
             # Determine fields based on full flag
             if items and "duration" in items[0]:
                 # `explicit` must ride along here too: the verification note is
@@ -880,42 +904,26 @@ def format_output(
             else:
                 csv_fields = list(items[0].keys()) if items else []
 
-            with open(file_path, "w", newline="", encoding="utf-8") as f:
-                writer = csv.DictWriter(f, fieldnames=csv_fields, extrasaction="ignore")
-                writer.writeheader()
-                writer.writerows(items)
+            content = _csv_text(items, csv_fields)
         else:  # json
-            file_path = cache_dir / f"{file_prefix}_{timestamp}.json"
-            with open(file_path, "w", encoding="utf-8") as f:
-                json.dump(
-                    (
-                        items
-                        if full
-                        else [
-                            {
-                                k: v
-                                for k, v in item.items()
-                                if k
-                                in {
-                                    "name",
-                                    "duration",
-                                    "artist",
-                                    "album",
-                                    "year",
-                                    "genre",
-                                    "id",
-                                    "track_count",
-                                    "release_date",
-                                    "explicit",
-                                }
-                                or k in extra_fields
-                            }
-                            for item in items
-                        ]
-                    ),
-                    f,
-                    indent=2,
-                )
+            kept = {
+                "name",
+                "duration",
+                "artist",
+                "album",
+                "year",
+                "genre",
+                "id",
+                "track_count",
+                "release_date",
+                "explicit",
+                *extra_fields,
+            }
+            rows = (
+                items if full else [{k: v for k, v in item.items() if k in kept} for item in items]
+            )
+            content = json.dumps(rows, indent=2)
+        file_path = paths.Folder(cache_dir).write(file_name, content)
 
         result_parts.append(f"Exported {len(items)} items: {file_path}")
         result_parts.append(f"Resource: exports://{file_path.name}")
@@ -993,6 +1001,15 @@ def _tool(*args, **kwargs):
                 call = signature.bind(*a, **kw)
                 call.apply_defaults()  # an omitted action is checked like a written one
                 checked = policy.authorize(fn.__name__, call.arguments)
+                # A read that has no way to its data stops here, before any effect
+                # and before a function could try another way.
+                policy.check_routes(
+                    fn.__name__,
+                    checked,
+                    capabilities.current(),
+                    music_app=APPLESCRIPT_AVAILABLE,
+                    tier=official_tier,
+                )
                 with policy.read_only_call():
                     return fn(**checked)
             except (policy.PolicyDenied, capabilities.CapabilityDenied) as e:
@@ -1011,31 +1028,29 @@ def _tool(*args, **kwargs):
 @mcp.resource("exports://list")
 def list_exports() -> str:
     """List all exported files in the cache directory."""
-    cache_dir = get_cache_dir()
-    files = sorted(cache_dir.glob("*.*"), key=lambda f: f.stat().st_mtime, reverse=True)
+    files = _export_files(get_cache_dir())
     if not files:
         return "No exports found"
-    return "\n".join(f"{f.name} ({f.stat().st_size} bytes)" for f in files[:50])
+    return "\n".join(f"{name} ({info.st_size} bytes)" for name, info in files[:50])
 
 
 @mcp.resource("exports://{filename}")
 def read_export(filename: str) -> str:
     """Read an exported file from the cache directory."""
-    # Containment must be checked on the RESOLVED path and before touching the
-    # filesystem. `is_relative_to` is purely lexical: cache_dir/"../../.ssh/id_rsa"
-    # satisfies it while resolving outside the cache entirely. What kept this
-    # from being exploitable was the MCP SDK binding {filename} to a single path
-    # segment -- a control this server does not own, so it is not one to rely on.
-    cache_dir = get_cache_dir().resolve()
-    candidate = Path(filename)
-    if candidate.is_absolute() or ".." in candidate.parts:
+    # The name is client input. The folder takes a plain name only and follows no
+    # link; the list keeps the other files of the cache (audit log, track cache)
+    # out of reach, since they are not exports.
+    folder = paths.Folder(get_cache_dir())
+    try:
+        if folder.stat(filename) is None:
+            return f"File not found: {filename}"
+        if filename not in {name for name, _ in _export_files(folder.path)}:
+            return "Invalid path"
+        return folder.read_text(filename)
+    except paths.PathRefused:
         return "Invalid path"
-    file_path = (cache_dir / candidate).resolve()
-    if cache_dir not in file_path.parents:
-        return "Invalid path"
-    if not file_path.is_file():
+    except FileNotFoundError:  # deleted since the check
         return f"File not found: {filename}"
-    return file_path.read_text(encoding="utf-8")
 
 
 def get_token_expiration_warning() -> str | None:
@@ -1073,16 +1088,28 @@ def get_headers() -> dict:
     Uses ``resolve_developer_token`` so the unified API path works with EITHER a
     generated (preferred) or harvested (fallback) developer token, plus the
     captured media-user-token.
+
+    The catalogue needs only the developer token (tier 1 of ADR 0001), so without a
+    saved user token the headers leave it out, and ``transport`` refuses a request
+    for account data that would need it.
     """
-    return {
+    headers = {
         "Authorization": f"Bearer {resolve_developer_token()}",
-        "Music-User-Token": get_user_token(),
         "Content-Type": "application/json",
         # The harvested AMPWebPlay web-player token is origin-bound: api.music.apple.com
         # returns 401 without this header. Generated (paid) tokens ignore it, so it's
         # safe to send unconditionally.
         "Origin": "https://music.apple.com",
     }
+    if capabilities.current().web or has_user_token():
+        headers["Music-User-Token"] = get_user_token()
+    return headers
+
+
+def _reads_account() -> bool:
+    """Whether this server may read account data: the network is on and both
+    credentials are stored. Looks at files only, so it is safe before a local read."""
+    return capabilities.current().network and official_tier() >= 2
 
 
 def _has_developer_token() -> bool:
@@ -1154,7 +1181,7 @@ def _effective_mode(override: str = "") -> str:
     if sel == "browser":  # legacy alias for the Chrome web player
         sel = "chrome"
     lvl = capabilities.current()
-    if lvl.explicit and sel not in capabilities.MODES_BY_LEVEL[lvl.name]:
+    if sel not in capabilities.allowed_modes(lvl):
         return "none" if override else "auto"
     return sel
 
@@ -1168,11 +1195,15 @@ def _engine() -> str:
     or ``web``. ``api`` is accepted as a back-compat alias for ``web``.
 
     Playback follows the engine (see ``_use_browser_playback``); there is no
-    separate playback knob. Honors APPLEMUSIC_FORCE_API_MODE for testing."""
+    separate playback knob. Honors APPLEMUSIC_FORCE_API_MODE for testing.
+
+    Without account data the answer is always ``native``, so that a library read
+    never turns into a request that would be refused."""
+    lvl = capabilities.current()
+    if not (lvl.network and lvl.account):
+        return "native"  # the library is read in Music.app or not at all
     if os.environ.get("APPLEMUSIC_FORCE_API_MODE") == "1":
         return "api"
-    if not capabilities.current().network:
-        return "native"  # the music level never leaves Music.app
     mode = _effective_mode()
     # safari/chrome are PLAYBACK engines — their data still comes from the REST API.
     if mode in ("web", "api", "safari", "chrome"):
@@ -1254,8 +1285,7 @@ def _platform_players() -> str:
 # A Chrome player belongs to the process that launched it, so this server could only
 # read a window it had opened itself, and a read never opens one.
 _CHROME_NOT_READ_MSG = (
-    "This read-only server doesn't read the Chrome web player. It reads Music.app, and "
-    "Apple Music that is already open in Safari (macOS)."
+    "This read-only server doesn't read the Chrome web player. It reads Music.app (macOS)."
 )
 
 
@@ -1264,9 +1294,11 @@ def _nothing_to_read_msg(selection: str, for_queue: bool) -> str:
     if selection in ("chrome", "browser"):
         return _CHROME_NOT_READ_MSG
     if not APPLESCRIPT_AVAILABLE:
-        return "This read-only server reads Music.app and Safari, and both need macOS."
-    if not capabilities.current().web and (for_queue or selection in ("safari", "web")):
-        return capabilities.denied_message("Reading the Safari web player", "web")
+        return "This read-only server reads Music.app, which needs macOS."
+    if not capabilities.current().web:
+        if for_queue or selection in ("safari", "web"):
+            return capabilities.denied_message("Reading the Safari web player", "web")
+        return "No player is selected: pass engine='native' for Music.app."
     if for_queue:
         return "Up Next is read from Apple Music in Safari: pass engine='safari'."
     return "No player is selected: pass engine='native' for Music.app, or engine='safari'."
@@ -1279,7 +1311,7 @@ def _no_player_msg(engine_override: Optional[str] = None, for_queue: bool = Fals
     mode = (engine_override or get_user_preferences().get("mode") or "auto").lower()
     if policy.in_read_only_call():
         return _nothing_to_read_msg(mode, for_queue)
-    if lvl.explicit and not lvl.web:
+    if not lvl.web:
         # Name the level only when it's what blocked a web player; a mode that
         # simply has no player (api) is fixed by changing the mode, not the level.
         wanted = _playback_engine_unclamped("chrome" if mode == "browser" else mode, for_queue)
@@ -1341,6 +1373,8 @@ def _use_browser_playback() -> bool:
     """Playback follows the engine: the web engine plays through the local Chrome
     web player, native plays through Music.app. There is no separate playback
     preference. Browser playback needs a signed-in session (a media-user-token)."""
+    if not capabilities.current().web:
+        return False
     if os.environ.get("APPLEMUSIC_FORCE_BROWSER_PLAYBACK") == "1":
         return True
     return _engine() == "api"
@@ -1470,8 +1504,8 @@ def _playlist_rename_api(name: str, new_name: str) -> str:
 
 
 _SESSION_EXPIRED_MSG = (
-    "Error: your Apple Music session has expired — re-run `applemusic-mcp login` "
-    "(browser) or `applemusic-mcp login --dev` (developer-token path)."
+    "Error: Apple refused the saved Apple Music session; it has probably expired. "
+    "This version of the server can't renew it."
 )
 # Apple's throttle is a ROLLING ~60-minute window with no Retry-After header, so
 # "wait a moment" was wrong advice: a short cooldown still 429s, and each retry
@@ -1516,7 +1550,7 @@ def _api_error(e: Exception) -> str:
     swallow errors into empty lists can be attributed correctly (#42)."""
     if isinstance(e, requests.exceptions.InvalidHeader):
         # The message would quote the offending header, which can be the token.
-        return "API Error: a saved sign-in token is malformed. Re-run `applemusic-mcp login`."
+        return "API Error: a saved sign-in token is malformed."
     resp = getattr(e, "response", None)
     code = getattr(resp, "status_code", None)
     if code is not None:
@@ -1885,6 +1919,16 @@ def _format_applescript_error(raw: str, operation: str = "") -> str:
             "Music.app. Open System Settings → Privacy & Security → Automation, "
             "find the app running this MCP, and enable the 'Music' toggle."
         )
+    if category == asc.ERROR_ACCESSIBILITY_DENIED:
+        # A different permission from Automation, and one this server never needs.
+        return (
+            f"Accessibility permission denied{op}. This server doesn't use Accessibility, "
+            "so there is nothing to allow in System Settings."
+        )
+    if category == asc.ERROR_ROUTE_DISABLED:
+        # Our own refusal: it names the capability and the reason, and no macOS
+        # permission would change it.
+        return raw
     if category == asc.ERROR_TIMEOUT:
         return (
             f"AppleScript timed out{op}. Music.app may be unresponsive — try "
@@ -1915,7 +1959,13 @@ def _play_after_add(label: str, last_err: str) -> str:
     cause instead of always blaming sync — otherwise the user waits forever on a
     "sync pending" that will never resolve."""
     cat = asc.classify_error(last_err or "")
-    if cat in (asc.ERROR_AUTOMATION_DENIED, asc.ERROR_MUSIC_NOT_RUNNING, asc.ERROR_TIMEOUT):
+    if cat in (
+        asc.ERROR_AUTOMATION_DENIED,
+        asc.ERROR_ACCESSIBILITY_DENIED,
+        asc.ERROR_ROUTE_DISABLED,
+        asc.ERROR_MUSIC_NOT_RUNNING,
+        asc.ERROR_TIMEOUT,
+    ):
         return _format_applescript_error(last_err, "play the just-added track")
     return f"[Catalog→Library] Added but sync pending: {label}"
 
@@ -2011,6 +2061,8 @@ def _find_api_playlist_by_name(name: str) -> tuple[str | None, FuzzyMatchResult 
         - playlist_id: API playlist ID (p.XXX) if found, None otherwise
         - fuzzy_match_result: Details about the match if fuzzy/partial, None if exact
     """
+    if not _reads_account():
+        return None, None  # Music.app answers alone; no token is made or renewed
     try:
         headers = get_headers()
         api_offset = 0
@@ -3471,7 +3523,7 @@ def _unified_auto_search_to_playlist(
     # no UI fallback. If the API path isn't available, tell the user how to enable
     # it rather than degrading to something unreliable.
     if not capabilities.current().network:
-        return (False, capabilities.denied_message("Adding from the catalog", "api"), steps)
+        return (False, capabilities.denied_message("Adding from the catalog", "network"), steps)
     if not _can_use_library_api():
         if _forced_tokenless():
             return (False, f"Catalog add disabled: {_FORCED_TOKENLESS_MSG}", steps)
@@ -4037,7 +4089,7 @@ def _playlist_tracks(
                     unknown_tracks.append(track)
 
                 # If we have unknown tracks, fetch from API
-                if unknown_tracks:
+                if unknown_tracks and _reads_account():
                     headers = get_headers()
 
                     # Find the playlist in the API library by matching name
@@ -5185,7 +5237,7 @@ class _MusicAppPlaylist:
             # Music.app finds it by name during the write.
             return _CatalogSong("", _Edition(r.value, r.artist, album), "", "name"), "", ""
         if not capabilities.current().network:
-            return None, _FAILED, capabilities.denied_message("Adding by track ID", "api")
+            return None, _FAILED, capabilities.denied_message("Adding by track ID", "network")
         if not _can_use_library_api():
             return None, _FAILED, (
                 "Track IDs require an API token on macOS (resolving the ID's "
@@ -5461,7 +5513,7 @@ def _album_songs(album: str, artist: str) -> tuple[list[ResolvedInput], list[str
     # Album resolution requires the catalog API — there's no AppleScript
     # equivalent for fetching an album's tracklist by name.
     if not capabilities.current().network:
-        return [], [], "Error: " + capabilities.denied_message("Adding by album", "api")
+        return [], [], "Error: " + capabilities.denied_message("Adding by album", "network")
     if not _can_use_library_api():
         return [], [], (
             "Error: Adding by album requires an API token (the album's "
@@ -6906,6 +6958,8 @@ def _library_search(
             # broke. Without this, an AS failure followed by missing-token
             # would only show "Developer token not found" — hiding the cause.
             asc_error = redaction.safe_text(as_err or "AppleScript search failed")
+            if types != "genre" and not (capabilities.current().network and _can_use_library_api()):
+                return f"Error: {_format_applescript_error(asc_error, 'search library')}"
         else:
             # AS succeeded with zero results — the song is genuinely not in
             # the user's library. On a tokenless macOS host, cascading to
@@ -7103,7 +7157,7 @@ def _library_add(
     # is no UI fallback. If the API path isn't available, tell the user how to
     # enable it.
     if not capabilities.current().network:
-        return "Error: " + capabilities.denied_message("Adding to your library", "api")
+        return "Error: " + capabilities.denied_message("Adding to your library", "network")
     if not _can_use_library_api():
         if _forced_tokenless():
             return f"Error: Adding to your library is disabled: {_FORCED_TOKENLESS_MSG}"
@@ -7347,17 +7401,18 @@ def _replay_text_line(kind: str, row: dict) -> str:
     return f"{row['rank']}. {row['name']}{who}{tail} {row.get('id', '')}".rstrip()
 
 
-_REPLAY_SIGN_IN = (
-    "sign in with `applemusic-mcp login` to read every year, play counts, and top "
-    "albums and artists straight from Apple"
+_REPLAY_LOCAL_ONLY = (
+    "play counts, top albums and artists, and years you didn't add are not available in "
+    "this version"
 )
 _REPLAY_LOCAL_RE = re.compile(r"Replay (\d{4}|All Time)")
 
 
 def _replay_from_music_app() -> bool:
-    """Read Replay from the "Replay YYYY" playlists in Music.app: at the music
-    level, or on a Mac with no Apple Music sign-in."""
-    if not capabilities.current().network:
+    """Read Replay from the "Replay YYYY" playlists in Music.app: always while the
+    web player's service is off, whatever credentials are stored, since that
+    service is the only other place that has Replay."""
+    if not capabilities.current().web:
         return True
     return APPLESCRIPT_AVAILABLE and not _can_use_library_api()
 
@@ -7513,8 +7568,7 @@ def _library_replay_add(year: str) -> str:
     if _replay_from_music_app():
         return (
             "Adding Replay playlists for you needs the Apple Music sign-in. In Music, open "
-            "Home, scroll to Replay: Your Top Music, open each one and click Add. Or "
-            f"{_REPLAY_SIGN_IN}."
+            "Home, scroll to Replay: Your Top Music, open each one and click Add."
         )
     try:
         periods = amp_api.replay_periods()
@@ -7569,25 +7623,23 @@ def _library_replay_recap_music_app(
 
     Apple orders a Replay playlist by plays, so its track order is the ranking.
     Music.app can't read the Home page's Replay shelf, only playlists the user
-    added, and has no Replay play counts or album and artist rankings; those
-    need the sign-in."""
+    added, and has no Replay play counts or album and artist rankings."""
     if not APPLESCRIPT_AVAILABLE:
-        return "Error: Apple Music Replay needs Music.app (macOS) or the Apple Music sign-in."
+        return "Error: Apple Music Replay is read from Music.app, which needs macOS."
     if "songs" not in kinds:
-        return f"Error: Music.app has only the Replay songs playlists; {_REPLAY_SIGN_IN}."
+        return f"Error: Music.app has only the Replay songs playlists; {_REPLAY_LOCAL_ONLY}."
     y = (year or "").strip().lower()
     all_time = y.replace("_", "-").replace(" ", "-") in ("all-time", "alltime", "all")
     ok, names = asc.get_playlist_names_starting_with("Replay ")
     if not ok:
-        return f"Error: {names}"
+        return f"Error: {_format_applescript_error(str(names), 'read Replay playlists')}"
     found = {m.group(1) for n in names if (m := _REPLAY_LOCAL_RE.fullmatch(n))}
     years = sorted((v for v in found if v.isdigit()), reverse=True)
     periods = (["All Time"] if "All Time" in found else []) + years
     if not periods:
         return (
             "No Replay playlists in your Music library. Add them in Music from Replay: Your "
-            "Top Music on the Home page (or music.apple.com/replay), or "
-            f"{_REPLAY_SIGN_IN} and library(action='replay', replay_action='add') adds them for you."
+            "Top Music on the Home page (or music.apple.com/replay)."
         )
     available = ", ".join(periods)
     if y == "list":
@@ -7606,22 +7658,22 @@ def _library_replay_recap_music_app(
         return (
             f"Error: no Replay {'All Time' if all_time else year} playlist in Music.app. "
             f"Available: {available}. Add it in Music from Replay: Your Top Music on the "
-            f"Home page, or {_REPLAY_SIGN_IN} and library(action='replay', replay_action='add') adds it."
+            "Home page."
         )
     playlist = f"Replay {label}"
     ok, tracks, total = asc.get_playlist_tracks_page(playlist, offset, limit or asc.ALL_TRACKS)
     if not ok:
-        return f"Error: {tracks}"
+        return f"Error: {_format_applescript_error(str(tracks), 'read the Replay playlist')}"
     rows = [{**t, "rank": rank, "replay": label} for rank, t in enumerate(tracks, start=offset + 1)]
     header = [f"Apple Music Replay {label}, from your {playlist} playlist in Music.app"]
     head = {"replay": label, "source": "Music.app", "playlist": playlist}
     if len(kinds) > 1:
-        head["needs_sign_in"] = [k for k in kinds if k != "songs"]
+        head["not_available"] = [k for k in kinds if k != "songs"]
     out = _replay_output(
         label, head, header, {"songs": rows}, {"songs": total}, offset, format, export, full
     )
     if len(kinds) > 1 and format not in ("json", "csv", "none"):
-        out += "\n\nTop albums and artists need the Apple Music sign-in (`applemusic-mcp login`)."
+        out += f"\n\nMusic.app has the top songs only; {_REPLAY_LOCAL_ONLY}."
     return out
 
 
@@ -7698,6 +7750,50 @@ def _replay_output(
 # ============ CATALOG SEARCH ============
 
 
+def _public_song_search(query: str, limit: int) -> list[dict]:
+    """Search songs in the public iTunes Search service, which takes no credential.
+
+    Args:
+        query: What to search for. It is the only thing about the call that is sent,
+            with the storefront.
+        limit: Most rows to return.
+
+    Returns:
+        Rows shaped like ``extract_track_data``. A song without a stated rating is
+        "Unknown": it was not checked, so it must not read as clean.
+
+    Raises:
+        requests.exceptions.RequestException: The service did not answer properly.
+    """
+    response = requests.get(
+        "https://itunes.apple.com/search",
+        params={
+            "term": query,
+            "entity": "song",
+            "limit": max(1, min(limit, 25)),
+            "country": get_storefront(),
+        },
+        timeout=REQUEST_TIMEOUT,
+    )
+    response.raise_for_status()
+    ratings = {"explicit": "Yes", "cleaned": "No", "notExplicit": "No"}
+    return [
+        {
+            "name": song.get("trackName", ""),
+            "duration": format_duration(song.get("trackTimeMillis", 0)),
+            "artist": song.get("artistName", ""),
+            "album": song.get("collectionName", ""),
+            "year": (song.get("releaseDate") or "")[:4],
+            "genre": song.get("primaryGenreName", ""),
+            "explicit": ratings.get(song.get("trackExplicitness", ""), "Unknown"),
+            "id": str(song.get("trackId", "")),
+            "catalog_id": str(song.get("trackId", "")),
+        }
+        for song in response.json().get("results", [])
+        if song.get("trackName")
+    ]
+
+
 def _catalog_search(
     query: str = "",
     types: str = "songs",
@@ -7718,10 +7814,20 @@ def _catalog_search(
         return "Error: query required (except for types='music-videos' which shows featured)"
 
     try:
-        headers = get_headers()
+        # Without a developer credential songs still have a public source (tier 0 of
+        # ADR 0001). The other types don't: get_headers reports what is missing.
+        public_songs: Optional[list[dict]] = None
+        headers: dict = {}
+        songs_only = policy.normalize(types) in ("songs", "")
+        if songs_only and not capabilities.current().web and official_tier() < 1:
+            public_songs = _public_song_search(query, limit)
+        else:
+            headers = get_headers()
 
         # Handle music-videos with empty query (get featured/charts)
-        if types == "music-videos" and not query:
+        if public_songs is not None:
+            results = {"songs": {"data": []}} if public_songs else {}
+        elif types == "music-videos" and not query:
             response = requests.get(
                 f"{BASE_URL}/catalog/{get_storefront()}/charts",
                 headers=headers,
@@ -7749,7 +7855,7 @@ def _catalog_search(
 
         clean_note = ""
         if "songs" in results:
-            all_data["songs"] = [
+            all_data["songs"] = public_songs or [
                 extract_track_data(s, full) for s in results["songs"].get("data", [])
             ]
             # Deduplicate by track ID (API can return duplicates)
@@ -8439,8 +8545,9 @@ def _resolve_explicit_ratings(tracks: list[dict], budget: int = _CLEAN_VERIFY_BU
     # request per 250 ids, with no name matching involved at all. This is both
     # cheaper and more correct than searching per track, so it runs first and
     # the fuzzy fallback only sees what is left.
+    # It asks the web player's service, so it runs only where that is on.
     by_id = {t.get("catalog_id", ""): t for t in pending if t.get("catalog_id")}
-    if by_id:
+    if by_id and capabilities.current().web:
         try:
             ratings = amp_api.catalog_content_ratings(list(by_id))
         except Exception:
@@ -8459,6 +8566,16 @@ def _resolve_explicit_ratings(tracks: list[dict], budget: int = _CLEAN_VERIFY_BU
                 artist=t.get("artist") or None,
             )
         pending = [t for t in pending if t.get("explicit") not in ("Yes", "No")]
+
+    # Each lookup needs the official catalogue. Say why there is none instead of
+    # asking once per track; the ratings stay Unknown.
+    if pending and not capabilities.current().network:
+        stats["blocked"] = "the network is off"
+    elif pending and official_tier() < 1:
+        stats["blocked"] = "no catalog credential"
+    if stats["blocked"]:
+        stats["unverified"] += len(pending)
+        return stats
 
     for t in pending:
         if stats["looked_up"] >= budget or not t.get("name"):
@@ -9281,6 +9398,8 @@ def _rate_artist(action: str, artist: str) -> str:
     """Favorite an artist (the red star in Music's All Artists): love, clear, get."""
     if action not in ("love", "clear", "get"):
         return "Error: artists can only be loved (favorited) or cleared; get shows which"
+    # Favorite artists exist only in the web player's own service.
+    capabilities.require("web", "Favorite artists")
     if not _can_use_library_api():
         return (
             "Error: favoriting artists needs the Apple Music sign-in "
@@ -9733,7 +9852,10 @@ def catalog(
         try:
             if not capabilities.current().network:
                 raise FileNotFoundError("no network at this permission level")
-            get_headers()  # Verify API access is available
+            if capabilities.current().web:
+                get_headers()  # Verify API access is available
+            # Without the browser routes nothing else could answer, and songs need no
+            # credential (public iTunes Search): _catalog_search picks the source.
             return _catalog_search(query, types, limit, format, export, full, clean_only)
         except (FileNotFoundError, ValueError):
             if policy.in_read_only_call():
@@ -9852,16 +9974,15 @@ def config(
                     )
                     return f"Error: '{preference}' requires 'string_value' parameter{hint}"
                 pref_value = string_value.lower()
-                lvl = capabilities.current()
                 if (
                     preference == "mode"
-                    and lvl.explicit
                     and pref_value in enum_prefs["mode"]
-                    and pref_value not in capabilities.MODES_BY_LEVEL[lvl.name]
+                    and pref_value not in capabilities.allowed_modes(capabilities.current())
                 ):
+                    cap = "account" if capabilities.current().network else "network"
                     return "Error: " + capabilities.denied_message(
                         f"Mode '{pref_value}'",
-                        "web" if pref_value in ("safari", "chrome", "web") else "api",
+                        "web" if pref_value in ("safari", "chrome", "web") else cap,
                     )
                 if preference in enum_prefs and pref_value not in enum_prefs[preference]:
                     return (
@@ -9888,13 +10009,8 @@ def config(
             old_value = config.get("preferences", {}).get(preference)
             config["preferences"][preference] = pref_value
 
-            # Save atomically (temp + os.replace) so a concurrent reader never
-            # sees a half-written file.
-            config_file = get_auth_config_dir() / "config.json"
-            tmp = config_file.with_suffix(".json.tmp")
-            with open(tmp, "w") as f:
-                json.dump(config, f, indent=2)
-            os.replace(tmp, config_file)
+            # Replaced in one step, so a concurrent reader never sees half a file.
+            paths.Folder(get_auth_config_dir()).write("config.json", json.dumps(config, indent=2))
 
             audit_log.log_action(
                 "set_preference",
@@ -9944,10 +10060,7 @@ def config(
             if not cache_dir.exists():
                 return "Cache directory doesn't exist"
 
-            export_files = list(cache_dir.glob("*.csv")) + list(cache_dir.glob("*.json"))
-            # Don't delete track_cache.json
-            export_files = [f for f in export_files if f.name != "track_cache.json"]
-
+            export_files = _export_files(cache_dir)
             if not export_files:
                 return "No export files in cache"
 
@@ -9957,14 +10070,13 @@ def config(
             kept = []
             total_size = 0
 
-            for f in export_files:
-                file_size = f.stat().st_size
-                if days_old == 0 or f.stat().st_mtime < cutoff:
-                    deleted.append(f.name)
-                    total_size += file_size
-                    f.unlink()
+            for name, info in export_files:
+                if days_old == 0 or info.st_mtime < cutoff:
+                    paths.Folder(cache_dir).delete(name)
+                    deleted.append(name)
+                    total_size += info.st_size
                 else:
-                    kept.append(f.name)
+                    kept.append(name)
 
             if total_size < 1024:
                 size_str = f"{total_size} bytes"
@@ -10000,21 +10112,12 @@ def config(
             lvl = capabilities.current()
             if read_only:
                 output.append("Access: read-only (this server changes nothing in Apple Music)")
-            if not lvl.explicit and read_only:
-                output.append("Permission level: not set (reads may use every service)")
-            elif not lvl.explicit:
-                output.append(
-                    "Permission level: unrestricted (set --level music|api|web in the "
-                    "MCP client config to limit what this server can reach)"
-                )
-            else:
-                output.append(
-                    f"Permission level: {lvl.name}"
-                    f"{' + UI scripting' if lvl.ui and lvl.name != 'full' else ''} "
-                    "(set in the MCP client config)"
-                )
-                if lvl.name == "music" and not APPLESCRIPT_AVAILABLE:
-                    output.append("Warning: the music level needs macOS; nothing will work here.")
+            origin = "set in the MCP client config" if lvl.explicit else "the default"
+            output.append(f"Permission level: {lvl.name} ({origin})")
+            if lvl.name == "music" and not APPLESCRIPT_AVAILABLE:
+                output.append("Warning: the music level needs macOS; nothing will work here.")
+            output.append(access_report.mode_line(lvl))
+            output.append("Routes and permissions: config(action='status')")
             output.append("")
 
             # User Preferences
@@ -10036,8 +10139,9 @@ def config(
             # Track Metadata Cache
             track_cache = get_track_cache()
             num_tracks = len(track_cache._cache)
-            if track_cache.cache_file.exists():
-                cache_size = track_cache.cache_file.stat().st_size
+            cache_file = track_cache.cache_file
+            if cache_stat := paths.Folder(cache_file.parent).stat(cache_file.name):
+                cache_size = cache_stat.st_size
                 if cache_size < 1024:
                     size_str = f"{cache_size}B"
                 elif cache_size < 1024 * 1024:
@@ -10055,15 +10159,9 @@ def config(
             # Export Files
             cache_dir = get_cache_dir()
             if cache_dir.exists():
-                export_files = list(cache_dir.glob("*.csv")) + list(cache_dir.glob("*.json"))
-                # Don't count track_cache.json
-                export_files = [f for f in export_files if f.name != "track_cache.json"]
-
+                export_files = _export_files(cache_dir)
                 if export_files:
-                    export_files = sorted(
-                        export_files, key=lambda f: f.stat().st_mtime, reverse=True
-                    )
-                    total_size = sum(f.stat().st_size for f in export_files)
+                    total_size = sum(info.st_size for _, info in export_files)
                     total_str = (
                         f"{total_size / 1024:.0f}KB"
                         if total_size < 1024 * 1024
@@ -10072,9 +10170,9 @@ def config(
                     output.append(f"Export Files: {len(export_files)} files, {total_str}")
 
                     now = time.time()
-                    for f in export_files[:10]:  # Show most recent 10
-                        file_size = f.stat().st_size
-                        age_days = (now - f.stat().st_mtime) / 86400
+                    for name, info in export_files[:10]:  # Show most recent 10
+                        file_size = info.st_size
+                        age_days = (now - info.st_mtime) / 86400
 
                         if file_size < 1024:
                             size_str = f"{file_size}B"
@@ -10086,7 +10184,7 @@ def config(
                         age_str = (
                             f"{age_days * 24:.0f}h ago" if age_days < 1 else f"{age_days:.0f}d ago"
                         )
-                        output.append(f"  {f.name} ({size_str}, {age_str})")
+                        output.append(f"  {name} ({size_str}, {age_str})")
 
                     if len(export_files) > 10:
                         output.append(f"  ... and {len(export_files) - 10} more")
@@ -10101,8 +10199,8 @@ def config(
 
             # Audit Log
             log_path = audit_log.get_audit_log_path()
-            if log_path.exists():
-                log_size = log_path.stat().st_size
+            if log_stat := paths.Folder(log_path.parent).stat(log_path.name):
+                log_size = log_stat.st_size
                 if log_size < 1024:
                     log_size_str = f"{log_size}B"
                 elif log_size < 1024 * 1024:
@@ -10120,11 +10218,11 @@ def config(
             output.append("")
 
             # Library Snapshots
-            snap_dir = _get_snapshot_dir()
-            baseline = sorted(snap_dir.glob("snapshot-*-baseline.json"))
-            diff_files = sorted(snap_dir.glob("diff-*.json"), reverse=True)
+            snapshots = paths.Folder(_get_snapshot_dir())
+            baseline = snapshots.list("snapshot-*-baseline.json")
+            diff_files = snapshots.list("diff-*.json")
             if baseline:
-                output.append(f"Library Baseline: {baseline[-1].name}")
+                output.append(f"Library Baseline: {baseline[-1][0]}")
                 output.append(f"  Diffs recorded: {len(diff_files)}")
             else:
                 output.append("Library Baseline: None")
@@ -10163,11 +10261,8 @@ def _config_auth_status(mutation_status: "Optional[str]" = None) -> str:
     """
     dev_info = developer_token_info()
     user_present = has_user_token()
-    # The same probe tells a read-only server whether the web session is alive;
-    # only the name of the line and the advice about bulk writes differ.
-    read_only = policy.in_read_only_call()
-    session = "Web session (amp-api)" if read_only else "Web fallback writes (amp-api)"
-    throttled = _THROTTLED_WINDOW if read_only else _THROTTLED_REASON
+    session = "Web fallback writes (amp-api)"
+    throttled = _THROTTLED_REASON
 
     status = []
 
@@ -10274,50 +10369,45 @@ _DIFF_MAX_KEEP = 50
 
 def _get_snapshot_dir() -> Path:
     """Get the snapshot storage directory."""
-    snap_dir = paths.cache_dir() / "snapshots"
-    snap_dir.mkdir(parents=True, exist_ok=True)
-    return snap_dir
+    return paths.snapshots().ensure()
 
 
 def _get_baseline() -> Optional[tuple[dict, Path]]:
     """Load the baseline snapshot."""
-    snap_dir = _get_snapshot_dir()
-    baselines = list(snap_dir.glob("snapshot-*-baseline.json"))
+    folder = paths.Folder(_get_snapshot_dir())
+    baselines = folder.list("snapshot-*-baseline.json")
     if not baselines:
         return None
-    path = sorted(baselines)[-1]  # most recent baseline
+    name = baselines[-1][0]  # most recent baseline
     try:
-        return json.loads(path.read_text()), path
-    except (json.JSONDecodeError, OSError):
+        return json.loads(folder.read_text(name)), folder.path / name
+    except (ValueError, OSError):
         return None
 
 
 def _save_baseline(snapshot: dict) -> Path:
     """Save a new baseline snapshot, removing any previous baselines."""
-    snap_dir = _get_snapshot_dir()
-
-    # Remove old baselines to prevent accumulation
-    for old in snap_dir.glob("snapshot-*-baseline.json"):
-        old.unlink()
+    folder = paths.Folder(_get_snapshot_dir())
+    old = [name for name, _ in folder.list("snapshot-*-baseline.json")]
 
     ts = time.strftime("%Y%m%d-%H%M%S")
-    path = snap_dir / f"snapshot-{ts}-baseline.json"
-    path.write_text(json.dumps(snapshot, indent=2, default=str))
+    path = folder.write(f"snapshot-{ts}-baseline.json", json.dumps(snapshot, indent=2, default=str))
+    # Last, so that a failed write leaves the previous baseline in place.
+    for name in old:
+        if name != path.name:
+            folder.delete(name)
     return path
 
 
 def _save_diff(diff: dict) -> Path:
     """Save a diff from baseline. Rotates old diffs."""
-    snap_dir = _get_snapshot_dir()
+    folder = paths.Folder(_get_snapshot_dir())
     ts = time.strftime("%Y%m%d-%H%M%S")
-    path = snap_dir / f"diff-{ts}.json"
-    path.write_text(json.dumps(diff, indent=2, default=str))
+    path = folder.write(f"diff-{ts}.json", json.dumps(diff, indent=2, default=str))
 
     # Rotate: keep last _DIFF_MAX_KEEP diffs
-    diff_files = sorted(snap_dir.glob("diff-*.json"))
-    if len(diff_files) > _DIFF_MAX_KEEP:
-        for f in diff_files[: len(diff_files) - _DIFF_MAX_KEEP]:
-            f.unlink()
+    for name, _ in folder.list("diff-*.json")[:-_DIFF_MAX_KEEP]:
+        folder.delete(name)
 
     return path
 
@@ -10435,15 +10525,16 @@ def _library_snapshot_new() -> str:
 
 def _library_history() -> str:
     """Show history of library changes (saved diffs from baseline)."""
-    snap_dir = _get_snapshot_dir()
+    folder = paths.Folder(_get_snapshot_dir())
     baseline = _get_baseline()
-    diff_files = sorted(snap_dir.glob("diff-*.json"), reverse=True)
+    diff_files = [name for name, _ in reversed(folder.list("diff-*.json"))]
 
     output = ["=== Library History ===", ""]
 
     if baseline:
         _, baseline_path = baseline
-        size = baseline_path.stat().st_size
+        info = folder.stat(baseline_path.name)
+        size = info.st_size if info else 0
         size_str = f"{size / 1024:.0f}KB" if size >= 1024 else f"{size}B"
         output.append(f"Baseline: {baseline_path.name} ({size_str})")
     else:
@@ -10456,9 +10547,9 @@ def _library_history() -> str:
     output.append(f"Changes recorded: {len(diff_files)}")
     output.append("")
 
-    for f in diff_files[:20]:
+    for name in diff_files[:20]:
         try:
-            diff = json.loads(f.read_text())
+            diff = json.loads(folder.read_text(name))
             # Build one-line summary
             parts = []
             if diff.get("track_count_change"):
@@ -10472,25 +10563,24 @@ def _library_history() -> str:
             if diff.get("playlists_changed"):
                 parts.append(f"{len(diff['playlists_changed'])} playlists modified")
             summary = ", ".join(parts) if parts else "no library changes"
-            ts = diff.get("timestamp", f.stem.replace("diff-", ""))
+            ts = diff.get("timestamp", Path(name).stem.replace("diff-", ""))
             output.append(f"  {ts}: {summary}")
-        except (json.JSONDecodeError, OSError):
-            output.append(f"  {f.name}: (unreadable)")
+        except (ValueError, OSError):
+            output.append(f"  {name}: (unreadable)")
 
     return "\n".join(output)
 
 
 def _library_snapshot_list() -> str:
     """List all saved snapshot and diff files."""
-    snap_dir = _get_snapshot_dir()
-    baselines = sorted(snap_dir.glob("snapshot-*-baseline.json"), reverse=True)
-    diffs = sorted(snap_dir.glob("diff-*.json"), reverse=True)
+    folder = paths.Folder(_get_snapshot_dir())
+    baselines = folder.list("snapshot-*-baseline.json")[::-1]
+    diffs = folder.list("diff-*.json")[::-1]
 
     if not baselines and not diffs:
         return "No snapshots saved yet. Take one: library(action='snapshot')"
 
-    def _size_str(path: Path) -> str:
-        size = path.stat().st_size
+    def _size_str(size: int) -> str:
         if size < 1024:
             return f"{size}B"
         elif size < 1024 * 1024:
@@ -10498,13 +10588,13 @@ def _library_snapshot_list() -> str:
         return f"{size / (1024 * 1024):.1f}MB"
 
     output = ["=== Snapshot Files ===", ""]
-    for b in baselines:
-        output.append(f"  {b.name} ({_size_str(b)}) [BASELINE]")
-    for d in diffs:
-        output.append(f"  {d.name} ({_size_str(d)})")
+    for name, info in baselines:
+        output.append(f"  {name} ({_size_str(info.st_size)}) [BASELINE]")
+    for name, info in diffs:
+        output.append(f"  {name} ({_size_str(info.st_size)})")
 
     output.append("")
-    output.append(f"Location: {snap_dir}")
+    output.append(f"Location: {redaction.display_path(folder.path)}")
     output.append("Delete: library(action='snapshot', query='delete FILENAME')")
     return "\n".join(output)
 
@@ -10519,18 +10609,17 @@ def _library_snapshot_delete(filename: str) -> str:
     if not safe_name:
         return f"Error: Invalid filename: {filename}"
 
-    snap_dir = _get_snapshot_dir()
-    path = snap_dir / safe_name
-    if not path.exists():
-        path = snap_dir / f"{safe_name}.json"
-    if not path.exists():
+    folder = paths.Folder(_get_snapshot_dir())
+    saved = {name for name, _ in folder.list("snapshot-*.json", "diff-*.json")}
+    name = next((n for n in (safe_name, f"{safe_name}.json") if n in saved), None)
+    if name is None:
         return f"Error: File not found: {filename}"
 
-    if "-baseline" in path.name:
+    if "-baseline" in name:
         return "Error: Cannot delete baseline. Use query='new' to replace it instead."
 
-    path.unlink()
-    return f"Deleted: {path.name}"
+    folder.delete(name)
+    return f"Deleted: {name}"
 
 
 # =============================================================================
@@ -10559,55 +10648,11 @@ def _clear_credentials(*keys: str) -> tuple[list[str], list[str]]:
 
 
 def _read_only_auth_status() -> str:
-    """The sign-in state as a read-only server sees it: which reads work now.
+    """What a read-only server may reach, and why the rest is off.
 
-    It names no write path, and sends the user to the CLI to sign in, because the
-    server refuses both. The probes are the ones the full report makes."""
-    mode = (get_user_preferences().get("mode") or "auto").lower()
-    level = capabilities.current()
-    tokens_present = has_any_developer_token() and has_user_token()
-    if level.network:
-        session = amp_api.session_status() if tokens_present else None
-        body = _config_auth_status(session)
-    else:
-        session = None  # no request may leave, and no token is used
-        body = "Sign-in: not used at this permission level"
-
-    if not level.network:
-        verdict = (
-            f"Permission level {level.name}: only Music.app is read, and that needs no sign-in."
-        )
-    elif not tokens_present:
-        verdict = (
-            "⚠️ Not signed in. To let this server read your account over the network, the "
-            "user runs `applemusic-mcp login` in a terminal."
-        )
-        if APPLESCRIPT_AVAILABLE:
-            verdict += " Reads from Music.app work without it."
-    elif session == "ok":
-        verdict = "✅ Signed in — account reads work."
-    elif session == "throttled":
-        verdict = f"⚠️ Rate-limited (429) right now — auth looks fine. {_THROTTLED_WINDOW}"
-    elif session == "expired":
-        verdict = (
-            "⚠️ The web session expired, so some account reads may fail. To renew it, the "
-            "user runs `applemusic-mcp login` in a terminal."
-        )
-    else:
-        verdict = (
-            "⚠️ Couldn't confirm the web session (amp-api unreachable). Check your "
-            "connection, then retry."
-        )
-    readable = {"native": "Music.app", "safari": "Safari, if already open"}
-    playing = readable.get(_playback_engine(), "none")
-    up_next = readable.get(_queue_engine(), "none")
-    engines = f"Reads: now playing from {playing}; Up Next from {up_next}"
-    rows = macperms.report_lines(level, "your MCP client app", read_only=True)
-    perms = "\n".join(["", *rows, ""]) if rows else ""
-    return (
-        f"{body}\nMode: {mode}\n{engines}\n"
-        f"Access: read-only (this server changes nothing in Apple Music)\n{perms}\n{verdict}"
-    )
+    Built from the startup settings and stored files: asking for the status sends
+    no request and wakes no app (ADR 0003)."""
+    return access_report.report(capabilities.current(), "your MCP client app")
 
 
 def _auth_action(action: str = "status", confirm: bool = False) -> str:
@@ -10689,10 +10734,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
 
     if action in ("signin", "login"):
         if not capabilities.current().web:
-            return (
-                capabilities.denied_message("Signing in from the assistant", "web")
-                + " Or run `applemusic-mcp login` in a terminal."
-            )
+            return "Error: " + capabilities.denied_message("Signing in through a browser", "web")
         # macOS default: harvest the token from a signed-in Safari (zero-install) —
         # the same default as the CLI `login`. Only fall back to Chrome (with
         # guidance), and only try Chrome at all when Playwright is actually present.
@@ -10746,15 +10788,12 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
     if action == "logout":
         if not confirm:
             return (
-                "This signs you out: it clears your Apple Music user token and the browser "
-                "session (your library and playlists are untouched). Afterwards, run "
-                "config(action='signin') to sign back in — with a different account if you "
-                "like. To proceed, call config(action='logout', confirm=True)."
+                "This signs you out: it clears your saved Apple Music user token (your "
+                "library and playlists are untouched, and so is a browser profile left by "
+                "an older version). This version has no way to sign back in. To proceed, "
+                "call config(action='logout', confirm=True)."
             )
         removed, failed = _clear_credentials("music_user_token", "harvested_token")
-        from . import browser
-
-        browser.clear_session()
         audit_log.log_action("logout", {"removed": removed, "failed": failed})
         if failed:
             return (
@@ -10762,33 +10801,27 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
                 "(keychain may be locked). Unlock it and try again."
             )
         return (
-            "✓ Signed out — user token and browser session cleared. Run "
-            "config(action='signin') to sign in (you can switch accounts now)."
+            "✓ Signed out — user token cleared. A browser profile left by an older version "
+            "is not touched."
         )
 
     if action == "reset":
         if not confirm:
             return (
-                "This wipes ALL credentials: developer token, config.json, user token, web "
-                "token, and the browser session. Your downloaded .p8 key file is left in "
-                "place. Use it for a clean slate, or to drop an Apple Developer token and "
-                "fall back to the free web path. To proceed, call "
+                "This wipes ALL saved credentials: developer token, config.json, user token "
+                "and web token. Your .p8 key file is left in place, and so is a browser "
+                "profile left by an older version. To proceed, call "
                 "config(action='reset', confirm=True)."
             )
         removed, failed = _clear_credentials(
             "developer_token", "music_user_token", "harvested_token"
         )
         # config.json is plain config (team_id/key_id/prefs), not a keychain secret.
-        cfg_file = get_config_dir() / "config.json"
-        if cfg_file.exists():
-            try:
-                cfg_file.unlink()
+        try:
+            if paths.Folder(get_config_dir()).delete("config.json"):
                 removed.append("config.json")
-            except OSError:
-                failed.append("config.json")
-        from . import browser
-
-        browser.clear_session()
+        except OSError:
+            failed.append("config.json")
         audit_log.log_action("reset", {"removed": removed, "failed": failed})
         if failed:
             return (
@@ -10796,8 +10829,8 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
                 "(keychain may be locked). Unlock it and try again."
             )
         return (
-            "✓ Reset complete. Run config(action='signin') for the free web path, or set up an "
-            "Apple Developer token with `applemusic-mcp login --dev`."
+            "✓ Reset complete. To use the Apple Music catalog again, set up an Apple "
+            "Developer token with `applemusic-mcp login --dev`."
         )
 
     return f"Unknown action: {action}. Use: status, signin, logout, reset"
@@ -11374,8 +11407,8 @@ def _catalog_miss_play(name: str, artist: str, url: str, reveal: bool) -> str:
         bmsg = _browser_play_instead(url)
         if not bmsg.startswith("Error"):
             return f"[Catalog→Browser] {bmsg}"
-    if lvl.explicit and not lvl.ui:
-        # Refused by the level, not by macOS: granting Accessibility wouldn't help.
+    if not lvl.ui:
+        # Refused by this server, not by macOS: granting Accessibility wouldn't help.
         return f"[Catalog] Found {name} by {artist}. {msg}"
 
     pane = macperms.ui_permission()
@@ -11544,7 +11577,7 @@ def _playback_play(
         # Not in library - search catalog
         if not capabilities.current().network:
             return f"Not in your library: {album}. " + capabilities.denied_message(
-                "Searching the Apple Music catalog", "api"
+                "Searching the Apple Music catalog", "network"
             )
         try:
             headers = get_headers()
@@ -11712,15 +11745,15 @@ def _playback_play(
 
     # Track not in library - search catalog
     if not capabilities.current().network:
-        # The music level can't search the catalog; with --allow-ui, Music.app's
-        # own search can still find and play it.
+        # The music level can't search the catalog. Music.app's own search could, but
+        # it needs Accessibility, so without that capability it reports a refusal.
         ui_ok, ui_msg = _try_ui_catalog_play(
             track_name, track_artist, source_label="ui_search", prefix="[UI Search]"
         )
         if ui_ok:
             return ui_msg
         return f"Not in your library: {track_name}. " + capabilities.denied_message(
-            "Searching the Apple Music catalog", "api"
+            "Searching the Apple Music catalog", "network"
         )
     search_term = f"{track_name} {track_artist}".strip() if track_artist else track_name
     songs = _search_or_empty(_search_catalog_songs, search_term, 5)
@@ -11840,7 +11873,7 @@ def _playback_now_playing() -> str:
     """Get currently playing track and player state (macOS)."""
     success, info = asc.get_current_track()
     if not success:
-        return f"Error: {info}"
+        return f"Error: {_format_applescript_error(str(info), 'read what is playing')}"
 
     if info.get("state") == "stopped":
         return "State: stopped\nNot currently playing"
@@ -12264,6 +12297,8 @@ def _shutdown_browser_engine():  # pragma: no cover - lifecycle, not exercised u
     """Close the Chrome engine's persistent context cleanly so its profile is flushed
     and not left locked/corrupted. Playwright only persists reliably on a graceful
     ctx.close(); an abrupt kill is a known cause of the 'signed-out next launch' bug."""
+    if not capabilities.current().web:
+        return  # nothing can have been launched, and nothing is loaded to find out
     try:
         from . import browser
 
@@ -12272,21 +12307,15 @@ def _shutdown_browser_engine():  # pragma: no cover - lifecycle, not exercised u
         pass
 
 
-def hidden_tools(lvl) -> set[str]:
+def hidden_tools(lvl: capabilities.Level) -> set[str]:
     """Tools that can't do anything at this permission level or on this system,
-    so the model never sees them."""
-    hidden = set()
-    # Up Next is read from Safari, and what is playing from Music.app or Safari:
-    # both need macOS. Chrome is never read (see _CHROME_NOT_READ_MSG).
-    if not lvl.web or not APPLESCRIPT_AVAILABLE:
-        hidden.add("queue")
-    if not APPLESCRIPT_AVAILABLE:
-        hidden.add("playback")
-    if not lvl.network:
-        # Without the API the catalog is only reachable by clicking inside
-        # Music.app, which is not a read: `ui` does not bring it back.
-        hidden |= {"catalog", "discover"}
-    return hidden
+    so the model never sees them. The table that refuses a call also decides here,
+    so what is shown and what is accepted can't drift apart."""
+    return {
+        name
+        for name in policy.TOOLS
+        if not policy.available_actions(name, lvl, APPLESCRIPT_AVAILABLE)
+    }
 
 
 def apply_level(app) -> list[str]:
@@ -12318,7 +12347,7 @@ def describe_tools(app) -> None:
         app.add_tool(
             fn,
             name=name,
-            description=policy.describe(name, lvl),
+            description=policy.describe(name, lvl, APPLESCRIPT_AVAILABLE),
             annotations=ToolAnnotations(
                 title=annotations.title,
                 readOnlyHint=True,
@@ -12334,6 +12363,15 @@ def main():
     import atexit
     import signal
 
+    # First of all: which folders and which capabilities this process has. `serve`
+    # did both already, and then these calls return the same answer.
+    try:
+        paths.pin()
+        lvl = capabilities.freeze()
+    except (ValueError, paths.PathRefused) as e:
+        print(f"applemusic-mcp: {e}", file=sys.stderr)
+        sys.exit(2)
+    capabilities.install_network_guard()
     atexit.register(_shutdown_browser_engine)
     # MCP clients usually stop the server with SIGTERM, which by default skips atexit —
     # turn it into a normal exit so the Chrome profile flushes before we die.
@@ -12346,17 +12384,12 @@ def main():
     except policy.PolicyError as e:
         print(f"applemusic-mcp: the server can't start: {e}", file=sys.stderr)
         sys.exit(2)
-    try:
-        lvl = capabilities.current()
-    except ValueError as e:  # APPLEMUSIC_LEVEL set directly in the env, not via `serve --level`
-        print(f"applemusic-mcp: {e}", file=sys.stderr)
-        sys.exit(2)
     if lvl.name == "music" and not APPLESCRIPT_AVAILABLE:
         print(
-            "applemusic-mcp: --level music needs macOS; nothing will work on this system.",
+            "applemusic-mcp: level music reads Music.app, which needs macOS; only local "
+            "status and history work on this system.",
             file=sys.stderr,
         )
-    capabilities.install_network_guard()
     apply_level(mcp)
     describe_tools(mcp)
     mcp.run()

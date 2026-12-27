@@ -1118,8 +1118,8 @@ class TestPlaylistMoveSubscription:
         assert native.moved == []
         assert out == self._NEEDS_SIGN_IN
 
-    def test_music_level_says_it_needs_the_sign_in(self, native, monkeypatch):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+    def test_music_level_says_it_needs_the_sign_in(self, native, production_level):
+        production_level("music")
         out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
         native.api.assert_not_called()
         assert native.moved == []

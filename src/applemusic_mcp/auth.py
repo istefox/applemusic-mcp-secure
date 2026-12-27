@@ -12,25 +12,28 @@ from typing import Optional
 from urllib.parse import parse_qs
 
 import jwt
-import requests
 
-from . import paths, redaction
+from . import capabilities, paths, redaction
+from . import transport as requests  # the only network route of this package
 
 logger = redaction.get_logger(__name__)
 
 DEFAULT_CONFIG_DIR = paths.config_dir()
 
 
-def _write_private(path, text: str) -> None:
-    """Write ``text`` to ``path`` created 0600 from the start — no world-readable
-    window on POSIX. The old ``open(w)`` + ``chmod`` pattern left the secret
-    readable between create and chmod; ``os.open`` with the mode closes that
-    TOCTOU gap. NOTE: POSIX mode bits don't restrict access on Windows — that's
-    why Windows defaults ``secure_storage`` to the keychain (see
-    ``get_user_preferences``)."""
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
+def _folder() -> paths.Folder:
+    """The config folder, ready for use. Files in it are opened without links."""
+    return paths.Folder(get_config_dir())
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Write ``text`` to a file of ours, private (0600) before the first byte.
+
+    Args:
+        path: A file directly in one of the storage folders.
+        text: The whole new content. It replaces the old one in one step.
+    """
+    paths.Folder(path.parent).write(path.name, text)
 
 
 # --- Secret store: OS keychain with a 0600-file fallback --------------------
@@ -72,6 +75,10 @@ def _secret_file(key: str) -> Path:
     return get_config_dir() / f"{key}.json"
 
 
+def _delete_secret_file(key: str) -> None:
+    _folder().delete(f"{key}.json")
+
+
 def secret_set(key: str, value: str) -> None:
     """Persist a secret blob under ``key``. Invariant: the secret lives in exactly
     ONE place. Keychain write deletes the file; file write (keychain unavailable)
@@ -83,7 +90,7 @@ def secret_set(key: str, value: str) -> None:
     if _keyring_ok():
         try:
             _keyring.set_password(_KEYRING_SERVICE, key, value)
-            _secret_file(key).unlink(missing_ok=True)
+            _delete_secret_file(key)
             return
         except Exception:  # pragma: no cover - backend write failure → fall back
             pass
@@ -119,20 +126,20 @@ def _read_secret(key: str) -> Optional[str]:
     """Read a secret blob. A file's EXISTENCE means it was the most recent write
     (keychain writes always delete the file), so the file wins and is migrated
     back into the keychain when one is available; otherwise read the keychain."""
-    f = _secret_file(key)
-    if f.exists():
-        try:
-            data = f.read_text()
-        except OSError:
-            data = None
-        if data is not None:
-            if _keyring_ok():  # migrate the newer file value into the keychain
-                try:
-                    _keyring.set_password(_KEYRING_SERVICE, key, data)
-                    f.unlink(missing_ok=True)
-                except Exception:  # pragma: no cover
-                    pass
-            return data
+    try:
+        data: Optional[str] = _folder().read_text(f"{key}.json")
+    except paths.PathRefused:
+        raise  # a link or a foreign file here is not "no credential"
+    except (OSError, UnicodeDecodeError):
+        data = None
+    if data is not None:
+        if _keyring_ok():  # migrate the newer file value into the keychain
+            try:
+                _keyring.set_password(_KEYRING_SERVICE, key, data)
+                _delete_secret_file(key)
+            except Exception:  # pragma: no cover
+                pass
+        return data
     if _keyring_ok():
         try:
             return _keyring.get_password(_KEYRING_SERVICE, key)
@@ -150,11 +157,17 @@ def secret_delete(key: str) -> bool:
             _keyring.delete_password(_KEYRING_SERVICE, key)
         except Exception:  # not present, or a real backend error — verify below
             pass
-    _secret_file(key).unlink(missing_ok=True)
+    _delete_secret_file(key)
     return secret_get(key) is None
 
 
 def has_user_token() -> bool:
+    """Whether there is a Music User Token this server may use.
+
+    False without looking when account data is off: nothing records where a stored
+    token came from, and ADR 0001 (D3) admits only one from an approved sign-in."""
+    if not capabilities.current().account:
+        return False
     return (
         bool(os.environ.get("APPLEMUSIC_USER_TOKEN", "").strip())
         or secret_get("music_user_token") is not None
@@ -189,6 +202,11 @@ _AMP_TOKEN_RE = re.compile(
 )
 
 
+def _require_web_token() -> None:
+    """Refuse the web player's token: ADR 0001 excludes that route."""
+    capabilities.require("web", "The Apple Music web player's token")
+
+
 def extract_developer_token(bundle_js: str) -> str:
     """Pure extraction step (no network) — split out for testability. Given the
     web-player bundle's JS source, return the embedded AMPWebPlay JWT. Raises
@@ -202,6 +220,7 @@ def extract_developer_token(bundle_js: str) -> str:
 def harvest_developer_token() -> str:
     """Fetch music.apple.com's web-player bundle and extract its public
     developer token. Network call; raises on failure."""
+    _require_web_token()
     browse = requests.get(_HARVEST_BROWSE_URL, headers=_HARVEST_UA, timeout=_HARVEST_TIMEOUT)
     m = _BUNDLE_RE.search(browse.text)
     if not m:
@@ -254,12 +273,18 @@ def resolve_developer_token() -> str:
 
     Order: valid generated token → valid cached harvested token → harvest fresh.
     The generated token is the legit, recommended path; harvesting is the
-    fallback so users without an Apple Developer account still work.
+    fallback so users without an Apple Developer account still work. It exists only
+    where the web player's route is enabled, which no startup setting does.
+
+    Raises:
+        FileNotFoundError: No official token, and none can be made.
+        ValueError: The official token expired and cannot be renewed.
     """
     try:
         return get_developer_token()  # generated (paid) — preferred
     except (FileNotFoundError, ValueError):
-        pass
+        if not capabilities.current().web:
+            raise  # "no official token" is the answer; there is no other route
     return resolve_web_token()
 
 
@@ -268,7 +293,13 @@ def resolve_web_token() -> str:
     host). This is ALWAYS the harvested ``AMPWebPlay`` token — amp-api rejects a
     generated (Apple Developer) token with 401, even though it works on the public
     ``api.music.apple.com``. So every amp-api call uses this, not
-    ``resolve_developer_token`` (which prefers the generated token)."""
+    ``resolve_developer_token`` (which prefers the generated token).
+
+    Raises:
+        CapabilityDenied: The web player's route is disabled. A token saved by an
+            older version is not used either.
+    """
+    _require_web_token()
     cached = _load_harvested_token()
     if cached:
         return cached
@@ -280,6 +311,9 @@ def resolve_web_token() -> str:
 def has_any_developer_token() -> bool:
     """True if a developer token is obtainable from either source (generated or
     harvestable). Used for API-vs-fallback feature detection."""
+    if not capabilities.current().web:
+        # Only the official token counts, and a question must not renew or save it.
+        return official_tier() >= 1
     try:
         resolve_developer_token()
         return True
@@ -290,24 +324,42 @@ def has_any_developer_token() -> bool:
         return False
 
 
+def official_tier() -> int:
+    """Return the credential tier of ADR 0001 that the stored credentials allow.
+
+    A pure read: nothing is made, renewed, saved or sent. It runs before a call is
+    accepted, so it must not have effects of its own.
+
+    Returns:
+        2 with a developer credential and a Music User Token that may be used, 1
+        with a developer credential only, 0 without one.
+    """
+    info = developer_token_info()
+    expires = info.get("expires", 0) if isinstance(info, dict) else 0
+    valid = isinstance(expires, (int, float)) and expires > time.time()
+    if not (valid or can_generate_developer_token()):
+        return 0
+    return 2 if has_user_token() else 1
+
+
 def get_config_dir() -> Path:
     """Get or create the config directory (0700 — it holds tokens and the .p8)."""
     config_dir = DEFAULT_CONFIG_DIR
     try:
-        config_dir.mkdir(parents=True, exist_ok=True)
+        return paths.Folder(config_dir).ensure()
     except OSError as exc:
         # A clear, actionable message beats a raw traceback (e.g. an unwritable
         # APPLEMUSIC_MCP_HOME, or a root-owned mount under a non-root user).
+        reason = (
+            str(exc)
+            if isinstance(exc, paths.PathRefused)
+            else f"{exc.strerror or type(exc).__name__}."
+        )
         raise RuntimeError(
             f"Can't create the config directory at {redaction.display_path(config_dir)}: "
-            f"{exc.strerror or type(exc).__name__}. "
+            f"{reason} "
             "Check that the path is writable (or set APPLEMUSIC_MCP_HOME to one that is)."
         ) from exc
-    try:
-        os.chmod(config_dir, 0o700)
-    except OSError:
-        pass
-    return config_dir
 
 
 _config_cache: "Optional[tuple[float, dict]]" = None
@@ -318,19 +370,15 @@ def load_config() -> dict:
     reads prefs many times per tool call, so this avoids re-parsing on every read;
     a `set-pref` write changes the mtime and invalidates the cache automatically."""
     global _config_cache
-    config_file = get_config_dir() / "config.json"
-    if not config_file.exists():
+    folder = _folder()
+    info = folder.stat("config.json")
+    if info is None:
         _config_cache = None
         return {}
-    try:
-        mtime = config_file.stat().st_mtime
-    except OSError:
-        mtime = 0.0
-    if _config_cache is not None and _config_cache[0] == mtime:
+    if _config_cache is not None and _config_cache[0] == info.st_mtime:
         return _config_cache[1]
-    with open(config_file) as f:
-        data = json.load(f)
-    _config_cache = (mtime, data)
+    data = json.loads(folder.read_text("config.json"))
+    _config_cache = (info.st_mtime, data)
     return data
 
 
@@ -373,11 +421,31 @@ def get_user_preferences() -> dict:
 
 
 def get_private_key_path(config: dict) -> Path:
-    """Resolve the private key path from config."""
+    """Resolve the private key path from config.
+
+    Args:
+        config: The parsed config.json.
+
+    Returns:
+        The path of the key, a file directly in the config folder.
+
+    Raises:
+        FileNotFoundError: The key is missing, or it is kept somewhere else. This
+            server reads nothing outside its own folders, so a key in another place
+            counts as unavailable and is not opened.
+    """
+    folder = _folder()
     path = Path(config["private_key_path"]).expanduser()
-    if not path.exists():
-        raise FileNotFoundError(f"Private key not found: {redaction.display_path(path)}")
-    return path
+    if path.parent not in (Path("."), folder.path):
+        raise FileNotFoundError(
+            "Private key not available: it is outside the applemusic-mcp config folder. "
+            "Move the .p8 file there and update private_key_path in config.json."
+        )
+    if folder.stat(path.name) is None:
+        raise FileNotFoundError(
+            f"Private key not found: {redaction.display_path(folder.path / path.name)}"
+        )
+    return folder.path / path.name
 
 
 def generate_developer_token(expiry_days: int = 180) -> str:
@@ -386,9 +454,7 @@ def generate_developer_token(expiry_days: int = 180) -> str:
     if not config:
         raise FileNotFoundError("No config.json found. Run: applemusic-mcp login --dev")
     key_path = get_private_key_path(config)
-
-    with open(key_path) as f:
-        private_key = f.read()
+    private_key = paths.Folder(key_path.parent).read_text(key_path.name)
 
     now = int(time.time())
     exp = now + (expiry_days * 24 * 60 * 60)
@@ -454,7 +520,7 @@ def get_developer_token() -> str:
             return data["token"]  # still valid; no key to renew with, so keep using it
         raise ValueError(
             "Developer token expired or expiring soon and no signing key is available "
-            "to renew it. Run: applemusic-mcp login --dev (or `login` for the web path)."
+            "to renew it. Run: applemusic-mcp login --dev"
         )
     # No stored token yet — generate if we have the key, else signal "not found".
     if can_generate_developer_token():
@@ -463,14 +529,23 @@ def get_developer_token() -> str:
 
 
 def get_user_token() -> str:
-    """Get the music user token or raise if not found.
+    """Get the music user token.
 
-    Honors APPLEMUSIC_USER_TOKEN if set (for headless / CI runs), else the stored token."""
+    Returns:
+        The token, from ``APPLEMUSIC_USER_TOKEN`` or else from the store.
+
+    Raises:
+        CapabilityDenied: Account data is off. Neither place was looked at.
+        FileNotFoundError: No token is there.
+    """
+    capabilities.require("account", "The Music User Token")
     token = os.environ.get("APPLEMUSIC_USER_TOKEN", "")
     if not token.strip():
         raw = secret_get("music_user_token")
         if not raw:
-            raise FileNotFoundError("Music user token not found. Run: applemusic-mcp login")
+            raise FileNotFoundError(
+                "Music user token not found. This version has no way to sign in for one."
+            )
         token = json.loads(raw)["music_user_token"]
     # A line break makes requests raise an error that quotes the token.
     return "".join(token.split())
@@ -647,7 +722,12 @@ def _is_trusted_local_request(headers, port: int) -> bool:
 
 
 def run_auth_server(port: int = 8765) -> Optional[str]:
-    """Run a local server for browser-based authorization with automatic token capture."""
+    """Run a local server for browser-based authorization with automatic token capture.
+
+    Raises:
+        CapabilityDenied: The browser routes are disabled. Nothing is listened on.
+    """
+    capabilities.require("web", "Signing in through a browser")
     config_dir = get_config_dir()
     developer_token = get_developer_token()
     cors_origin = f"http://localhost:{port}"
@@ -677,8 +757,7 @@ def run_auth_server(port: int = 8765) -> Optional[str]:
                 self.send_response(200)
                 self.send_header("Content-type", "text/html; charset=utf-8")
                 self.end_headers()
-                with open(auth_file, "rb") as f:
-                    self.wfile.write(f.read())
+                self.wfile.write(paths.Folder(auth_file.parent).read_bytes(auth_file.name))
             else:
                 self.send_response(404)
                 self.end_headers()
@@ -761,7 +840,7 @@ def run_auth_server(port: int = 8765) -> Optional[str]:
         server.server_close()
         # Remove auth.html — it contains the developer token
         try:
-            auth_file.unlink(missing_ok=True)
+            paths.Folder(auth_file.parent).delete(auth_file.name)
         except OSError:
             pass
 
