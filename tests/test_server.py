@@ -4873,6 +4873,8 @@ class TestCatalogIdAddRespectsAutoAdd:
                 **attach,
             )
 
+        # Names and free text are in the log only for a user who opted in.
+        rig.monkeypatch.setenv("APPLEMUSIC_AUDIT_NAMES", "1")
         result = server.playlist(
             action="add", playlist="Test", track="Gymnopédie No. 1", auto_add=True
         )
@@ -4900,6 +4902,8 @@ class TestCatalogIdAddRespectsAutoAdd:
         ids=["timeout", "dropped", "cut-off", "tls"],
     )
     def test_unanswered_library_add_is_reported_as_unconfirmed(self, error, playlist, track, rig):
+        # Names and free text are in the log only for a user who opted in.
+        rig.monkeypatch.setenv("APPLEMUSIC_AUDIT_NAMES", "1")
         self._library_has(rig, "999999999")
         rig.http.replace("POST", f"{server.BASE_URL}/me/library", body=error)
 
@@ -5411,6 +5415,8 @@ class TestCatalogIdAddRespectsAutoAdd:
         ids=["confirmed", "lagging", "library-id"],
     )
     def test_off_macos_add_is_in_the_audit_log(self, track, reread, logged, rig):
+        # Names and free text are in the log only for a user who opted in.
+        rig.monkeypatch.setenv("APPLEMUSIC_AUDIT_NAMES", "1")
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         reads = iter([[], *[reread] * server._VERIFY_ATTEMPTS])
         rig.monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: next(reads))
@@ -5812,6 +5818,8 @@ class TestCatalogIdAddRespectsAutoAdd:
             )
         self._then_playlist_reads(rig, json={"data": [{"id": "i.a"}, {"id": "i.c"}]})
 
+        # Names and free text are in the log only for a user who opted in.
+        rig.monkeypatch.setenv("APPLEMUSIC_AUDIT_NAMES", "1")
         result = server.playlist(
             action="add", playlist="p.test", track="Babyfather,Cherish the Day"
         )
@@ -5823,6 +5831,8 @@ class TestCatalogIdAddRespectsAutoAdd:
 
     def test_playlist_id_add_waits_for_a_song_apple_lists_late(self, one_song_playlist):
         rig = one_song_playlist
+        # Names and free text are in the log only for a user who opted in.
+        rig.monkeypatch.setenv("APPLEMUSIC_AUDIT_NAMES", "1")
         rig.http.get(
             f"{server.BASE_URL}/me/library/songs/i.b", json={"data": [{"attributes": self.SONG}]}
         )

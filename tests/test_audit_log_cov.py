@@ -5,10 +5,17 @@ get_audit_log_path per-test) so nothing touches the real cache dir.
 """
 
 import json
+from datetime import datetime, timezone
 
 import pytest
 
 from applemusic_mcp import audit_log
+
+
+def _row(action: str) -> str:
+    """A row inside the retention period; rows without a date are not kept."""
+    now = datetime.now(timezone.utc).isoformat()
+    return json.dumps({"timestamp": now, "action": action, "details": {}}) + "\n"
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +37,8 @@ def test_get_audit_log_path_creates_dir(tmp_path, monkeypatch):
     assert path.parent.is_dir()
 
 
-def test_log_action_writes_entry_with_undo_info():
+def test_log_action_writes_entry_with_undo_info(monkeypatch):
+    monkeypatch.setenv(audit_log.NAMES_ENV, "1")
     audit_log.log_action(
         "create_playlist",
         {"name": "My List", "playlist_id": "p.1"},
@@ -68,10 +76,10 @@ def test_get_recent_entries_skips_bad_lines_and_orders(tmp_path, monkeypatch):
     log_path = tmp_path / "log.jsonl"
     monkeypatch.setattr(audit_log, "get_audit_log_path", lambda: log_path)
     with open(log_path, "w", encoding="utf-8") as f:
-        f.write(json.dumps({"action": "a", "details": {}}) + "\n")
+        f.write(_row("a"))
         f.write("\n")  # blank line, skipped
         f.write("not json\n")  # JSONDecodeError, skipped (lines 107-108)
-        f.write(json.dumps({"action": "b", "details": {}}) + "\n")
+        f.write(_row("b"))
     entries = audit_log.get_recent_entries()
     # most recent first
     assert [e["action"] for e in entries] == ["b", "a"]
@@ -82,7 +90,7 @@ def test_get_recent_entries_honors_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(audit_log, "get_audit_log_path", lambda: log_path)
     with open(log_path, "w", encoding="utf-8") as f:
         for i in range(10):
-            f.write(json.dumps({"action": str(i), "details": {}}) + "\n")
+            f.write(_row(str(i)))
     entries = audit_log.get_recent_entries(limit=3)
     assert [e["action"] for e in entries] == ["9", "8", "7"]
 
@@ -100,12 +108,13 @@ def test_get_recent_entries_read_failure(tmp_path, monkeypatch, caplog):
 def test_rotation_no_backup(tmp_path, monkeypatch):
     log_path = tmp_path / "log.jsonl"
     monkeypatch.setattr(audit_log, "get_audit_log_path", lambda: log_path)
-    monkeypatch.setattr(audit_log, "MAX_LOG_SIZE", 10)
-    log_path.write_text("x" * 50, encoding="utf-8")
+    old = _row("old")
+    monkeypatch.setattr(audit_log, "MAX_LOG_SIZE", len(old) + 50)
+    log_path.write_text(old, encoding="utf-8")
     audit_log.log_action("rating", {"track": "t"})
     backup = log_path.with_suffix(".jsonl.1")
     assert backup.exists()
-    assert backup.read_text(encoding="utf-8") == "x" * 50
+    assert backup.read_text(encoding="utf-8") == old
     # New log has only the fresh entry
     assert len(audit_log.get_recent_entries()) == 1
 
@@ -114,26 +123,28 @@ def test_rotation_replaces_existing_backup(tmp_path, monkeypatch):
     log_path = tmp_path / "log.jsonl"
     backup = log_path.with_suffix(".jsonl.1")
     monkeypatch.setattr(audit_log, "get_audit_log_path", lambda: log_path)
-    monkeypatch.setattr(audit_log, "MAX_LOG_SIZE", 10)
-    log_path.write_text("y" * 50, encoding="utf-8")
-    backup.write_text("OLD BACKUP", encoding="utf-8")  # exists -> unlinked
+    old = _row("old")
+    monkeypatch.setattr(audit_log, "MAX_LOG_SIZE", len(old) + 50)
+    log_path.write_text(old, encoding="utf-8")
+    backup.write_text(_row("older"), encoding="utf-8")
     audit_log.log_action("rating", {"track": "t"})
-    assert backup.read_text(encoding="utf-8") == "y" * 50
+    assert backup.read_text(encoding="utf-8") == old
 
 
 def test_rotation_failure_swallowed(tmp_path, monkeypatch, caplog):
-    # backup path is a non-empty directory -> backup.unlink() raises (52-53).
+    # The backup path is a non-empty directory, so nothing can be moved onto it.
     log_path = tmp_path / "log.jsonl"
     backup = log_path.with_suffix(".jsonl.1")
     backup.mkdir()
     (backup / "child").write_text("blocker", encoding="utf-8")
     monkeypatch.setattr(audit_log, "get_audit_log_path", lambda: log_path)
-    monkeypatch.setattr(audit_log, "MAX_LOG_SIZE", 10)
-    log_path.write_text("z" * 50, encoding="utf-8")
+    old = _row("old")
+    monkeypatch.setattr(audit_log, "MAX_LOG_SIZE", len(old) + 50)
+    log_path.write_text(old, encoding="utf-8")
     audit_log.log_action("rating", {"track": "t"})  # must not raise
     assert "Failed to rotate audit log" in caplog.text
-    # original still appended to (rotation failed, no rename happened)
-    assert log_path.exists()
+    # Rotation failed: the current file keeps its rows and stays within the limit.
+    assert log_path.read_text(encoding="utf-8") == old
 
 
 def test_rotation_not_needed_when_small(tmp_path, monkeypatch):

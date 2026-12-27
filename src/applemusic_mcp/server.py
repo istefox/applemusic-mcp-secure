@@ -50,6 +50,7 @@ from . import applescript as asc
 from . import amp_api
 from .track_cache import get_track_cache, get_cache_dir
 from . import audit_log
+from . import redaction
 from . import __version__ as _pkg_version
 from . import paths
 from . import capabilities
@@ -6858,7 +6859,7 @@ def _library_search(
             # Capture so the API-fallback error path can surface what really
             # broke. Without this, an AS failure followed by missing-token
             # would only show "Developer token not found" — hiding the cause.
-            asc_error = as_err or "AppleScript search failed"
+            asc_error = redaction.safe_text(as_err or "AppleScript search failed")
         else:
             # AS succeeded with zero results — the song is genuinely not in
             # the user's library. On a tokenless macOS host, cascading to
@@ -6936,12 +6937,12 @@ def _library_search(
         return _with_clean_note(out, clean_note, format)
 
     except requests.exceptions.RequestException as e:
-        msg = f"API Error: {str(e)}"
+        msg = f"API Error: {redaction.safe_text(e)}"
         if asc_error:
             msg += f"\n\n(AppleScript also failed: {asc_error})"
         return msg
     except (FileNotFoundError, ValueError) as e:
-        msg = str(e)
+        msg = redaction.safe_text(e)
         if asc_error:
             msg += f"\n\n(AppleScript also failed: {asc_error})"
         return msg
@@ -9985,7 +9986,7 @@ def config(
                 output.append(f"Track Metadata Cache: {num_tracks} entries, {size_str}")
             else:
                 output.append(f"Track Metadata Cache: {num_tracks} entries (not yet saved)")
-            output.append(f"  Location: {track_cache.cache_file}")
+            output.append(f"  Location: {redaction.display_file(track_cache.cache_file)}")
             output.append(f"  Clear: config(action='clear-tracks')")
             output.append("")
 
@@ -10049,7 +10050,7 @@ def config(
                 output.append(f"Audit Log: {len(entries)}+ entries, {log_size_str}")
             else:
                 output.append("Audit Log: Empty (no operations logged yet)")
-            output.append(f"  Location: {log_path}")
+            output.append(f"  Location: {redaction.display_file(log_path)}")
             output.append(f"  View: config(action='audit-log')")
             output.append(f"  Clear: config(action='clear-audit-log')")
             output.append("")
@@ -10082,7 +10083,8 @@ def config(
         return f"Error: Unknown action '{action}'. Valid: {valid_actions}"
 
     except Exception as e:
-        return f"Error: {str(e)}"
+        # An I/O error names the file, and with it the user's home directory.
+        return f"Error: {redaction.safe_text(e)}"
 
 
 def _config_auth_status(mutation_status: "Optional[str]" = None) -> str:

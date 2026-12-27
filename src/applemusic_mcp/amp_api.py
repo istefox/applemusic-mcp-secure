@@ -15,20 +15,22 @@ once the user has signed in. The server routes here in ``api`` mode (and in
 
 from __future__ import annotations
 
-import logging
+import json
+import re
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import requests
 
-from . import auth
+from . import auth, redaction
 
 AMP = "https://amp-api.music.apple.com/v1"
 ORIGIN = "https://music.apple.com"
 TIMEOUT = 30
 _OK = (200, 201, 202, 204)
 
-logger = logging.getLogger(__name__)
+logger = redaction.get_logger(__name__)
 
 
 # --- rate-limit state ------------------------------------------------------
@@ -99,22 +101,80 @@ def reset_throttle_state() -> None:
         _last_429_at[r] = 0.0
 
 
+# Apple's wording for conditions the callers tell apart. When a response contains one
+# of these, the phrase written here is reported, never the text it was found in.
+_KNOWN_REASONS = ("Unable to set parent", "Unable to update tracks")
+_ERROR_CODE_RE = re.compile(r"\d{3,8}")
+_ERROR_ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
+_ERROR_TITLE_RE = re.compile(r"[A-Za-z0-9 ,.'()/-]{1,100}")
+
+
+def _allowed(value: object, shape: re.Pattern[str]) -> str:
+    """``value`` when it has the expected shape and nothing to redact, else ""."""
+    text = str(value) if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+    return text if shape.fullmatch(text) and redaction.safe_text(text) == text else ""
+
+
+def _apple_error(body: str) -> str:
+    """Describe an Apple error response by its code, title and identifier.
+
+    Args:
+        body: The raw response body. Only the first error is described.
+
+    Returns:
+        For example ``Apple code 50001, Upstream Service Error, id ABC123XYZ``, or
+        "" when the body isn't an Apple error document or no field is acceptable.
+    """
+    try:
+        first = json.loads(body)["errors"][0]
+        fields = {k: first.get(k) for k in ("code", "title", "detail", "id")}
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+        return ""
+    parts = []
+    if code := _allowed(fields["code"], _ERROR_CODE_RE):
+        parts.append(f"Apple code {code}")
+    if title := _allowed(fields["title"], _ERROR_TITLE_RE):
+        parts.append(title)
+    # ``detail`` is free text that can quote the request, so it is only searched.
+    searched = f"{fields['title']} {fields['detail']}"
+    parts += [known for known in _KNOWN_REASONS if known in searched and known not in parts]
+    if error_id := _allowed(fields["id"], _ERROR_ID_RE):
+        parts.append(f"id {error_id}")
+    return ", ".join(parts)
+
+
 def _err(r: requests.Response, action: str) -> str:
-    """Format a failed amp-api response into a user-facing reason — and log the
-    full status + response body so failures are debuggable from the MCP logs
-    (enolgor asked for the 500 error bodies in #37; they were being discarded).
-    Apple returns a JSON ``errors`` array with the real cause, which is exactly
-    what you need to tell a transient 500 from a bad request."""
+    """Describe a failed amp-api response, for the user and for the diagnostic log.
+
+    Both get the HTTP status and what ``_apple_error`` allows: enough to tell a
+    transient 500 from a bad request without repeating the response body.
+
+    Args:
+        r: The failed response.
+        action: The operation that failed, a fixed name chosen by the caller.
+
+    Returns:
+        A reason that starts with ``status <code>``; callers match on that prefix.
+    """
     body = (r.text or "").strip()
-    logger.warning("amp-api %s: HTTP %s — %s", action, r.status_code, body[:2000] or "(empty body)")
+    apple = _apple_error(body)
+    elapsed = getattr(r, "elapsed", None)
+    took = f"{elapsed / timedelta(milliseconds=1):.0f} ms" if elapsed else "unknown duration"
+    logger.warning(
+        "amp-api %s: HTTP %s at %s after %s, %s",
+        action,
+        r.status_code,
+        datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        took,
+        apple or ("(no usable error details)" if body else "(empty body)"),
+    )
     note_status(r.status_code)
     reason = f"status {r.status_code}"
     if r.status_code in (401, 403):
         reason += " — not authorized, re-run `applemusic-mcp login`"
     if r.status_code == 429:
         reason += " — rate limited; wait (Apple's window is rolling, up to ~60 min)"
-    snippet = body[:200].replace("\n", " ").strip()
-    return f"{reason}: {snippet}" if snippet else reason
+    return f"{reason}: {apple}" if apple else reason
 
 
 def _headers() -> dict:
@@ -308,7 +368,7 @@ class SearchError(Exception):
 
 
 def _search_error(where: str, e: Exception) -> SearchError:
-    reason = str(e)
+    reason = redaction.safe_text(e)
     if isinstance(e, requests.exceptions.RequestException):
         reason = f"no usable reply from Apple Music ({e.__class__.__name__})"
     return SearchError(f"{where} search failed: {reason}")
@@ -401,7 +461,7 @@ def create_playlist(name: str, description: str = "") -> tuple[bool, str]:
             return True, r.json()["data"][0]["id"]
         return False, _err(r, "create_playlist")
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 def rename_playlist(playlist_id: str, name: str) -> tuple[bool, str]:
@@ -417,7 +477,7 @@ def rename_playlist(playlist_id: str, name: str) -> tuple[bool, str]:
             f"Renamed to {name}" if r.status_code in _OK else _err(r, "rename_playlist")
         )
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 def add_tracks(playlist_id: str, items: list) -> tuple[bool, str]:
@@ -441,7 +501,7 @@ def add_tracks(playlist_id: str, items: list) -> tuple[bool, str]:
             f"Added {len(items)} track(s)" if r.status_code in _OK else _err(r, "add_tracks")
         )
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 def remove_track(playlist_id: str, relationship_id: str) -> tuple[bool, str]:
@@ -459,7 +519,7 @@ def remove_track(playlist_id: str, relationship_id: str) -> tuple[bool, str]:
             "Removed" if r.status_code in _OK else _err(r, "remove_track")
         )
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 def remove_from_library(library_song_id: str) -> tuple[bool, str]:
@@ -474,7 +534,7 @@ def remove_from_library(library_song_id: str) -> tuple[bool, str]:
             return True, "Removed from library"
         return False, _err(r, "remove_from_library")
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 def delete_playlist(playlist_id: str) -> tuple[bool, str]:
@@ -487,7 +547,7 @@ def delete_playlist(playlist_id: str) -> tuple[bool, str]:
             return True, "Deleted"
         return False, _err(r, "delete_playlist")
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 # --- folders (incl. moves the web UI doesn't even expose) ------------------
@@ -513,7 +573,7 @@ def create_folder(name: str, parent_id: str = ROOT_FOLDER) -> tuple[bool, str]:
             return True, r.json()["data"][0]["id"]
         return False, _err(r, "create_folder")
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 def delete_folder(folder_id: str) -> tuple[bool, str]:
@@ -525,7 +585,7 @@ def delete_folder(folder_id: str) -> tuple[bool, str]:
             "Deleted" if r.status_code in _OK else _err(r, "delete_folder")
         )
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 def list_folders() -> list[dict]:
@@ -568,7 +628,7 @@ def move_playlist_to_folder(playlist_id: str, folder_id: str = ROOT_FOLDER) -> t
             "Moved" if r.status_code in _OK else _err(r, "move_playlist_to_folder")
         )
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 # --- ratings (love / dislike) ----------------------------------------------
@@ -611,7 +671,7 @@ def rate(catalog_id: str, value: int, content_type: str = "songs") -> tuple[bool
         label = {1: "Loved", -1: "Disliked", 0: "Cleared rating"}[rv]
         return (r.status_code in _OK), (label if r.status_code in _OK else _err(r, "rate"))
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 def artist_in_favorites(artist_id: str, storefront: str = "us") -> Optional[bool]:
@@ -643,9 +703,11 @@ def favorite_artist(artist_id: str, on: bool = True) -> tuple[bool, str]:
             timeout=TIMEOUT,
         )
         label = "Favorited" if on else "Removed from favorites"
-        return (r.status_code in _OK), (label if r.status_code in _OK else _err(r, "favorite_artist"))
+        return (r.status_code in _OK), (
+            label if r.status_code in _OK else _err(r, "favorite_artist")
+        )
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 def catalog_content_ratings(catalog_ids: list[str], storefront: str = "us") -> dict[str, str]:
@@ -736,7 +798,7 @@ def _replay_get(url: str, params: Optional[dict], action: str) -> Optional[dict]
         headers = _headers()
         r = requests.get(url, headers=headers, params=params, timeout=TIMEOUT)
     except RuntimeError as e:  # the web token couldn't be fetched
-        raise ReplayError(str(e)) from e
+        raise ReplayError(redaction.safe_text(e)) from e
     except requests.exceptions.RequestException as e:
         raise ReplayError(f"could not reach Apple Music ({e.__class__.__name__})") from e
     if r.status_code not in (200, 404):
