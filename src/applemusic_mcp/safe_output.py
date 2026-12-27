@@ -662,12 +662,14 @@ class Call:
         action: Advertised name of the action.
         limit: Most rows in the answer.
         dates: Whether the caller asked for listening dates.
+        count_only: Whether the caller asked how many rows there are, and not for them.
     """
 
     tool: str
     action: str
     limit: int
     dates: bool = False
+    count_only: bool = False
 
 
 def _envelope(message: str, code: str, items: list[dict[str, Any]], meta: dict[str, Any]) -> str:
@@ -719,7 +721,8 @@ def serialize(result: object, call: Call) -> str:
 
     Returns:
         The envelope. A result without rows of its own, or with a value of the wrong
-        type, gives the constant ``upstream_error``.
+        type, gives the constant ``upstream_error``. With ``call.count_only`` the rows
+        are left out, and ``meta`` is the one that the answer with rows would have.
     """
     if not isinstance(result, Typed):
         return failure("upstream_error", call.limit)
@@ -749,4 +752,6 @@ def serialize(result: object, call: Call) -> str:
     meta = _meta(call.limit, len(rows), more == "yes", clipped, more)
     if more != "no" and result.next_offset is not None and len(rows) == len(result.items):
         meta["nextOffset"] = result.next_offset
+    if call.count_only:
+        rows = []  # only now: they are checked and counted like rows that are sent
     return _envelope(INCOMPLETE_NOTICE if more == "unknown" else TRUST_NOTICE, "ok", rows, meta)

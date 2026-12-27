@@ -14,7 +14,7 @@ Changes made in this fork.
 - **Credentials are kept only in the macOS login keychain.** `applemusic-mcp import-key` stores your MusicKit private key there, and the server makes short-lived developer tokens from it in memory. There is no file and no fallback. On Windows and Linux, the tools that need no credential keep working.
 - **`login`, `logout` and `reset` belong to the command line.** `reset` now deletes the private key too, with `config.json`, and asks first. `status` sends nothing to Apple and, at level `music`, doesn't open the keychain. `reset --all` leaves the keychain alone if the config directory doesn't exist, and names `reset` as the way to delete its items.
 - **Token files from earlier versions** are no longer read. They are not deleted.
-- **Every read answers with one JSON object**, for every `format`. It holds at most `limit` rows, never more than 100, and says if there are more. Text from the library and the catalog is cleaned, and marked as external data. Listening dates are sent only with `include_listening_dates=True`.
+- **Every read answers with one JSON object**, for every `format`. It holds at most `limit` rows, never more than 100, and says if there are more. `format="none"` sends only their count. Text from the library and the catalog is cleaned, and marked as external data. Listening dates are sent only with `include_listening_dates=True`.
 - **Exported files** go to a private `exports` folder. Files from earlier versions stay where they are.
 
 ### Removed

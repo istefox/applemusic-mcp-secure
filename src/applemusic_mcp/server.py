@@ -1086,6 +1086,9 @@ _registered_tools: dict[str, tuple[Callable[..., str], ToolAnnotations]] = {}
 _ROW_LIMITS = {"catalog": 15, "config": 20}
 _ROW_LIMIT = 25
 
+# The formats that ask for rows. ``none``, or any other value, asks for their count.
+_ROW_FORMATS = ("text", "json", "csv")
+
 
 def _client_signature(fn: Callable[..., str]) -> inspect.Signature:
     """The signature a client sees: that of ``fn``, with the bounded default limit.
@@ -1131,6 +1134,8 @@ def _output_call(tool: str, arguments: dict[str, Any]) -> Optional[safe_output.C
         rule.alias_of or action if rule else action,
         limit,
         dates=arguments.get("include_listening_dates") is True,
+        # Compared as ``format_output`` does. A tool without the option sends rows.
+        count_only=arguments.get("format", "text") not in _ROW_FORMATS,
     )
 
 
