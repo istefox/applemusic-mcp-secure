@@ -9,7 +9,7 @@ This page describes this fork. It is read-only and has two routes: Music.app on 
 | `--level` | What it can reach |
 |---|---|
 | `music` (the default) | Music.app on this Mac. No network. |
-| `api` | The same, plus Apple's public iTunes Search and, with a stored developer token, the catalog of the official Apple Music API |
+| `api` | The same, plus Apple's public iTunes Search and, with a stored MusicKit key, the catalog of the official Apple Music API |
 
 - `serve --level` wins over the `APPLEMUSIC_LEVEL` variable. With neither, the level is `music`.
 - Capital letters and spaces around the name don't matter. An empty or unknown level stops the start with an error.
@@ -22,9 +22,9 @@ At `api`, what a read can use depends on the credentials already stored:
 | Stored credential | What it adds |
 |---|---|
 | None | Song search in the public iTunes Search service |
-| Apple Developer token (`applemusic-mcp login --dev`) | The official catalog: albums, artists, charts, genres, matching by ISRC |
+| MusicKit private key (`applemusic-mcp import-key`) | The official catalog: albums, artists, charts, genres, matching by ISRC |
 
-Your personal data online (recently played, recommendations, the library without a Mac) is disabled at every level. A user token saved by an earlier version is not used, and `APPLEMUSIC_USER_TOKEN` has no effect: the server says so at startup, without printing the value. See [signing in](sign-in.md#your-account-data).
+Your personal data online (recently played, recommendations, the library without a Mac) is disabled at every level. A Music User Token is not used, wherever it was saved, and `APPLEMUSIC_USER_TOKEN` has no effect: the server says so at startup, without printing the value. See [signing in](sign-in.md#your-account-data).
 
 ## Capability matrix
 
@@ -86,12 +86,12 @@ Redirects are refused. Proxy settings and saved logins from the environment are 
 
 | Folder | What is in it |
 |---|---|
-| `~/.config/applemusic-mcp` | Preferences, tokens, the `.p8` key |
+| `~/.config/applemusic-mcp` | Preferences. Credentials are in the login keychain. An older version may have left token files and a `.p8` key |
 | `~/.cache/applemusic-mcp` | Track cache, activity log, exports and snapshots |
 | `~/.applemusic-mcp` | A browser profile, only if an older version made one. It is never opened. If it has no ownership file, `reset --all` refuses to delete anything, see [deleting local data](#deleting-local-data) |
 
 - Existing files in these folders keep working. New ones can be read only by you.
-- The `.p8` key must be in the config folder. If `config.json` names a key somewhere else, copy the key into the folder and update `private_key_path`.
+- Token files and `private_key_path` from an older version are not read. See [credentials](sign-in.md).
 - Links are refused, both for files and for any folder on the way.
 - To move the folders set `APPLEMUSIC_MCP_HOME`, or one of `APPLEMUSIC_CONFIG_DIR`, `APPLEMUSIC_CACHE_DIR` and `APPLEMUSIC_DATA_DIR`. Each must be a full path to a folder used by nothing else. The home folder, shared folders and folders with other files in them stop the start.
 - The server doesn't start on systems without the file protections this needs. Windows is one of them.
@@ -108,9 +108,9 @@ Redirects are refused. Proxy settings and saved logins from the environment are 
 
 Only the command line deletes local data. The MCP server can't.
 
-- `applemusic-mcp logout` deletes the saved user token.
-- `applemusic-mcp reset --force` deletes the sign-ins and `config.json`, and keeps your `.p8` key. Neither of the two touches a browser profile left by an older version.
-- `applemusic-mcp reset --all --force` deletes everything below, including the `.p8`. Apple lets you download a key only once.
+- `applemusic-mcp logout` deletes the Music User Token from the keychain. The private key stays.
+- `applemusic-mcp reset` deletes the private key and the Music User Token from the keychain, then `config.json`. It asks first, because the keychain may hold the only copy of the key. If an item can't be deleted, `config.json` stays. Neither of the two touches a browser profile left by an older version.
+- `applemusic-mcp reset --all --force` deletes both keychain items and everything below, including any `.p8`. Apple lets you download a key only once.
 
 | Directory | Default | Moved by | What it may contain |
 |---|---|---|---|
@@ -129,4 +129,6 @@ Only the command line deletes local data. The MCP server can't.
 
 **If it refuses**, read the reason, look inside the directories, and delete them yourself. This is the normal case for directories made by an earlier version, moved to another disk, or restored from a backup, and on Windows, where `reset --all` isn't available.
 
-**If it stops halfway**, it says that the reset is incomplete and exits with code 2. What was deleted isn't restored, and nothing is tried again. Without the config directory, the sign-ins in the keychain are left alone.
+**If it stops halfway**, it says that the reset is incomplete and exits with code 2. What was deleted isn't restored, and nothing is tried again. If the keychain doesn't let an item be deleted, the reset stops there and deletes no directory.
+
+**If the config directory doesn't exist**, `reset --all` neither reads nor changes the keychain, because nothing shows that its items belong to the installation being removed. It deletes the other directories, says that a private key or a sign-in stored in the keychain stays, and exits with code 0. If no directory exists at all, nothing is deleted and it exits with code 1. To delete the keychain items, run `applemusic-mcp reset`.

@@ -17,6 +17,8 @@ import pytest
 import responses as responses_lib
 
 from applemusic_mcp import server
+
+from .fake_keychain import sign_in
 from applemusic_mcp import amp_api as _amp_api_module
 
 from .adding import add_over_the_web
@@ -45,10 +47,8 @@ def _library_search_finds_nothing() -> None:
 
 
 def _write_tokens(config_dir, dev_token: str, user_token: str) -> None:
-    (config_dir / "developer_token.json").write_text(
-        json.dumps({"token": dev_token, "expires": time.time() + 86400 * 60})
-    )
-    (config_dir / "music_user_token.json").write_text(json.dumps({"music_user_token": user_token}))
+    """Make both credentials available, without any file in ``config_dir``."""
+    sign_in(dev_token, user_token)
 
 
 # ---------------------------------------------------------------------------
@@ -154,6 +154,7 @@ class TestPlaylistCreateApi:
 class TestPlaylistDeleteApi:
     @pytest.mark.usefixtures("upstream_bodies")
     def test_success(self, monkeypatch):
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.del123")
         monkeypatch.setattr(server.amp_api, "delete_playlist", lambda pid: (True, "ok"))
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
@@ -163,6 +164,7 @@ class TestPlaylistDeleteApi:
 
     @pytest.mark.usefixtures("upstream_bodies")
     def test_not_found(self, monkeypatch):
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: None)
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
         result = server._playlist_delete_api("Ghost Playlist")
@@ -171,6 +173,7 @@ class TestPlaylistDeleteApi:
 
     @pytest.mark.usefixtures("upstream_bodies")
     def test_delete_fails(self, monkeypatch):
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.del123")
         monkeypatch.setattr(server.amp_api, "delete_playlist", lambda pid: (False, "403 Forbidden"))
         result = server._playlist_delete_api("My Playlist")
@@ -181,6 +184,7 @@ class TestPlaylistDeleteApi:
 class TestPlaylistRenameApi:
     @pytest.mark.usefixtures("upstream_bodies")
     def test_success(self, monkeypatch):
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.r123")
         monkeypatch.setattr(server.amp_api, "rename_playlist", lambda pid, new: (True, "ok"))
         result = server._playlist_rename_api("Old", "New")
@@ -190,6 +194,7 @@ class TestPlaylistRenameApi:
 
     @pytest.mark.usefixtures("upstream_bodies")
     def test_not_found(self, monkeypatch):
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: None)
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
         result = server._playlist_rename_api("Ghost", "New")
@@ -197,6 +202,7 @@ class TestPlaylistRenameApi:
 
     @pytest.mark.usefixtures("upstream_bodies")
     def test_rename_fails(self, monkeypatch):
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.r123")
         monkeypatch.setattr(
             server.amp_api, "rename_playlist", lambda pid, new: (False, "read-only")
@@ -1139,25 +1145,25 @@ class TestPlaylistMoveSubscription:
             "top-level folder, not 'Music/Replay'."
         )
 
-    _NEEDS_SIGN_IN = (
-        "Error: 'Replay 2018' is an Apple Music playlist, which Music.app can't move. "
-        "Sign in with `applemusic-mcp login` (level api or higher) and it moves through "
-        "the API."
-    )
+    @staticmethod
+    def _says_where_to_move_it(out):
+        """No sign-in helps, so the answer must not ask for one."""
+        assert out.startswith("Error: 'Replay 2018' is an Apple Music playlist")
+        assert out.endswith("app instead.") and "applemusic-mcp login" not in out
 
-    def test_without_sign_in_says_it_needs_the_sign_in(self, native, monkeypatch):
+    def test_without_sign_in_says_where_to_move_it(self, native, monkeypatch):
         monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
         out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
         native.api.assert_not_called()
         assert native.moved == []
-        assert out == self._NEEDS_SIGN_IN
+        self._says_where_to_move_it(out)
 
     def test_music_level_says_it_needs_the_sign_in(self, native, production_level):
         production_level("music")
         out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
         native.api.assert_not_called()
         assert native.moved == []
-        assert out == self._NEEDS_SIGN_IN
+        self._says_where_to_move_it(out)
 
     def test_own_playlist_without_sign_in_still_moves_natively(self, native, monkeypatch):
         monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
@@ -1883,6 +1889,7 @@ class TestPlaylistCopy:
         result = server._playlist_copy("p.src", "Copy PL")
         assert "Copy PL" in result
         assert "p.newcopy" in result
+        assert "Couldn't check whether another playlist already has this name" in result
         assert "1" in result
 
     @responses_lib.activate
@@ -2389,6 +2396,7 @@ class TestPlaylistDispatcher:
     @pytest.mark.usefixtures("upstream_bodies")
     def test_action_delete_api_engine(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.del1")
         monkeypatch.setattr(server.amp_api, "delete_playlist", lambda pid: (True, "ok"))
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
@@ -2436,6 +2444,7 @@ class TestPlaylistDispatcher:
     def test_action_delete_native_macos_only_error(self, monkeypatch):
         """Off macOS, delete routes to the web rail."""
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.del1")
         monkeypatch.setattr(server.amp_api, "delete_playlist", lambda pid: (True, "ok"))
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
@@ -2456,6 +2465,7 @@ class TestPlaylistDispatcher:
     @pytest.mark.usefixtures("upstream_bodies")
     def test_action_rename_api_engine(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.r1")
         monkeypatch.setattr(server.amp_api, "rename_playlist", lambda pid, new: (True, "ok"))
         result = server.playlist(action="rename", playlist="Old PL", new_name="New PL")
@@ -2493,6 +2503,7 @@ class TestPlaylistDispatcher:
     def test_action_rename_native_macos_only_error(self, monkeypatch):
         """Off macOS, rename routes to the web rail."""
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.r1")
         monkeypatch.setattr(server.amp_api, "rename_playlist", lambda pid, new: (True, "ok"))
         result = server.playlist(action="rename", playlist="Old PL", new_name="New PL")
@@ -2616,6 +2627,7 @@ class TestPlaylistDispatcher:
     @pytest.mark.usefixtures("upstream_bodies")
     def test_action_delete_using_playlist_param(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.del1")
         monkeypatch.setattr(server.amp_api, "delete_playlist", lambda pid: (True, "ok"))
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
@@ -2649,6 +2661,7 @@ class TestPlaylistDispatcher:
     @pytest.mark.usefixtures("upstream_bodies")
     def test_action_rename_using_name_param(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.r1")
         monkeypatch.setattr(server.amp_api, "rename_playlist", lambda pid, new: (True, "ok"))
         result = server.playlist(action="rename", name="Old PL", new_name="New PL")
@@ -6190,7 +6203,7 @@ class TestPlaylistAddThrottled:
         result = add_over_the_web("p.abc123", "Hey Jude", "Beatles", auto_add=True)
         assert "not found in catalog" not in result
         assert "429" in result
-        assert "--dev" in result
+        assert "retrying extends it" in result
 
     def test_throttle_stops_resolving_the_rest_of_the_batch(self, monkeypatch):
         """More requests inside Apple's rolling window push recovery further out,
@@ -6229,6 +6242,7 @@ class TestPlaylistAddDryRun:
             ),
         )
         monkeypatch.setattr(server.amp_api, "get_tracks", lambda pid: existing or [])
+        monkeypatch.setattr(server.amp_api, "search_library_songs", lambda *a: [])
         if song is not None:
             monkeypatch.setattr(
                 server, "_find_matching_catalog_song", lambda n, a: (song, None, fuzzy)
@@ -6254,6 +6268,23 @@ class TestPlaylistAddDryRun:
         )
         assert "DRY RUN" in result
         assert "nothing was added" in result
+
+    def test_goes_on_when_the_playlist_cannot_be_read(self, monkeypatch):
+        """The contents need the web route, the catalog does not: preview what it can."""
+
+        def no_web_route(playlist_id):
+            raise server.amp_api.WebRouteUnavailable("not used in this version")
+
+        self._stub(
+            monkeypatch,
+            song={"id": "111", "attributes": {"name": "Yesterday", "artistName": "The Beatles"}},
+        )
+        monkeypatch.setattr(server.amp_api, "get_tracks", no_web_route)
+        result = server.playlist(
+            action="add", playlist="My Playlist", track="Yesterday", dry_run=True, auto_add=True
+        )
+        assert "Would add (1)" in result
+        assert "songs already in it aren't accounted for" in result
 
     def test_empty_playlist_is_not_reported_unreadable(self, monkeypatch):
         self._stub(
@@ -6334,6 +6365,7 @@ class TestPlaylistAddDryRun:
             "_find_matching_catalog_song",
             lambda n, a: ({"id": "1", "attributes": {"name": "X", "artistName": "Y"}}, None, None),
         )
+        monkeypatch.setattr(server.amp_api, "search_library_songs", lambda *a: [])
         result = server.playlist(
             action="add", playlist="My Playlist", track="Anything", dry_run=True
         )

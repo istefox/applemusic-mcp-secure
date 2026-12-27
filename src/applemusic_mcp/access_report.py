@@ -1,8 +1,9 @@
 """What this server may reach right now, as text for ``status`` (ADR 0003).
 
 The command line and the ``config`` tool print the same report. It is built from
-the startup settings and this server's own files only: it opens no app, sends no
-request, and asks macOS nothing. So it states what is required and never claims a
+the startup settings and this server's own files. With the network on it also looks up
+whether the login keychain holds the credentials. It opens no app, sends no request
+and asks for no permission. So it states what is required and never claims a
 permission is granted.
 """
 
@@ -12,6 +13,7 @@ from typing import Final
 
 from . import auth, capabilities, macperms, redaction
 from .capabilities import Level
+from .credential_store import PRIVATE_KEY, CredentialMissing
 
 # What each credential tier of ADR 0001 stands for.
 _TIERS: Final = (
@@ -97,7 +99,14 @@ def report(level: Level, who: str) -> str:
 
     try:
         tier = auth.official_tier()
-        held = f"{_TIERS[tier]} (stored files only, not checked with Apple)"
+        held = f"{_TIERS[tier]} (login keychain, not checked with Apple)"
+        if not level.network:
+            held = "not looked up (this level uses none)"
+        elif tier < 1:
+            problem = auth.credential_problem(PRIVATE_KEY)
+            # "None" would send the user to import again a key that is there.
+            if problem is not None and not isinstance(problem, CredentialMissing):
+                held = f"could not be read ({redaction.safe_text(problem)})"
     except (OSError, RuntimeError, ValueError) as exc:
         tier, held = 0, f"could not be read ({redaction.safe_text(exc)})"
     origin = "set when the server started" if level.explicit else "the default"

@@ -29,8 +29,10 @@ import requests
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from applemusic_mcp import auth, capabilities, destructive, policy, server
+from applemusic_mcp import capabilities, destructive, policy, server
 from applemusic_mcp.policy import Access
+
+from .fake_keychain import FakeKeychain, sign_in
 
 SERVER_SOURCE = Path(server.__file__).read_text(encoding="utf-8")
 
@@ -834,14 +836,20 @@ def _report(
     monkeypatch.setattr(server.amp_api, "throttled_recently", lambda *a, **k: False)
     monkeypatch.setattr(server, "get_headers", lambda: {})
     monkeypatch.setattr(server.amp_api, "_headers", lambda: {})
-    monkeypatch.setattr(server, "has_any_developer_token", lambda: tokens)
-    monkeypatch.setattr(server, "has_user_token", lambda: tokens)
-    monkeypatch.setattr(server, "developer_token_info", lambda: None)
+    if tokens:
+        sign_in()
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", macos)
     monkeypatch.setattr(server.asc, "is_available", lambda: macos)
-    # A user token does not raise the tier while account data is off.
-    monkeypatch.setattr(auth, "official_tier", lambda: 1 if tokens else 0)
     return sent
+
+
+_SIGN_IN_STATES = [
+    (False, "", "There is no Music User Token"),
+    (True, "ok", "API Connection: OK"),
+    (True, "expired", "UNAUTHORIZED (401)"),
+    (True, "throttled", "RATE-LIMITED (429)"),
+    (True, "error", "FAILED (500)"),
+]
 
 
 @pytest.mark.parametrize("macos", [True, False])
@@ -875,30 +883,54 @@ def test_sign_in_state_offers_no_change(
         assert verdict in answer and "Access: read-only" in answer
         assert "not checked with Apple" in answer
         assert "Safari, Chrome and web sign-in: disabled" in answer
-        assert "login" not in answer  # signing in stays with the user
+        assert "login" not in answer.replace("login keychain", "")  # signing in is the user's
         _assert_offers_no_change(answer)
     assert sent == []
 
 
+@pytest.mark.parametrize("tokens,session,verdict", _SIGN_IN_STATES)
+def test_the_full_report_checks_the_sign_in(
+    monkeypatch: pytest.MonkeyPatch, tokens: bool, session: str, verdict: str
+) -> None:
+    """The check itself is still there, for direct callers and with account data on."""
+    _report(monkeypatch, tokens, session, False)
+    answer = server.config(action="auth-status")
+    assert verdict in answer
+    if not tokens or session == "expired":
+        assert "`applemusic-mcp login`" in answer
+
+
 @pytest.mark.parametrize("tokens", [False, True])
 def test_sign_in_is_not_asked_for_where_it_changes_nothing(
-    monkeypatch: pytest.MonkeyPatch, production_level: Any, tokens: bool
+    monkeypatch: pytest.MonkeyPatch,
+    production_level: Any,
+    keychain: FakeKeychain,
+    tokens: bool,
 ) -> None:
     production_level("music")
     _report(monkeypatch, tokens, "expired", True)
+    keychain.calls.clear()
     monkeypatch.setattr(requests.Session, "request", lambda *a, **k: pytest.fail("used HTTP"))
     answer = _serve("config", action="auth-status")
     assert "Music.app: enabled" in answer and "login" not in answer
     off = "disabled (network access is off at level 'music'"
     for route in ("Public iTunes Search", "Apple Music catalog", "Apple Music account data"):
         assert f"{route}: {off}" in answer
+    assert keychain.calls == []
 
 
 @pytest.mark.parametrize("level,ui", LEVELS)
 def test_settings_report_offers_no_change(
-    monkeypatch: pytest.MonkeyPatch, production_level: Any, tmp_path: Path, level: str, ui: str
+    monkeypatch: pytest.MonkeyPatch,
+    production_level: Any,
+    keychain: FakeKeychain,
+    tmp_path: Path,
+    level: str,
+    ui: str,
 ) -> None:
     _set_level(monkeypatch, level, ui)
+    sign_in()
+    keychain.calls.clear()
     (tmp_path / "songs_1.csv").write_text("a")  # there is something to clear
     monkeypatch.setattr(server, "get_cache_dir", lambda: tmp_path)
     for arguments in ({"action": "info"}, {}):
@@ -906,6 +938,7 @@ def test_settings_report_offers_no_change(
         assert "Access: read-only" in answer and "songs_1.csv" in answer
         assert "library(action='snapshot', query='history')" in answer
         _assert_offers_no_change(answer)
+    assert keychain.calls == []
 
 
 def test_reports_outside_a_read_only_call_keep_their_text(
@@ -915,7 +948,7 @@ def test_reports_outside_a_read_only_call_keep_their_text(
     # direct callers still get.
     _report(monkeypatch, True, "expired", False)
     monkeypatch.setattr(server, "_has_developer_token", lambda: False)
-    for action, offer in (("info", "set-pref"), ("auth-status", "config(action='signin')")):
+    for action, offer in (("info", "set-pref"), ("auth-status", "Writes:")):
         text = server.config(action=action)
         assert offer in text
         with pytest.raises((AssertionError, policy.PolicyDenied)):
@@ -935,7 +968,7 @@ def test_the_read_only_mark_ends_with_the_call(monkeypatch: pytest.MonkeyPatch) 
         raise KeyError("x")
 
     monkeypatch.setattr(server, "_library_history", fails)
-    with pytest.raises(KeyError):
+    with pytest.raises(server.ToolFailed):
         _serve("library", action="snapshot", query="history")
     assert policy.in_read_only_call() is False
 
@@ -1260,15 +1293,15 @@ def test_web_reads_over_stdio(
     assert not list(home.rglob("chrome"))  # no browser profile was created
 
 
-@pytest.mark.parametrize("signed_in", [False, True])
+@pytest.mark.parametrize("old_files", [False, True])
 def test_reports_over_stdio_offer_no_change(
-    tmp_path: Path, proxy: tuple[str, list[bytes]], signed_in: bool
+    tmp_path: Path, proxy: tuple[str, list[bytes]], old_files: bool
 ) -> None:
     home = tmp_path / "home"
     saved = home / ".config" / "applemusic-mcp"
     saved.mkdir(parents=True)
     (saved / "config.json").write_text(json.dumps({"preferences": {"auto_add": True}}))
-    if signed_in:  # made-up tokens; the network behind them is the local proxy
+    if old_files:  # tokens of an earlier version: they are not read any more
         developer = {"token": "not-a-token", "expires": time.time() + 86400 * 90}
         (saved / "developer_token.json").write_text(json.dumps(developer))
         (saved / "music_user_token.json").write_text(json.dumps({"music_user_token": "none"}))
@@ -1278,7 +1311,6 @@ def test_reports_over_stdio_offer_no_change(
     for answer in answers:
         assert "Access: read-only" in answer
         _assert_offers_no_change(answer)
-    assert ("no usable Apple developer credential" in answers[1]) is not signed_in
-    assert ("Credentials: Apple developer credential (" in answers[1]) is signed_in
-    assert "a saved Music User Token is not used" in answers[1] or "level 'music'" in answers[1]
+    assert "Credentials: not looked up" in answers[1] and "level 'music'" in answers[1]
+    assert "not-a-token" not in answers[1]
     assert proxy[1] == []

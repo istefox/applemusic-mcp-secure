@@ -530,7 +530,7 @@ end tell
 The server picks a write's path by **credential and capability, not the playback mode**:
 
 - **Sanctioned** — the official Apple Music API (`api.music.apple.com`) with a generated developer token. Preferred whenever a dev token is present and the op is supported.
-- **Web** — the web-player backend with a signed-in session token. Used only for the gaps the public API can't do (delete a playlist, add to a Music.app-created playlist, move out of a folder) or when there's no dev token.
+- **Web** — the web-player backend. This version has no token for it, so what only this path can do (delete a playlist off macOS, move out of a folder) reports an error.
 - **Native** — local Music.app via AppleScript on macOS (tokenless), the default writer on a Mac.
 
 So `mode=web` (a *playback* choice) does NOT force writes onto the web path — a dev-token holder still writes via the official API. Star ratings need AppleScript (macOS) regardless of mode. Each write reports the path it took (`via Apple Music API` / `via web player` / `via Music.app`); `config(action="status")` shows the resolved rail on its `Writes:` line.
@@ -600,8 +600,8 @@ so you only find out by getting blocked.
 
 | Token | Practical ceiling | Notes |
 |---|---|---|
-| Your own developer token (`login --dev`, your `.p8`) | Apple doesn't publish the number; it's per developer token, and going over returns 429 for a while | Your quota alone |
-| Apple's public web-player token (plain `login`, tokenless/Safari path) | a few hundred/hour, measured | Shared, not per-user — the ceiling is far lower and not yours to spend |
+| Your own developer token (`import-key`, your `.p8`) | Apple doesn't publish the number; it's per developer token, and going over returns 429 for a while | Your quota alone |
+| Apple's public web-player token (not used by this server) | a few hundred/hour, measured | Shared, not per-user — the ceiling is far lower and not yours to spend |
 
 Consequences that bite:
 
@@ -612,7 +612,7 @@ Consequences that bite:
   title+artist → catalog id") is the standard import shape and the fastest way to hit this;
   if the caller treats an empty search as "song not found", a throttle silently produces
   false negatives. Treat empty-after-429 as *unknown*, never as *absent*, and never cache it.
-- **For bulk work, use `login --dev`.** Your own developer token gets its own, much larger
+- **For bulk work, use your own key (`import-key`).** Your own developer token gets its own, much larger
   quota. Reported and measured in [#42](https://github.com/epheterson/applemusic-mcp/issues/42).
 
 ### Batch-resolve by ISRC instead of searching per track
@@ -908,7 +908,7 @@ On macOS, most features work immediately. For catalog features or Windows/Linux,
 |--------|----------------|
 | 4 API calls to add song | `playlist(action="add", auto_add=True)` |
 | Copy URL + open in Music | `playback(action="play", url="...")` |
-| Add a catalog song to your library | `library(action="add")` (unified API — dev or web token) |
+| Add a catalog song to your library | `library(action="add")` (Apple Music API, needs the sign-in) |
 | Track library changes manually | `library(action="snapshot")` |
 | AppleScript escaping | Automatic |
 | Token management | Automatic with warnings |

@@ -15,7 +15,6 @@ Covers:
 """
 
 import json
-import time
 import types
 from unittest.mock import MagicMock, patch
 
@@ -25,17 +24,16 @@ import responses
 
 from applemusic_mcp import server
 
+from .fake_keychain import sign_in
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
 def _write_tokens(config_dir, dev_token="TEST_DEV_TOKEN", user_token="TEST_USER_TOKEN"):
-    """Write token files used by get_headers() / _can_use_library_api()."""
-    (config_dir / "developer_token.json").write_text(
-        json.dumps({"token": dev_token, "expires": time.time() + 86400 * 60})
-    )
-    (config_dir / "music_user_token.json").write_text(json.dumps({"music_user_token": user_token}))
+    """Make both credentials available, without any file in ``config_dir``."""
+    sign_in(dev_token, user_token)
 
 
 def _default_prefs(**overrides):
@@ -757,7 +755,7 @@ class TestLibraryAdd:
         monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
         result = server._library_add(track="Song A")
         assert "Error" in result
-        assert "signin" in result or "login --dev" in result
+        assert "import-key" in result and "applemusic-mcp login" in result
 
     @responses.activate
     def test_catalog_id_track_success(
@@ -1200,7 +1198,9 @@ def _summary(views, name="2018", playlist_id="pl.rp-abc", minutes=1234):
 
 @pytest.fixture
 def replay_api(monkeypatch):
+    # The parsing of Apple's own summaries, which a Mac no longer reaches.
     monkeypatch.setattr(server.amp_api, "_headers", lambda: {})
+    monkeypatch.setattr(server, "_replay_from_music_app", lambda: False)
     monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
     with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
         yield rsps
@@ -1377,13 +1377,21 @@ class TestLibraryReplayRecap:
     def test_unknown_types_are_rejected(self):
         assert "types must be" in server.library(action="replay", types="genres")
 
-    def test_signed_in_on_macos_reads_apple_not_music_app(self, replay_api, monkeypatch):
-        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-        replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2018))
-        replay_api.get(AMP + "/me/music-summaries/year-2018", json=_summary({}))
-        with patch.object(server.asc, "get_playlist_names_starting_with") as names:
-            server.library(action="replay")
-        names.assert_not_called()
+    def test_signed_in_on_macos_still_reads_music_app(
+        self, replay_local, production_level, monkeypatch
+    ):
+        """The user token never goes to the route Apple's summaries come from."""
+        production_level("api")
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+        out = server.library(action="replay", limit=1)
+        assert "from your Replay 2025 playlist in Music.app" in out
+        server.amp_api._headers.assert_not_called()
+
+    def test_off_macos_says_the_route_is_not_used(self, monkeypatch):
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        sign_in()
+        out = server.library(action="replay")
+        assert out.startswith("Error") and "web player route" in out
 
 
 def _local_song(n):
@@ -1553,14 +1561,15 @@ class TestReplayReviewFixes:
         out = server.library(action="replay")
         assert out.startswith("Apple Music Replay 2018") and "1. S1" in out
 
-    def test_token_harvest_failure_is_a_replay_error(self, monkeypatch):
+    def test_unavailable_web_route_is_a_replay_error(self, monkeypatch):
         def boom():
-            raise RuntimeError("could not harvest the web token")
+            raise server.amp_api.WebRouteUnavailable("not used in this version")
 
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+        monkeypatch.setattr(server, "_replay_from_music_app", lambda: False)
         monkeypatch.setattr(server.amp_api, "_headers", boom)
         out = server.library(action="replay")
-        assert out.startswith("Error reading Apple Music Replay: could not harvest")
+        assert out.startswith("Error reading Apple Music Replay: not used in this version")
 
 
 class TestReplayBotFixes:
@@ -1645,6 +1654,7 @@ class TestReplayBotFixes:
 
     def test_in_library_is_by_replay_id_not_name(self, replay_api, monkeypatch):
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         monkeypatch.setattr(
             server.amp_api,
             "list_playlists",
@@ -1716,6 +1726,7 @@ class TestLibraryReplayAdd:
     @pytest.fixture
     def add_api(self, replay_api, monkeypatch):
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(
             server.amp_api,
@@ -1758,6 +1769,7 @@ class TestLibraryReplayAdd:
 
     def test_add_failure_is_reported(self, replay_api, monkeypatch):
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         replay_api.get(AMP + "/me/music-summaries/search", json=_periods(2025))
         replay_api.post(server.BASE_URL + "/me/library", status=401)

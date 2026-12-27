@@ -1,305 +1,436 @@
-"""Full-coverage unit tests for applemusic_mcp.cli (the slim 5-verb CLI).
+"""Full-coverage unit tests for applemusic_mcp.cli.
 
-Everything is mocked at the boundary (auth/browser/server/requests/input), so
-no real tokens, network, or browser are touched.
+The keychain is the in-memory one of conftest; no token, network or browser is real.
 """
 
+import io
+import json
 import runpy
 import sys
 import types
 
 import pytest
 
-from applemusic_mcp import cli
+from applemusic_mcp import auth, browser, cli
+from applemusic_mcp import credential_store as cs
+from applemusic_mcp.sign_in import SignInIncomplete
+
+from .fake_keychain import DELETE_DENIED
 
 
-def _args(**kw):
-    """Build an argparse-like namespace with CLI defaults."""
-    base = dict(
-        dev=False, team_id=None, key_id=None, key_path=None, days=180, port=8765, force=False
-    )
-    base.update(kw)
-    return types.SimpleNamespace(**base)
+def run(monkeypatch, *argv):
+    """Run a command as the user would, and return its exit code."""
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", *argv])
+    with pytest.raises(SystemExit) as stop:
+        cli.main()
+    return stop.value.code
 
 
-# --- login (web) -----------------------------------------------------------
-# The browser sign-ins are dormant: these tests run with the hand-built record of
-# conftest, which allows them.
+def answers(monkeypatch, *lines):
+    left = iter(lines)
+    monkeypatch.setattr("builtins.input", lambda *a: next(left))
 
 
-@pytest.mark.parametrize("flags", [{}, {"safari": True}, {"chrome": True}])
-@pytest.mark.parametrize("system", ["Darwin", "Linux"])
-def test_login_without_dev_is_refused(monkeypatch, capsys, production_level, system, flags):
-    """No startup level brings a browser sign-in back, whatever the flag."""
+def stdin(monkeypatch, data=b"", tty=False):
+    stream = io.TextIOWrapper(io.BytesIO(data))
+    stream.isatty = lambda: tty
+    monkeypatch.setattr(sys, "stdin", stream)
 
-    def used(*args, **kwargs):
-        pytest.fail("a browser route was used")
 
-    monkeypatch.setattr("platform.system", lambda: system)
-    monkeypatch.setattr(cli, "_login_safari", used)
-    monkeypatch.setattr(cli, "_login_chrome", used)
-    production_level("full")
-    assert cli.cmd_login(_args(dev=False, **flags)) == 1
+@pytest.fixture
+def cleared(monkeypatch):
+    """Records a removal of the browser session, which these commands leave alone."""
+    calls = []
+    monkeypatch.setattr(browser, "clear_session", lambda: calls.append(1))
+    return calls
+
+
+# --- import-key ------------------------------------------------------------
+
+IDS = ("--team-id", "TEAM123456", "--key-id", "KEY1234567")
+
+
+@pytest.fixture
+def key_file(tmp_path, signing_key):
+    path = tmp_path / "AuthKey_KEY1234567.p8"
+    path.write_text(signing_key)
+    return path
+
+
+def test_import_key_from_a_file(monkeypatch, capsys, keychain, key_file, signing_key):
+    assert run(monkeypatch, "import-key", str(key_file), *IDS) == 0
+    assert cs.get_store().read(cs.PRIVATE_KEY).value == signing_key
+    assert key_file.exists()  # deleting it is the user's decision
     out = capsys.readouterr().out
-    assert "Signing in through a browser is not available (browser capability)" in out
-    assert "applemusic-mcp login --dev" in out
+    assert f"still on disk: {key_file}" in out and "Trash" in out and "backups" in out
+    assert "PRIVATE KEY-----" not in out
 
 
-def test_login_web_delegates_to_browser(monkeypatch):
-    """Off macOS, plain `login` uses the Chrome web flow."""
-    called = {}
-
-    def fake_signin():
-        called["signin"] = True
-        return 0
-
-    monkeypatch.setattr("platform.system", lambda: "Linux")
-    monkeypatch.setitem(
-        sys.modules,
-        "applemusic_mcp.browser",
-        types.SimpleNamespace(
-            _cli_signin=fake_signin, _profile_in_use=lambda: False, is_available=lambda: True
-        ),
-    )
-    assert cli.cmd_login(_args(dev=False)) == 0
-    assert called["signin"] is True
+@pytest.mark.parametrize("available", [True, False])
+def test_import_key_names_the_sign_in_only_if_it_works(
+    monkeypatch, capsys, keychain, key_file, available
+):
+    monkeypatch.setattr(cli.sign_in, "AVAILABLE", available)
+    assert run(monkeypatch, "import-key", str(key_file), *IDS) == 0
+    assert ("applemusic-mcp login" in capsys.readouterr().out) is available
 
 
-def test_login_macos_defaults_to_safari(monkeypatch):
-    """On macOS, plain `login` (no --chrome) harvests from Safari — no Chrome."""
-    monkeypatch.setattr("platform.system", lambda: "Darwin")
-    from applemusic_mcp import auth, safari as safari_mod
-
-    saved = {}
-    monkeypatch.setattr(safari_mod, "media_user_token", lambda: (True, "TOK"))
-    monkeypatch.setattr(auth, "save_user_token", lambda t: saved.setdefault("t", t))
-    assert cli.cmd_login(_args(dev=False)) == 0
-    assert saved["t"] == "TOK"
+def test_import_key_asks_for_missing_ids(monkeypatch, keychain, key_file):
+    answers(monkeypatch, "TEAM", "KEY")
+    assert run(monkeypatch, "import-key", str(key_file)) == 0
+    saved = cs.get_store().read(cs.PRIVATE_KEY)
+    assert (saved.team_id, saved.key_id) == ("TEAM", "KEY")
 
 
-def test_login_macos_chrome_needs_browser_extra(monkeypatch, capsys):
-    """macOS --chrome with Playwright absent guides to the extra / Safari, no crash."""
-    monkeypatch.setattr("platform.system", lambda: "Darwin")
-    monkeypatch.setitem(
-        sys.modules,
-        "applemusic_mcp.browser",
-        types.SimpleNamespace(
-            _cli_signin=lambda: 0, _profile_in_use=lambda: False, is_available=lambda: False
-        ),
-    )
-    assert cli.cmd_login(_args(dev=False, chrome=True)) == 1
-    out = capsys.readouterr().out.lower()
-    assert "browser" in out and ("safari" in out or "playwright" in out)
+def test_import_key_from_stdin(monkeypatch, capsys, keychain, signing_key):
+    stdin(monkeypatch, signing_key.encode())
+    assert run(monkeypatch, "import-key", "-", *IDS) == 0
+    assert cs.get_store().read(cs.PRIVATE_KEY).value == signing_key
+    assert "still on disk, delete it" in capsys.readouterr().out
 
 
-# --- login --dev -----------------------------------------------------------
+def test_import_key_is_not_typed_in_the_terminal(monkeypatch, capsys, keychain):
+    stdin(monkeypatch, tty=True)
+    assert run(monkeypatch, "import-key", "-", *IDS) == 1
+    assert "pipe" in capsys.readouterr().out and keychain.calls == []
 
 
-def test_login_dev_config_exists(monkeypatch, tmp_path, capsys):
-    cfg = tmp_path
-    (cfg / "config.json").write_text("{}")
-    monkeypatch.setattr(cli, "get_config_dir", lambda: cfg)
-    monkeypatch.setattr(cli, "generate_developer_token", lambda expiry_days=180: "DEVTOK")
-    monkeypatch.setattr(cli, "run_auth_server", lambda port=8765: "USERTOK")
-    assert cli.cmd_login(_args(dev=True)) == 0
-    assert "Developer token generated" in capsys.readouterr().out
+def test_import_key_from_stdin_needs_both_ids(monkeypatch, capsys, keychain, signing_key):
+    stdin(monkeypatch, signing_key.encode())
+    assert run(monkeypatch, "import-key", "-", "--team-id", "T") == 1
+    assert "--key-id" in capsys.readouterr().out and keychain.calls == []
 
 
-def test_login_dev_writes_config_from_flags(monkeypatch, tmp_path):
-    cfg = tmp_path / "cfgdir"
-    monkeypatch.setattr(cli, "get_config_dir", lambda: cfg)
-    monkeypatch.setattr(cli, "generate_developer_token", lambda expiry_days=180: "DEVTOK")
-    monkeypatch.setattr(cli, "run_auth_server", lambda port=8765: "USERTOK")
-    rc = cli.cmd_login(_args(dev=True, team_id="T1", key_id="K1", key_path="/k.p8"))
-    assert rc == 0
-    written = (cfg / "config.json").read_text()
-    assert "T1" in written and "K1" in written and "/k.p8" in written
-
-
-def test_login_dev_prompts_for_missing(monkeypatch, tmp_path):
-    cfg = tmp_path / "cfgdir"
-    monkeypatch.setattr(cli, "get_config_dir", lambda: cfg)
-    answers = iter(["TEAM", "KEY", "/path.p8"])
-    monkeypatch.setattr("builtins.input", lambda *a: next(answers))
-    monkeypatch.setattr(cli, "generate_developer_token", lambda expiry_days=180: "DEVTOK")
-    monkeypatch.setattr(cli, "run_auth_server", lambda port=8765: "USERTOK")
-    assert cli.cmd_login(_args(dev=True)) == 0
-    assert "TEAM" in (cfg / "config.json").read_text()
-
-
-def test_login_dev_missing_required_aborts(monkeypatch, tmp_path, capsys):
-    cfg = tmp_path / "cfgdir"
-    monkeypatch.setattr(cli, "get_config_dir", lambda: cfg)
-    monkeypatch.setattr("builtins.input", lambda *a: "")  # all blank
-    assert cli.cmd_login(_args(dev=True)) == 1
-    assert "required" in capsys.readouterr().out.lower()
-
-
-def test_login_dev_generate_filenotfound(monkeypatch, tmp_path, capsys):
-    cfg = tmp_path
-    (cfg / "config.json").write_text("{}")
-    monkeypatch.setattr(cli, "get_config_dir", lambda: cfg)
-
-    def boom(expiry_days=180):
-        raise FileNotFoundError("no key")
-
-    monkeypatch.setattr(cli, "generate_developer_token", boom)
-    assert cli.cmd_login(_args(dev=True)) == 1
-    assert "Error" in capsys.readouterr().out
-
-
-def test_login_dev_generate_generic_error(monkeypatch, tmp_path, capsys):
-    cfg = tmp_path
-    (cfg / "config.json").write_text("{}")
-    monkeypatch.setattr(cli, "get_config_dir", lambda: cfg)
-
-    def boom(expiry_days=180):
-        raise ValueError("bad")
-
-    monkeypatch.setattr(cli, "generate_developer_token", boom)
-    assert cli.cmd_login(_args(dev=True)) == 1
-    assert "Error generating token" in capsys.readouterr().out
-
-
-def test_login_dev_authorize_fails(monkeypatch, tmp_path):
-    cfg = tmp_path
-    (cfg / "config.json").write_text("{}")
-    monkeypatch.setattr(cli, "get_config_dir", lambda: cfg)
-    monkeypatch.setattr(cli, "generate_developer_token", lambda expiry_days=180: "DEVTOK")
-    monkeypatch.setattr(cli, "run_auth_server", lambda port=8765: None)
-    assert cli.cmd_login(_args(dev=True)) == 1
-
-
-def test_login_dev_ends_with_the_developer_token(monkeypatch, tmp_path, capsys, production_level):
-    """The sign-in page needs a browser, so setup stops before it and still succeeds."""
-    (tmp_path / "config.json").write_text("{}")
-    monkeypatch.setattr(cli, "get_config_dir", lambda: tmp_path)
-    monkeypatch.setattr(cli, "generate_developer_token", lambda expiry_days=180: "DEVTOK")
-    monkeypatch.setattr(cli, "run_auth_server", lambda port=8765: pytest.fail("server started"))
-    production_level("api")
-    assert cli.cmd_login(_args(dev=True)) == 0
+@pytest.mark.parametrize("content", [b"FAKE-secret", b"\xff\xfeFAKE", b"FAKE" * 20_000])
+def test_import_key_refuses_other_files(monkeypatch, capsys, keychain, tmp_path, content):
+    path = tmp_path / "other"
+    path.write_bytes(content)
+    assert run(monkeypatch, "import-key", str(path), *IDS) == 1
     out = capsys.readouterr().out
-    assert "Developer token generated." in out and "disabled in this version" in out
-    assert "DEVTOK" not in out
+    assert "Error" in out and "FAKE" not in out
+    assert keychain.items == {}
+
+
+def test_import_key_file_not_found(monkeypatch, capsys, keychain, tmp_path):
+    assert run(monkeypatch, "import-key", str(tmp_path / "none"), *IDS) == 1
+    assert "cannot be read" in capsys.readouterr().out
+
+
+def test_import_key_reports_a_refused_save(monkeypatch, capsys, keychain, key_file):
+    keychain.is_unlocked = False
+    assert run(monkeypatch, "import-key", str(key_file), *IDS) == 1
+    out = capsys.readouterr().out
+    assert "locked" in out and "stored" not in out
+
+
+# --- login -----------------------------------------------------------------
+
+
+@pytest.fixture
+def page(monkeypatch):
+    """The sign-in page, open for use and never really started."""
+    started = []
+    monkeypatch.setattr(cli.sign_in, "AVAILABLE", True)
+    monkeypatch.setattr(cli.sign_in, "run", lambda: started.append(True))
+    return started
+
+
+@pytest.mark.parametrize("command", ["login", "signin"])  # the old name too
+def test_login_is_closed_until_its_gate_has_passed(monkeypatch, capsys, keychain, command):
+    assert cli.sign_in.AVAILABLE is False
+    monkeypatch.setattr(cli.sign_in, "run", lambda: pytest.fail("page started"))
+    monkeypatch.setenv("AVAILABLE", "1")
+    assert run(monkeypatch, command) == 1
+    assert "not available in this version yet" in capsys.readouterr().out
+    assert keychain.calls == []
+
+
+def test_login_runs_the_local_page(monkeypatch, page):
+    assert run(monkeypatch, "login") == 0
+    assert run(monkeypatch, "signin") == 0  # the old name
+    assert len(page) == 2
+
+
+@pytest.mark.parametrize("port", ["9000", "0"])
+def test_login_has_no_fixed_port(monkeypatch, capsys, page, port):
+    assert run(monkeypatch, "login", "--port", port) == 1
+    assert "random free port" in capsys.readouterr().out
+    assert page == []
+
+
+@pytest.mark.parametrize(
+    "error", [ValueError("why"), cs.StoreLocked("why"), OSError("why"), SignInIncomplete("why")]
+)
+def test_login_says_why_it_failed(monkeypatch, capsys, page, error):
+    def refused():
+        raise error
+
+    monkeypatch.setattr(cli.sign_in, "run", refused)
+    assert run(monkeypatch, "login") == 1
+    out = capsys.readouterr().out
+    assert out.startswith("Error: ") and out.rstrip().endswith("why")
+
+
+def test_login_without_a_key_points_to_import_key(monkeypatch, capsys, keychain):
+    monkeypatch.setattr(cli.sign_in, "AVAILABLE", True)
+    assert run(monkeypatch, "login") == 1
+    assert "import-key" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("option", ["--safari", "--chrome", "--dev"])
+def test_removed_ways_to_sign_in_say_what_to_use(monkeypatch, capsys, keychain, option):
+    monkeypatch.setattr(cli.sign_in, "run", lambda: pytest.fail("page started"))
+    assert run(monkeypatch, "login", option) == 1
+    out = capsys.readouterr().out
+    assert "not available" in out and "applemusic-mcp login" in out
+    assert ("import-key" in out) == (option == "--dev")
+    assert keychain.calls == []
 
 
 # --- logout ----------------------------------------------------------------
 
 
-def test_logout(monkeypatch, capsys):
-    # `from .auth import secret_delete` reads from the module, so patch it there.
-    import applemusic_mcp.auth as real_auth
-    import applemusic_mcp.browser as real_browser
-
-    deleted = []
-    monkeypatch.setattr(real_browser, "clear_session", lambda: pytest.fail("profile touched"))
-    monkeypatch.setattr(real_auth, "secret_delete", lambda k: deleted.append(k))
-    assert cli.cmd_logout(_args()) == 0
-    assert "music_user_token" in deleted and "harvested_token" in deleted
+def test_logout_keeps_the_key(monkeypatch, capsys, signed_in, cleared):
+    assert run(monkeypatch, "logout") == 0
+    assert list(signed_in.items) == [cs.PRIVATE_KEY]
     out = capsys.readouterr().out
-    assert "Signed out" in out and "browser profile" in out
+    assert not cleared and "Signed out" in out
+    assert "Apps with Access" in out and "one hour" in out
+
+
+def test_logout_when_not_signed_in(monkeypatch, capsys, keychain, cleared):
+    assert run(monkeypatch, "logout") == 0
+    out = capsys.readouterr().out
+    assert "none stored" in out and "revoke" not in out
+
+
+def test_logout_refused_is_not_reported_as_done(monkeypatch, capsys, signed_in, cleared):
+    signed_in.fail["delete"] = [DELETE_DENIED]
+    assert run(monkeypatch, "logout") == 1
+    out = capsys.readouterr().out
+    assert "NOT deleted" in out and "Signed out" not in out
 
 
 # --- reset -----------------------------------------------------------------
 
 
-def test_reset_no_force(capsys):
-    assert cli.cmd_reset(_args(force=False)) == 1
-    assert "force" in capsys.readouterr().out.lower()
+def test_reset_asks_first(monkeypatch, capsys, signed_in, cleared):
+    stdin(monkeypatch)  # not a terminal: nobody can answer
+    assert run(monkeypatch, "reset") == 1
+    out = capsys.readouterr().out
+    assert "ONLY copy" in out and "--force" in out
+    assert len(signed_in.items) == 2 and not cleared
 
 
-def test_reset_force_with_config(monkeypatch, tmp_path, capsys):
-    cfg = tmp_path
-    (cfg / "config.json").write_text("{}")
-    deleted = []
-    fake_browser = types.SimpleNamespace(clear_session=lambda: None)
-    fake_auth = types.SimpleNamespace(secret_delete=lambda k: deleted.append(k))
-    monkeypatch.setitem(sys.modules, "applemusic_mcp.browser", fake_browser)
-    monkeypatch.setitem(sys.modules, "applemusic_mcp.auth", fake_auth)
-    monkeypatch.setattr(cli, "get_config_dir", lambda: cfg)
-    assert cli.cmd_reset(_args(force=True)) == 0
-    assert not (cfg / "config.json").exists()
-    assert "developer_token" in deleted
-    assert "Reset complete" in capsys.readouterr().out
+@pytest.mark.parametrize("answer,code,left", [("yes", 0, 0), ("y", 1, 2), ("", 1, 2)])
+def test_reset_confirmation(monkeypatch, signed_in, cleared, answer, code, left):
+    stdin(monkeypatch, tty=True)
+    answers(monkeypatch, answer)
+    assert run(monkeypatch, "reset") == code
+    assert len(signed_in.items) == left
 
 
-def test_reset_force_no_config(monkeypatch, tmp_path):
-    cfg = tmp_path / "empty"
-    cfg.mkdir()
-    fake_browser = types.SimpleNamespace(clear_session=lambda: None)
-    fake_auth = types.SimpleNamespace(secret_delete=lambda k: None)
-    monkeypatch.setitem(sys.modules, "applemusic_mcp.browser", fake_browser)
-    monkeypatch.setitem(sys.modules, "applemusic_mcp.auth", fake_auth)
-    monkeypatch.setattr(cli, "get_config_dir", lambda: cfg)
-    assert cli.cmd_reset(_args(force=True)) == 0  # no unlink branch
+def test_reset_deletes_everything_and_says_how_to_revoke(monkeypatch, capsys, signed_in, cleared):
+    assert run(monkeypatch, "reset", "--force") == 0
+    assert signed_in.items == {} and not cleared
+    out = capsys.readouterr().out
+    assert "browser profile left by an older version is not touched" in out
+    assert "Keys, select the key, Revoke" in out and "Apps with Access" in out
+    assert "Reset complete" in out
+
+
+def test_deleting_the_items_drops_the_developer_token(signed_in):
+    auth.get_developer_token()
+    assert cli._delete_items(cs.KINDS)[1]
+    assert auth._developer_token.get()._token is None
+
+
+def test_reset_tries_every_item(monkeypatch, capsys, signed_in, cleared):
+    signed_in.fail["delete"] = [DELETE_DENIED]
+    assert run(monkeypatch, "reset", "--force") == 1
+    assert list(signed_in.items) == [cs.KINDS[0]]  # the second one was still tried
+    out = capsys.readouterr().out
+    assert "NOT deleted" in out and "INCOMPLETE" in out and "Reset complete" not in out
+
+
+def test_reset_deletes_the_settings_after_the_items(
+    monkeypatch, capsys, signed_in, cleared, mock_config_dir
+):
+    """ADR 0003: the sign-ins and config.json, nothing else in the folder."""
+    config, other = mock_config_dir / "config.json", mock_config_dir / "other.txt"
+    config.write_text("{}")
+    other.write_text("mine")
+    signed_in.fail["delete"] = [DELETE_DENIED]
+    assert run(monkeypatch, "reset", "--force") == 1
+    assert config.exists() and "config.json stays" in capsys.readouterr().out
+    assert run(monkeypatch, "reset", "--force") == 0
+    assert not config.exists() and other.read_text() == "mine"
+    assert "deletes config.json" in capsys.readouterr().out
+
+
+@pytest.fixture
+def full_reset_here(tmp_path, monkeypatch):
+    """Let ``reset --all --force`` run in this process, with the phrase typed."""
+    # Not tmp_path itself: a fixture already made an unmarked cache directory there.
+    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path / "home"))
+    from applemusic_mcp import browser
+
+    monkeypatch.setattr(browser._engine, "shutdown", lambda: None)
+    monkeypatch.setattr(cli, "_is_terminal", lambda stream: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: cli._FULL_RESET_PHRASE)
+
+
+def test_reset_all_wipes_all_state_dirs(monkeypatch, capsys, signed_in, full_reset_here):
+    """reset --all --force removes every state root (full uninstall) and both keychain
+    items, once a person confirms it. test_reset_ownership.py covers what it refuses."""
+    from applemusic_mcp import paths
+
+    for role, root in zip(paths.ROLES, paths.all_state_dirs()):
+        paths.ensure_root(root, role)
+    (paths.config_dir() / "AuthKey_TEST.p8").write_text("x")
+    assert run(monkeypatch, "reset", "--all", "--force") == 0
+    assert all(not d.exists() for d in paths.all_state_dirs())
+    assert signed_in.items == {}
+    out = capsys.readouterr().out
+    assert "ONLY copy" in out and "Keys, select the key, Revoke" in out
+    assert "Full reset complete" in out and "applemusic-mcp login" not in out
+
+
+def test_reset_all_without_the_config_directory_leaves_the_keychain_alone(
+    monkeypatch, capsys, signed_in, cleared, full_reset_here
+):
+    """Not even a lookup. The plain reset it names then does delete the items."""
+    from applemusic_mcp import paths
+
+    paths.ensure_root(paths.cache_dir(), "cache")
+    before = dict(signed_in.items)
+    signed_in.calls.clear()
+    assert run(monkeypatch, "reset", "--all", "--force") == 0
+    assert signed_in.items == before and signed_in.calls == []
+    assert not paths.cache_dir().exists()
+    out = capsys.readouterr().out
+    assert "`applemusic-mcp reset`" in out and "is not read or changed" in out
+    assert "Full reset complete" not in out
+
+    stdin(monkeypatch, tty=True)
+    answers(monkeypatch, "yes")
+    assert run(monkeypatch, "reset") == 0
+    assert signed_in.items == {}
+    assert capsys.readouterr().out.count(": deleted") == 2
+
+
+def test_reset_all_without_any_directory_still_names_the_plain_reset(
+    monkeypatch, capsys, signed_in, full_reset_here
+):
+    from applemusic_mcp import paths
+
+    assert not any(d.exists() for d in paths.all_state_dirs())
+    before = dict(signed_in.items)
+    signed_in.calls.clear()
+    assert run(monkeypatch, "reset", "--all", "--force") == 1
+    assert signed_in.items == before and signed_in.calls == []
+    out = capsys.readouterr().out
+    assert "Nothing was deleted" in out and "`applemusic-mcp reset`" in out
+
+
+def test_reset_all_stops_at_an_item_that_stays(monkeypatch, capsys, signed_in, full_reset_here):
+    """What was deleted before it is still reported, with how to revoke it."""
+    from applemusic_mcp import paths
+
+    for role, root in zip(paths.ROLES, paths.all_state_dirs()):
+        paths.ensure_root(root, role)
+    signed_in.fail["delete"] = [None, DELETE_DENIED]
+    assert run(monkeypatch, "reset", "--all", "--force") == 2
+    assert list(signed_in.items) == [cs.KINDS[1]]
+    assert all(d.exists() for d in paths.all_state_dirs())
+    out = capsys.readouterr().out
+    assert "MusicKit private key: deleted" in out and "Music User Token: NOT deleted" in out
+    assert "Keys, select the key, Revoke" in out and "Apps with Access" not in out
+    assert "incomplete" in out and "Full reset complete" not in out
+
+
+def test_reset_all_without_force_only_explains(monkeypatch, capsys, signed_in):
+    before = dict(signed_in.items)
+    signed_in.calls.clear()
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("asked"))
+    assert run(monkeypatch, "reset", "--all") == 1
+    assert signed_in.items == before and signed_in.calls == []
+    out = capsys.readouterr().out
+    assert "FULL UNINSTALL" in out and "--force" in out
 
 
 # --- status ----------------------------------------------------------------
 
 
-def _status(monkeypatch, tmp_path, start, level="api", **files):
-    """Run `status` in a new process whose config folder holds ``files``.
+def _status(monkeypatch, start, level="api"):
+    """Run `status` in a new process. Any request fails the test, at every level."""
+    from applemusic_mcp import transport
 
-    Returns the exit code. Any request fails the test: status only reads files."""
-    import json
-
-    from applemusic_mcp import auth, transport
-
-    monkeypatch.delenv("APPLEMUSIC_USER_TOKEN", raising=False)
-    monkeypatch.setattr(auth, "DEFAULT_CONFIG_DIR", tmp_path)
     monkeypatch.setattr(transport, "_send", lambda *a, **k: pytest.fail("a request was sent"))
-    for name, content in files.items():
-        (tmp_path / f"{name}.json").write_text(json.dumps(content))
     start(level)
-    return cli.cmd_status(_args())
+    return cli.cmd_status(None)
 
 
-def _developer_token(seconds):
-    import time
-
-    return {"token": "D-SECRET", "expires": time.time() + seconds}
-
-
-def test_status_valid_and_api_ok(monkeypatch, tmp_path, capsys, production_level):
-    """With both credentials saved, the catalog is on and account data stays off."""
-    files = {
-        "developer_token": _developer_token(99999),
-        "music_user_token": {"music_user_token": "U-SECRET"},
-    }
-    assert _status(monkeypatch, tmp_path, production_level, **files) == 0
+def test_status_with_both_credentials(
+    monkeypatch, capsys, production_level, signed_in, mock_user_token
+):
+    """The catalog is on, and account data stays off."""
+    assert _status(monkeypatch, production_level) == 0
     out = capsys.readouterr().out
     assert "Credentials: Apple developer credential (" in out
     assert "not checked with Apple" in out
     assert "Apple Music catalog: enabled" in out
     assert "Apple Music account data: disabled (personal data online" in out
     assert "a saved Music User Token is not used" in out
-    assert "SECRET" not in out
+    assert mock_user_token not in out
 
 
-def test_status_expired_nonok_api(monkeypatch, tmp_path, capsys, production_level):
-    files = {"developer_token": _developer_token(-10)}
-    assert _status(monkeypatch, tmp_path, production_level, **files) == 0
+def test_status_without_credentials(monkeypatch, capsys, production_level, keychain):
+    assert _status(monkeypatch, production_level) == 0
     out = capsys.readouterr().out
     assert "Credentials: no usable Apple developer credential" in out
     assert "Apple Music catalog: disabled (no usable Apple developer credential is stored)" in out
-
-
-def test_status_no_token_filenotfound(monkeypatch, tmp_path, capsys, production_level):
-    assert _status(monkeypatch, tmp_path, production_level) == 0
-    out = capsys.readouterr().out
-    assert "Credentials: no usable Apple developer credential" in out
     assert "Public iTunes Search: enabled" in out  # it needs no credential
 
 
-def test_status_api_generic_error(monkeypatch, tmp_path, capsys, production_level):
-    """Unreadable credentials are reported, and count as none."""
+def test_status_ignores_the_files_of_an_older_version(
+    monkeypatch, capsys, production_level, keychain, mock_config_dir
+):
+    """No fallback: a token in a file is no credential, and its value is not shown."""
+    for name in ("developer_token", "harvested_token", "music_user_token"):
+        content = {"token": "D-SECRET", "music_user_token": "U-SECRET", "expires": 9999999999}
+        (mock_config_dir / f"{name}.json").write_text(json.dumps(content))
+    assert _status(monkeypatch, production_level) == 0
+    out = capsys.readouterr().out
+    assert "Credentials: no usable Apple developer credential" in out
+    assert "Safari, Chrome and web sign-in: disabled (" in out
+    assert "applemusic-mcp login" not in out and "SECRET" not in out
+
+
+def test_status_names_a_locked_keychain(monkeypatch, capsys, production_level, signed_in):
+    """Not "no credential": that would send the user to import the key again."""
+    signed_in.is_unlocked = False
+    assert _status(monkeypatch, production_level) == 0
+    out = capsys.readouterr().out
+    assert "Credentials: could not be read (" in out and "locked" in out
+    assert "Apple Music catalog: disabled" in out
+
+
+def test_status_at_music_does_not_look(monkeypatch, capsys, production_level, signed_in):
+    signed_in.calls.clear()
+    assert _status(monkeypatch, production_level, None) == 0
+    assert "Credentials: not looked up" in capsys.readouterr().out
+    assert signed_in.calls == []
+
+
+def test_status_reports_an_unexpected_store_error(monkeypatch, capsys, production_level):
     from applemusic_mcp import auth
 
     def boom():
         raise RuntimeError("store down")
 
     monkeypatch.setattr(auth, "official_tier", boom)
-    assert _status(monkeypatch, tmp_path, production_level) == 0
+    assert _status(monkeypatch, production_level) == 0
     out = capsys.readouterr().out
     assert "Credentials: could not be read (" in out
     assert "Apple Music catalog: disabled" in out
@@ -312,7 +443,7 @@ def test_serve(monkeypatch):
     called = {}
     fake_server = types.SimpleNamespace(main=lambda: called.setdefault("ran", True))
     monkeypatch.setitem(sys.modules, "applemusic_mcp.server", fake_server)
-    cli.cmd_serve(_args())
+    cli.cmd_serve(None)
     assert called["ran"]
 
 
@@ -322,6 +453,7 @@ def test_serve(monkeypatch):
 @pytest.mark.parametrize(
     "argv,fn",
     [
+        (["import-key", "k.p8"], "cmd_import_key"),
         (["login"], "cmd_login"),
         (["signin"], "cmd_login"),  # hidden alias
         (["logout"], "cmd_logout"),
@@ -360,22 +492,21 @@ def test_dunder_main_entrypoint(monkeypatch):
         runpy.run_module("applemusic_mcp.cli", run_name="__main__")
 
 
-def test_reset_all_wipes_all_state_dirs(tmp_path, monkeypatch):
-    """reset --all --force removes every state root (full uninstall), once a person
-    confirms it. test_reset_ownership.py covers what it refuses."""
-    # Not tmp_path itself: a fixture already made an unmarked cache directory there.
-    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path / "home"))
-    from applemusic_mcp import browser, paths
+def test_serve_does_not_touch_the_keychain_at_start(monkeypatch, keychain):
+    from applemusic_mcp import server
 
-    monkeypatch.setattr(browser._engine, "shutdown", lambda: None)
-    monkeypatch.setattr(cli, "_is_terminal", lambda stream: True)
-    monkeypatch.setattr("builtins.input", lambda prompt: cli._FULL_RESET_PHRASE)
-    for role, root in zip(paths.ROLES, paths.all_state_dirs()):
-        paths.ensure_root(root, role)
-    (paths.config_dir() / "AuthKey_TEST.p8").write_text("x")
-    rc = cli.cmd_reset(types.SimpleNamespace(force=True, all=True))
-    assert rc == 0
-    assert all(not d.exists() for d in paths.all_state_dirs())
+    # Starting rewrites the tools of the app, so it gets one of its own: the shared app
+    # would stay read-only for the tests that run after this one.
+    ran = []
+    app = types.SimpleNamespace(
+        run=lambda *a, **k: ran.append(1),
+        add_tool=lambda *a, **k: None,
+        remove_tool=lambda name: None,
+    )
+    monkeypatch.setattr(server, "mcp", app)
+    monkeypatch.setattr(cs, "_store", None)  # building it would hit conftest's guard
+    cli.cmd_serve(None)
+    assert ran and keychain.calls == []
 
 
 def test_reset_all_keeps_files_of_other_programs(tmp_path, monkeypatch, capsys):
@@ -394,20 +525,6 @@ def test_reset_all_keeps_files_of_other_programs(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Nothing was deleted" in out and "'notes.txt'" in out
     assert other.read_text() == "mine" and ours.read_text() == "x"
-
-
-def test_status_web_session_not_misreported(monkeypatch, tmp_path, capsys, production_level):
-    """A web session saved by an older version is no credential: status says which
-    one is missing, and does not send the user to a sign-in that is disabled."""
-    files = {
-        "harvested_token": _developer_token(99999),
-        "music_user_token": {"music_user_token": "U-SECRET"},
-    }
-    assert _status(monkeypatch, tmp_path, production_level, **files) == 0
-    out = capsys.readouterr().out
-    assert "Credentials: no usable Apple developer credential" in out
-    assert "Safari, Chrome and web sign-in: disabled (" in out
-    assert "applemusic-mcp login" not in out and "SECRET" not in out
 
 
 # ---------------------------------------------------------------------------
@@ -462,14 +579,14 @@ def test_serve_bad_level_exits_2(monkeypatch, capsys, production_level):
     assert "Choose one of: music, api." in capsys.readouterr().err
 
 
-def test_status_shows_level(monkeypatch, tmp_path, capsys, production_level):
+def test_status_shows_level(monkeypatch, capsys, production_level):
     monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
-    assert _status(monkeypatch, tmp_path, production_level, level=None) == 0
+    assert _status(monkeypatch, production_level, None) == 0
     assert "Permission level: api (set when the server started)" in capsys.readouterr().out
 
 
-def test_status_explains_an_invalid_setting(monkeypatch, tmp_path, capsys, production_level):
+def test_status_explains_an_invalid_setting(monkeypatch, capsys, production_level):
     """The server refuses to start on it, so status is where the user finds out why."""
     monkeypatch.setenv("APPLEMUSIC_LEVEL", "apis")
-    assert cli.cmd_status(_args()) == 0
+    assert cli.cmd_status(None) == 0
     assert "Permission level: invalid (Unknown level 'apis'" in capsys.readouterr().out

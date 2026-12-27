@@ -28,8 +28,6 @@ from typing import Final
 
 from . import paths
 
-SECRET_KEYS: Final = ("developer_token", "music_user_token", "harvested_token")
-
 _OVERRIDES: Final = (
     "APPLEMUSIC_MCP_HOME",
     "APPLEMUSIC_CONFIG_DIR",
@@ -59,6 +57,10 @@ _SNAPSHOT_FILES: Final = r"(snapshot-[\d-]+-baseline|diff-[\d-]+)\.json"
 
 class UnsafeTarget(RuntimeError):
     """A directory did not pass the checks. Nothing was deleted."""
+
+
+class NoTargets(UnsafeTarget):
+    """There is no directory to delete. Only the keychain may still hold something."""
 
 
 class IncompleteReset(RuntimeError):
@@ -242,7 +244,8 @@ def checked_targets(wanted: Sequence[tuple[str, Path]]) -> Iterator[list[Target]
         The directories that exist. All of them passed.
 
     Raises:
-        UnsafeTarget: At least one did not pass, or none exists.
+        NoTargets: None exists.
+        UnsafeTarget: At least one did not pass.
     """
     held: list[int] = []
     try:
@@ -255,7 +258,7 @@ def checked_targets(wanted: Sequence[tuple[str, Path]]) -> Iterator[list[Target]
                 f"a directory could not be checked ({exc.strerror or type(exc).__name__})"
             ) from exc
         if not targets:
-            raise UnsafeTarget("none of the directories exists")
+            raise NoTargets("none of the directories exists")
         yield targets
     finally:
         for fd in held:

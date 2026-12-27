@@ -17,7 +17,9 @@ import pytest
 import requests
 import responses
 
-from applemusic_mcp import amp_api, audit_log, redaction, safari_player, server
+from applemusic_mcp import amp_api, audit_log, auth, redaction, safari_player, server
+
+from .fake_keychain import sign_in
 
 # Taken at import, before the shared fixture replaces it.
 _REAL_GET_PATH = audit_log.get_audit_log_path
@@ -451,10 +453,8 @@ def test_numeric_names_are_kept_with_the_opt_in(log_path, monkeypatch):
 
 @pytest.fixture
 def fake_auth(monkeypatch):
-    """Made-up tokens, so a request gets as far as the mocked endpoint."""
-    monkeypatch.setattr(amp_api.auth, "resolve_developer_token", lambda: "DEV")
-    monkeypatch.setattr(amp_api.auth, "resolve_web_token", lambda: "DEV")
-    monkeypatch.setattr(amp_api.auth, "get_user_token", lambda: "USER")
+    """No refusal of the web route, so a request gets as far as the mocked endpoint."""
+    monkeypatch.setattr(amp_api, "_headers", lambda: {})  # the web route is not used
 
 
 def _delete_answers(body, status=500):
@@ -551,9 +551,14 @@ TOKEN = "MadeUpMusicTokenWithoutAnyLabel"
 @pytest.fixture
 def library_api(monkeypatch, fake_auth):
     """Library search on the web API, with a saved token that has no known shape."""
-    monkeypatch.setenv("APPLEMUSIC_USER_TOKEN", TOKEN)
+    sign_in(user_token=TOKEN)
     monkeypatch.setattr(server, "get_headers", lambda: {})
     monkeypatch.setattr(server, "_engine", lambda: "api")
+    # The tests call functions inside a tool, after the point where a request has read
+    # the token. test_operation_secrets.py goes through the tool and a real read.
+    with redaction.operation():
+        auth.get_user_token()
+        yield
 
 
 @responses.activate
@@ -590,8 +595,6 @@ def play_api(library_api, monkeypatch):
     """Playback that finds nothing in the library, so it has to ask the catalog."""
     monkeypatch.setattr(server, "_engine", lambda: "native")
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-    monkeypatch.setattr(server, "has_any_developer_token", lambda: True)
-    monkeypatch.setattr(server, "has_user_token", lambda: True)
     monkeypatch.setattr(server.asc, "search_library", lambda *a, **k: (True, []), raising=False)
 
 
@@ -606,7 +609,7 @@ def play_api(library_api, monkeypatch):
         (
             lambda: server.config(action="status"),
             requests.exceptions.ConnectionError,
-            "API Connection: ERROR - ",
+            "API Connection: ERROR. ",
         ),
         (
             lambda: server._playback_play(album="x"),
@@ -642,7 +645,7 @@ def test_failed_request_keeps_the_cause_without_the_token(
     def fail(*args, **kwargs):
         raise error(f"[Errno 61] refused, sent {TOKEN} /Users/sentineluser/x")
 
-    monkeypatch.setattr(server.requests, "get", fail)
+    monkeypatch.setattr(server.apple_api, "get", fail)
     text = call()
     assert f"{prefix}[Errno 61] refused, sent [REDACTED] [PATH]" in text
     assert TOKEN not in text and "sentineluser" not in text
@@ -661,7 +664,7 @@ def test_failed_add_before_play_keeps_the_cause_without_the_token(
     base = f"{server.BASE_URL}/catalog/{server.get_storefront()}"
     responses.get(f"{base}/search", json={"results": {"albums": {"data": [item]}}})
     responses.get(f"{base}/songs/1440857781", json={"data": [item]})
-    monkeypatch.setattr(server.requests, "post", fail)
+    monkeypatch.setattr(server.apple_api, "post", fail)
     wanted = {"album": "x"} if target == "album" else {"track": "1440857781"}
     msg = server._playback_play(**wanted, add_to_library=True)
     assert msg == "[Catalog] Failed to add: cannot send [REDACTED] [PATH]"
@@ -741,8 +744,8 @@ def test_failed_library_write_keeps_the_cause_without_the_token(call, error, pla
     monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
     monkeypatch.setattr(server, "_search_catalog_songs", lambda *a, **k: [song])
     monkeypatch.setattr(server.asc, "play_track", lambda *a, **k: (False, "x"), raising=False)
-    monkeypatch.setattr(server.requests, "post", _raise(error))
-    monkeypatch.setattr(server.requests, "put", _raise(error))
+    monkeypatch.setattr(server.apple_api, "post", _raise(error))
+    monkeypatch.setattr(server.apple_api, "put", _raise(error))
     text = call()
     assert SAFE_FAILURE in text
     assert TOKEN not in text and "sentineluser" not in text
@@ -754,13 +757,31 @@ def test_failed_replay_add_keeps_the_cause_without_the_token(library_api, monkey
     monkeypatch.setattr(server, "_replay_ids_in_library", set)
     monkeypatch.setattr(server.amp_api, "replay_periods", lambda: [period])
     error = requests.exceptions.ConnectionError(FAILURE)
-    monkeypatch.setattr(server.requests, "post", _raise(error))
+    monkeypatch.setattr(server.apple_api, "post", _raise(error))
     text = server.library(action="replay", replay_action="add")
     assert text == f"Error adding Replay playlists: {SAFE_FAILURE}"
 
 
+def test_failed_signin_keeps_the_cause_without_the_token(with_key, monkeypatch):
+    # The sign-in page's token, which is not in the keychain yet.
+    from applemusic_mcp import sign_in as page
+
+    listener = page._Listener()
+    try:
+        listener.submit(TOKEN, 0)
+        monkeypatch.setattr(
+            server.requests.Session, "request", _raise(requests.exceptions.ConnectionError(FAILURE))
+        )
+        with pytest.raises(page.SignInIncomplete) as stopped:
+            page._get_and_save_token(listener)
+    finally:
+        listener.server_close()
+    assert SAFE_FAILURE in str(stopped.value)
+    assert TOKEN not in str(stopped.value) and "sentineluser" not in str(stopped.value)
+
+
 @pytest.mark.parametrize("engine", ["safari", "chrome"])
-def test_failed_signin_keeps_the_cause_without_the_token(engine, library_api, monkeypatch):
+def test_assistant_signin_never_reaches_a_browser(engine, library_api, monkeypatch):
     from applemusic_mcp import browser, safari
 
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", engine == "safari")
@@ -768,8 +789,8 @@ def test_failed_signin_keeps_the_cause_without_the_token(engine, library_api, mo
     monkeypatch.setattr(browser, "is_available", lambda: False)
     monkeypatch.setattr(browser, "signin_interactive", _raise(RuntimeError(FAILURE)))
     text = server.config(action="signin")
-    assert SAFE_FAILURE in text
-    assert TOKEN not in text and "sentineluser" not in text
+    assert "`applemusic-mcp login`" in text and "Nothing was changed" in text
+    assert "refused, sent" not in text
 
 
 def test_failed_playlist_write_keeps_the_cause_without_the_token(library_api):
@@ -857,7 +878,7 @@ def test_stdout_carries_only_the_protocol(tmp_path):
         for k, v in os.environ.items()
         if not k.startswith(("APPLEMUSIC_", "TEST_", "FASTMCP_"))
     }
-    env |= {"APPLEMUSIC_MCP_HOME": str(tmp_path), "APPLEMUSIC_NO_KEYRING": "1"}
+    env |= {"APPLEMUSIC_MCP_HOME": str(tmp_path)}
     messages = [
         {
             "jsonrpc": "2.0",

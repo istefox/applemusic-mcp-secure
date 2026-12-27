@@ -47,18 +47,18 @@ What each engine can do in the original project. This fork keeps the reads of th
 |**Library search / browse**|✓|✓|—|
 |Genre search|✓|✗|—|
 |Recently played / added|✓|✓|—|
-|Apple Music Replay (every year, all-time)|Top songs, from Replay playlists you added|✓ (+ play counts, albums, artists)|—|
+|Apple Music Replay (every year, all-time)|Top songs, from Replay playlists you added|✗|—|
 |**Add catalog → library**|✓|✓|✓ (in-page POST)|
-|Remove from library|✓|✓|—|
+|Remove from library|✓|✗|—|
 |Love / dislike songs|✓|✓|—|
-|Favorite an artist|✗|✓ web|—|
+|Favorite an artist|✗|✗|—|
 |**1–5 star ratings**|✓|✗|✗|
 |Favorites list|✓|✗|✗|
-|**Playlist** create / add / remove / rename|✓|✓|—|
+|**Playlist** create / add / remove / rename|✓|Create and add|—|
 |Playlist copy|✓|✗|—|
-|Playlist sort (as a sorted copy, or in place)|✓|✓ (web token)|—|
-|Playlist delete|✓|✓ (web token)|—|
-|Folders: single level + move in/out|✓|✓|—|
+|Playlist sort (as a sorted copy, or in place)|✓|✗|—|
+|Playlist delete|✓|✗|—|
+|Folders: single level + move in/out|✓|✗|—|
 |Folders: nested paths / tree / `path`|✓|✗|✗|
 |**Playback**: play song / album / playlist / URL|✓|—|✓|
 |Controls: pause / stop / next / prev / seek|✓|—|✓|
@@ -113,16 +113,25 @@ Change `music` to `api` to [read the online catalog](#choose-how-much-it-can-rea
 
 Restart your client and try *"List my Apple Music playlists"* or *"What's playing?"* The first time it reads your library, macOS asks whether the app that runs the server may control Music. That is the only permission it needs.
 
-### Sign in
+### Credentials
 
-Not needed for Music.app or for song search. The rest of the official catalog needs your own Apple Developer token:
+Not needed for Music.app or for song search. Credentials are kept only in the macOS login keychain. There is no file and no fallback: on Windows and Linux, and wherever the keychain can't be used, the tools that need no credential keep working and the others say what is missing.
+
+This describes the source in this repository. The `applemusic-mcp` package on PyPI and the Claude Code plugin install the original project, which has other commands. The installation with the signed Python that the keychain needs is not published yet.
+
+| For | You need | Status |
+|---|---|---|
+| Your Music.app library and playback | Nothing | Works |
+| Song search in Apple's public service (`--level api`) | Nothing | Works |
+| The rest of the official catalog (`--level api`) | A MusicKit private key from an [Apple Developer Program](https://developer.apple.com/programs/) membership | Works |
+| Your account data online: recently played, recommendations | The key, and a sign-in | **Disabled in this version** |
 
 ```bash
-applemusic-mcp login --dev      # needs an Apple Developer membership
-applemusic-mcp status           # what is on, what is off and why
+applemusic-mcp import-key AuthKey_ABC123.p8   # asks for the Team ID and the Key ID
+APPLEMUSIC_LEVEL=api applemusic-mcp status    # what is on, what is off and why
 ```
 
-Signing in through Safari or Chrome is disabled, and a user token saved by an earlier version is not used, so this version doesn't read your account data online. Details: [signing in](docs/sign-in.md).
+Signing in through Safari or Chrome is disabled, and a token saved in a file by an earlier version is not read. Where the key comes from, and what to do with the `.p8` file afterwards: [credentials and signing in](docs/sign-in.md).
 
 ## Tools
 
@@ -144,11 +153,12 @@ Batching, importing playlists, dry runs, export formats and storefronts: [usage 
 
 ```bash
 applemusic-mcp serve --level music   # run the MCP server (your client calls this)
-applemusic-mcp login --dev           # your own Apple developer token (.p8)
-applemusic-mcp logout                # forget the saved user token
-applemusic-mcp status                # permission level, routes, macOS permissions needed
-applemusic-mcp reset --force         # wipe credentials (keeps your .p8 key file)
-applemusic-mcp reset --all --force   # full uninstall: also removes the .p8, profile, and cache (asks first)
+applemusic-mcp import-key KEY.p8     # store your MusicKit private key in the login keychain
+applemusic-mcp login                 # sign in for your account data (not available yet)
+applemusic-mcp logout                # remove the sign-in, keep the private key
+applemusic-mcp status                # permission level, routes, credentials, macOS permissions needed
+applemusic-mcp reset                 # delete every credential, the private key included, and config.json (asks first)
+applemusic-mcp reset --all --force   # full uninstall: also the browser profile and the cache (asks first)
 ```
 
 ## Good to know

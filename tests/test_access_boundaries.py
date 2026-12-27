@@ -18,7 +18,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
@@ -48,6 +47,8 @@ from applemusic_mcp import (
     transport,
 )
 from applemusic_mcp.policy import Access
+
+from .fake_keychain import sign_in
 
 PACKAGE = Path(server.__file__).parent
 SOURCES = sorted(PACKAGE.glob("*.py"))
@@ -179,14 +180,10 @@ def _cache(home: Path) -> Path:
 
 
 def _store(home: Path, tier: int) -> None:
-    """Put the credential files of a tier of ADR 0001 in place."""
-    folder = _config(home)
+    """Put the credentials of a tier of ADR 0001 in the test's keychain."""
+    _config(home)
     if tier >= 1:
-        # Far from expiry, so nothing is renewed.
-        record = {"token": DEVELOPER_TOKEN, "expires": time.time() + 90 * 86400}
-        (folder / "developer_token.json").write_text(json.dumps(record))
-    if tier >= 2:
-        (folder / "music_user_token.json").write_text(json.dumps({"music_user_token": USER_TOKEN}))
+        sign_in(DEVELOPER_TOKEN, USER_TOKEN if tier >= 2 else None)
 
 
 def _save_preferences(home: Path, **preferences: Any) -> None:

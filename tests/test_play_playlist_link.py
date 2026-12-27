@@ -7,6 +7,8 @@ import pytest
 
 from applemusic_mcp import server
 
+from .fake_keychain import sign_in
+
 LIB = [
     {"id": "p.LIB1", "attributes": {"name": "Road Trip", "playParams": {"globalId": "pl.u-abc"}}},
     {"id": "p.LIB2", "attributes": {"name": "Gym"}},
@@ -18,8 +20,9 @@ def lib(monkeypatch):
     page = MagicMock(status_code=200)
     page.json.return_value = {"data": LIB}
     monkeypatch.setattr(server, "get_headers", lambda: {})
+    sign_in()
     monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
-    monkeypatch.setattr(server.requests, "get", MagicMock(return_value=page))
+    monkeypatch.setattr(server.apple_api, "get", MagicMock(return_value=page))
     mock_asc = MagicMock()
     mock_asc.play_playlist.return_value = (True, "Playing playlist: Road Trip")
     mock_asc.get_playlist_names.return_value = (True, ["Road Trip", "Gym"])

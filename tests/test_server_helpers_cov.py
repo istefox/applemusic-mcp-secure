@@ -6,8 +6,6 @@ Covers the line ranges assigned to this slice:
 
 import csv
 import json
-import os
-import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +17,8 @@ from urllib3.exceptions import MaxRetryError
 
 from applemusic_mcp import server
 
+from .fake_keychain import sign_in
+
 from .adding import add_over_the_web
 
 # ---------------------------------------------------------------------------
@@ -27,10 +27,8 @@ from .adding import add_over_the_web
 
 
 def _write_tokens(config_dir: Path, dev_token: str, user_token: str) -> None:
-    (config_dir / "developer_token.json").write_text(
-        json.dumps({"token": dev_token, "expires": time.time() + 86400 * 60})
-    )
-    (config_dir / "music_user_token.json").write_text(json.dumps({"music_user_token": user_token}))
+    """Make both credentials available, without any file in ``config_dir``."""
+    sign_in(dev_token, user_token)
 
 
 # ---------------------------------------------------------------------------
@@ -645,29 +643,6 @@ class TestReadExport:
 
 
 # ---------------------------------------------------------------------------
-# get_token_expiration_warning — remaining branches
-# ---------------------------------------------------------------------------
-
-
-class TestGetTokenExpirationWarningExtra:
-    def test_expired_token(self, mock_config_dir):
-        token_file = mock_config_dir / "developer_token.json"
-        token_data = {"token": "tok", "expires": time.time() - 1}  # already expired
-        token_file.write_text(json.dumps(token_data))
-        result = server.get_token_expiration_warning()
-        assert result is not None
-        assert "EXPIRED" in result
-
-    def test_urgent_warning_7_days(self, mock_config_dir):
-        token_file = mock_config_dir / "developer_token.json"
-        token_data = {"token": "tok", "expires": time.time() + 86400 * 5}  # 5 days
-        token_file.write_text(json.dumps(token_data))
-        result = server.get_token_expiration_warning()
-        assert result is not None
-        assert "day(s)" in result
-
-
-# ---------------------------------------------------------------------------
 # _has_developer_token / _has_user_token / _can_use_library_api
 # ---------------------------------------------------------------------------
 
@@ -677,9 +652,7 @@ class TestTokenChecks:
         assert server._has_developer_token() is False
 
     def test_has_developer_token_true_when_present(self, mock_config_dir, mock_developer_token):
-        (mock_config_dir / "developer_token.json").write_text(
-            json.dumps({"token": mock_developer_token, "expires": time.time() + 86400 * 60})
-        )
+        sign_in(mock_developer_token, None)
         assert server._has_developer_token() is True
 
     def test_has_developer_token_force_tokenless(self, monkeypatch):
@@ -690,9 +663,7 @@ class TestTokenChecks:
         assert server._has_user_token() is False
 
     def test_has_user_token_true_when_present(self, mock_config_dir, mock_user_token):
-        (mock_config_dir / "music_user_token.json").write_text(
-            json.dumps({"music_user_token": mock_user_token})
-        )
+        sign_in(None, mock_user_token)
         assert server._has_user_token() is True
 
     def test_can_use_library_api_false_tokenless(self, monkeypatch):
@@ -702,9 +673,7 @@ class TestTokenChecks:
     def test_can_use_library_api_false_missing_user_token(
         self, mock_config_dir, mock_developer_token
     ):
-        (mock_config_dir / "developer_token.json").write_text(
-            json.dumps({"token": mock_developer_token, "expires": time.time() + 86400 * 60})
-        )
+        sign_in(mock_developer_token, None)
         assert server._can_use_library_api() is False
 
 
@@ -2249,16 +2218,6 @@ class TestReadExportPathTraversal:
         assert name not in server.list_exports()
 
 
-class TestGetTokenExpirationWarningAutoRenew:
-    """server.py:855 — can_generate_developer_token() returns True → silent (auto-renews)."""
-
-    def test_no_warning_when_signing_key_available(self, configured_config_dir):
-        # configured_config_dir has config.json + .p8 key → can_generate_developer_token=True
-        result = server.get_token_expiration_warning()
-        # Even with a short-lived token, if the signing key is present it auto-renews
-        assert result is None
-
-
 class TestFindMatchingCatalogSongNoArtist:
     """server.py:1733 — artist_matches inner fn returns True when no artist."""
 
@@ -2395,7 +2354,7 @@ class TestSearchExceptionPaths:
     """server.py:1803-1804, 1830-1831, 1913-1914 — except branches hit when get_headers raises."""
 
     def test_search_catalog_songs_exception(self, mock_config_dir):
-        with pytest.raises(server.amp_api.SearchError, match="token not found"):
+        with pytest.raises(server.amp_api.SearchError, match="CredentialMissing"):
             server._search_catalog_songs("test")
 
     def test_search_catalog_albums_exception(self, mock_config_dir):
@@ -2404,7 +2363,7 @@ class TestSearchExceptionPaths:
         assert result == []
 
     def test_search_library_songs_exception(self, mock_config_dir):
-        with pytest.raises(server.amp_api.SearchError, match="token not found"):
+        with pytest.raises(server.amp_api.SearchError, match="CredentialMissing"):
             server._search_library_songs("test")
 
 
@@ -2580,7 +2539,7 @@ class TestAddToLibraryApiException:
     ):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         never_sent = error(MaxRetryError(None, "/v1/me/library", reason))
-        with patch("requests.post", side_effect=never_sent):
+        with patch.object(server.apple_api, "post", side_effect=never_sent):
             ok, msg = server._add_to_library_api(["song123"])
         assert ok is False
         assert reason in msg
@@ -2626,7 +2585,7 @@ class TestAutoSearchAndAddException:
 
     def test_exception_returns_error(self, mock_config_dir, mock_developer_token, mock_user_token):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        with patch("requests.get", side_effect=ConnectionError("network error")):
+        with patch.object(server.apple_api, "get", side_effect=ConnectionError("network error")):
             ok, msg, steps = server._auto_search_and_add_to_playlist("Song", "Artist", "Playlist")
         assert ok is False
         assert "Error" in msg
@@ -2638,30 +2597,10 @@ class TestRateSongApiException:
     @pytest.mark.usefixtures("upstream_bodies")
     def test_exception_returns_error(self, mock_config_dir, mock_developer_token, mock_user_token):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        with patch("requests.put", side_effect=ConnectionError("timeout")):
+        with patch.object(server.apple_api, "put", side_effect=ConnectionError("timeout")):
             ok, msg = server._rate_song_api("song123", "love")
         assert ok is False
         assert "timeout" in msg
-
-
-# ---------------------------------------------------------------------------
-# get_token_expiration_warning — line 855 (can_generate_developer_token → True)
-# ---------------------------------------------------------------------------
-
-
-class TestTokenExpirationWarningAutoRenews:
-    """server.py:855 — when signing key is present, no nudge is needed."""
-
-    def test_signing_key_present_returns_none(
-        self, configured_config_dir, mock_developer_token, mock_user_token
-    ):
-        # configured_config_dir has config.json + AuthKey_TEST.p8, so
-        # can_generate_developer_token() returns True.  Write developer_token.json
-        # so developer_token_info() returns non-None (passes the line 852 guard)
-        # and execution reaches line 854 → 855 (return None: auto-renews).
-        _write_tokens(configured_config_dir, mock_developer_token, mock_user_token)
-        result = server.get_token_expiration_warning()
-        assert result is None
 
 
 # ---------------------------------------------------------------------------
@@ -2760,7 +2699,7 @@ class TestRateLimitSurfacing:
         resp.status_code = 429
         exc = requests.exceptions.HTTPError("429 Client Error: Too Many Requests", response=resp)
         msg = server._api_error(exc)
-        assert "rolling" in msg and "--dev" in msg
+        assert "rolling" in msg and "retrying extends it" in msg
         assert "Client Error" not in msg
         assert server.amp_api.throttled_recently() is True
 
@@ -3021,7 +2960,7 @@ class TestCatalogResolveIsrc:
 
     def test_missing_credentials_is_reported(self, mock_config_dir):
         result = server.catalog(action="resolve_isrc", isrcs="GBAYM9500001")
-        assert "Error" in result or "token" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     @responses.activate
     def test_resolve_alias_and_query_fallback(

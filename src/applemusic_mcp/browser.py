@@ -180,8 +180,7 @@ class _BrowserEngine:
                     "by default. Start the server with  uvx --with 'applemusic-mcp[browser]' applemusic-mcp serve  "
                     "in your MCP client "
                     "(or  pip install 'applemusic-mcp[browser]')  "
-                    "— or skip Chrome entirely: sign in with `applemusic-mcp login --safari` "
-                    "and use Safari/Music.app for playback."
+                    "— or skip Chrome entirely and use Safari/Music.app for playback."
                 )
             else:
                 msg = (
@@ -299,11 +298,12 @@ class _BrowserEngine:
                 # The browser binary download is ~150 MB and can take minutes. Under the
                 # MCP server (stdio, no TTY) that would look like a dead hang with no
                 # output, so fail fast with actionable guidance instead — the visible
-                # download happens in the terminal during `applemusic-mcp login`.
+                # download happens in the terminal during `python -m applemusic_mcp.browser signin`.
                 if not sys.stdin.isatty():
                     raise BrowserUnavailable(
-                        "First-time browser setup needed. Run `applemusic-mcp login` once "
-                        "in a terminal — it downloads the browser engine (~150 MB) with "
+                        "First-time browser setup needed. Run "
+                        "`python -m applemusic_mcp.browser signin` once in a terminal — it "
+                        "downloads the browser engine (~150 MB) with "
                         "progress — then retry. (Install Google Chrome too for full-length "
                         "playback.)"
                     ) from cx_exc
@@ -386,53 +386,6 @@ def drm_capable() -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _ensure_session_cookie(page) -> None:
-    """Make our saved media-user-token the AUTHORITATIVE web-player cookie.
-
-    Playwright's persistent profile does NOT reliably persist session cookies, and an
-    ungraceful exit can leave a stale or undecryptable one behind (known upstream bugs:
-    playwright #36139 / #35466) — which is what makes the web player look signed-out on
-    a later launch. So we don't trust the profile: if we have a saved token (harvested
-    from Safari via `login --safari`, or captured from a prior Chrome login), we set it
-    as the cookie on every readiness check, REPLACING any stale value. This keeps the
-    web player signed in regardless of the profile's state (and means we don't rely on
-    Chrome being able to decrypt its own cookie store across launches).
-
-    No-op if nothing is saved (leave whatever the profile has) or the cookie is already
-    current. This is also what lets a macOS Safari sign-in drive the Chrome web player
-    without a separate Chrome login."""
-    try:
-        from .auth import get_user_token
-
-        tok = get_user_token()
-    except Exception:
-        tok = None  # no saved token (FileNotFoundError) or read error
-    if not tok:
-        return  # nothing saved → leave whatever the profile already has
-    try:
-        cookies = page.context.cookies("https://music.apple.com")
-        current = next(
-            (c.get("value") for c in cookies if c.get("name") == "media-user-token"), None
-        )
-        if current == tok:
-            return  # already current — nothing to do
-        # add_cookies upserts by (name, domain, path), so this REPLACES a stale value.
-        page.context.add_cookies(
-            [
-                {
-                    "name": "media-user-token",
-                    "value": tok,
-                    "domain": ".apple.com",
-                    "path": "/",
-                    "secure": True,
-                }
-            ]
-        )
-        logger.info("Set the saved media-user-token as the web-player cookie (authoritative).")
-    except Exception as exc:
-        logger.warning("Saved sign-in not applied to the web player: %s", exc)
-
-
 def _check_signed_in(page) -> bool:
     """True if the persistent session is authenticated.
 
@@ -442,9 +395,6 @@ def _check_signed_in(page) -> bool:
     than scraping a "Sign In" element out of the Ember SPA.) Falls back to
     MusicKit's ``isAuthorized`` if cookies can't be read.
     """
-    # Bridge a saved (e.g. Safari-harvested) token into the profile first, so a
-    # macOS Safari sign-in also authorizes the web player.
-    _ensure_session_cookie(page)
     # Try the cookie WITHOUT navigating first — the persistent profile's cookie jar
     # has media-user-token from the prior sign-in, and navigating would clobber any
     # active playback/queue. Only goto as a fallback when the cookie isn't present.
@@ -521,7 +471,7 @@ def add_catalog_track_to_library(song_id: str, name: str = "") -> tuple[bool, st
     if status in (401, 403):
         return False, (
             f"Not authorized (HTTP {status}) — the browser session may be signed "
-            f"out. Run `applemusic-mcp login`."
+            f"out. Run `python -m applemusic_mcp.browser signin`."
         )
     return False, f"Add returned HTTP {status} for {label}"
 
@@ -555,7 +505,6 @@ def _ensure_player_ready(page) -> None:
     state, so once we're on a MusicKit-ready music.apple.com page we reuse it
     (this is what lets pause/skip/seek/volume act on the *currently playing*
     track instead of a freshly reloaded, empty player)."""
-    _ensure_session_cookie(page)  # bridge a Safari/saved token so the web player authorizes
     if _is_music_apple_url(page.url):
         try:
             if page.evaluate(_MUSICKIT_READY):
@@ -566,13 +515,15 @@ def _ensure_player_ready(page) -> None:
     # Surface a sign-in problem with a clear, actionable message instead of a
     # cryptic MusicKit timeout (covers a signed-out or expired session).
     if not _read_user_token(page):
-        raise BrowserUnavailable("Not signed in to Apple Music — run `applemusic-mcp login`.")
+        raise BrowserUnavailable(
+            "Not signed in to Apple Music — run `python -m applemusic_mcp.browser signin`."
+        )
     try:
         page.wait_for_function(_MUSICKIT_READY, timeout=20000)
     except Exception as exc:
         raise BrowserUnavailable(
             "Apple Music web player didn't initialize (session may have expired) — "
-            "re-run `applemusic-mcp login`."
+            "re-run `python -m applemusic_mcp.browser signin`."
         ) from exc
 
 
@@ -942,23 +893,12 @@ def capture_user_token() -> Optional[str]:
     return _engine.submit(_read_user_token)
 
 
-def capture_and_save_user_token() -> bool:
-    """Capture the media-user-token from the browser and persist it via the
-    existing ``auth.save_user_token`` so the unified API path can use it. Returns
-    True if a token was captured and saved."""
-    token = capture_user_token()
-    if not token:
-        return False
-    from .auth import save_user_token
+def profile_signed_in() -> bool:
+    """Whether the browser profile has its own Apple Music session.
 
-    try:
-        save_user_token(token)
-    except Exception as exc:
-        # Captured but couldn't persist (locked keychain, unwritable config dir).
-        # Don't let it vanish into a poll's `except: pass` and time out silently.
-        logger.warning("Captured the Apple Music sign-in but failed to save it: %s", exc)
-        return False
-    return True
+    The session stays in the profile: it is not a credential of the official API, and
+    the token in the keychain is never handed to a browser (ADR 0001, section 3.2)."""
+    return bool(capture_user_token())
 
 
 def signin_interactive(timeout_s: int = 90) -> tuple[bool, str]:
@@ -971,8 +911,8 @@ def signin_interactive(timeout_s: int = 90) -> tuple[bool, str]:
     import time as _time
 
     try:
-        if capture_and_save_user_token():
-            return True, "Already signed in — your Apple Music session is captured."
+        if profile_signed_in():
+            return True, "Already signed in — your Apple Music session is in the browser profile."
         _engine.submit(_goto_music)  # bring up the window once
     except BrowserUnavailable as exc:
         return False, safe_text(exc)
@@ -981,8 +921,8 @@ def signin_interactive(timeout_s: int = 90) -> tuple[bool, str]:
     while _time.monotonic() < deadline:
         _time.sleep(3)
         try:
-            if capture_and_save_user_token():
-                return True, "Signed in — session captured and saved."
+            if profile_signed_in():
+                return True, "Signed in — session kept in the browser profile."
         except Exception:
             pass
     return False, "still-waiting"
@@ -1011,17 +951,13 @@ def clear_session() -> None:
 def _cli_signin(timeout_s: int = 600) -> int:
     """Interactive sign-in helper: open the window once, then poll the cookie
     (without navigating) until the user has signed in. The persistent profile
-    makes this a one-time step. Run via `applemusic-mcp login`."""
+    makes this a one-time step. Run via `python -m applemusic_mcp.browser signin`."""
     import time
 
     print(f"Launching Chrome (profile: {PROFILE_DIR}) ...", flush=True)
     try:
         if _engine.submit(_cookie_signed_in):
-            saved = capture_and_save_user_token()
-            print(
-                "Already signed in to Apple Music." + (" Media-user-token saved." if saved else ""),
-                flush=True,
-            )
+            print("Already signed in to Apple Music.", flush=True)
             return 0
         _engine.submit(_goto_music)
     except BrowserUnavailable as exc:
@@ -1039,12 +975,7 @@ def _cli_signin(timeout_s: int = 600) -> int:
         time.sleep(3)
         try:
             if _engine.submit(_cookie_signed_in):
-                saved = capture_and_save_user_token()
-                print(
-                    "Signed in. Session saved to the persistent profile."
-                    + (" Media-user-token captured." if saved else ""),
-                    flush=True,
-                )
+                print("Signed in. Session kept in the persistent profile.", flush=True)
                 return 0
         except Exception:
             pass
@@ -1057,7 +988,7 @@ def _cli_add(song_id: str) -> int:
     ``python -m applemusic_mcp.browser add <catalog_song_id>``."""
     try:
         if not _engine.submit(_cookie_signed_in):
-            print("Not signed in. Run: applemusic-mcp login", flush=True)
+            print("Not signed in. Run: python -m applemusic_mcp.browser signin", flush=True)
             return 1
     except BrowserUnavailable as exc:
         print(f"Browser engine unavailable:\n{safe_text(exc)}", flush=True)

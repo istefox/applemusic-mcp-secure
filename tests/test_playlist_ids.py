@@ -5,6 +5,8 @@ import pytest
 from applemusic_mcp import applescript as asc
 from applemusic_mcp import server
 
+from .fake_keychain import sign_in
+
 PID = "1A2B3C4D5E6F7A8B"
 
 
@@ -203,6 +205,7 @@ def test_api_copy_to_a_name_in_use_warns_too(monkeypatch):
         lambda s: server.ResolvedPlaylist(raw_input=s, api_id="p.src", applescript_name=s),
     )
     monkeypatch.setattr(server, "get_headers", lambda: {})
+    sign_in()
     monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [{"name": "Mix"}])
     monkeypatch.setattr(server.audit_log, "log_action", lambda *a, **k: None)
     with responses.RequestsMock() as rs:
@@ -265,9 +268,9 @@ def test_chrome_hints_give_a_uvx_command_that_runs():
 
     from applemusic_mcp import browser, cli
 
+    assert "uvx --with 'applemusic-mcp[browser]' applemusic-mcp" in inspect.getsource(browser)
     for mod in (browser, cli, server):
         src = inspect.getsource(mod)
-        assert "uvx --with 'applemusic-mcp[browser]' applemusic-mcp" in src
         # Every uvx form runs a subcommand: serve or login.
         for line in src.splitlines():
             if "uvx --with 'applemusic-mcp[browser]' applemusic-mcp" in line:

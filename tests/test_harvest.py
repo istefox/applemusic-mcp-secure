@@ -1,93 +1,38 @@
-"""Tests for the harvested (fallback) developer-token path in auth.py.
+"""The token of Apple's web player is never fetched, stored or used (ADR 0001, 3.2)."""
 
-The generated (paid) token is always preferred; harvesting the public
-AMPWebPlay web-player token is the fallback for users without an Apple
-Developer account. These tests mock the network so they're fast and offline.
-"""
+import ast
+from pathlib import Path
 
 import pytest
 import responses
 
-from applemusic_mcp import auth
-
-# This module tests the REAL harvest path (with the network mocked), so undo
-# conftest's autouse harvest stub for every test here.
-_REAL_HARVEST = auth.harvest_developer_token
-
-
-@pytest.fixture(autouse=True)
-def _use_real_harvest(monkeypatch):
-    monkeypatch.setattr(auth, "harvest_developer_token", _REAL_HARVEST)
-
-
-# A string shaped like the AMPWebPlay JWT the extractor looks for
-# (header.payload.signature, payload starting with the AMPWebPlay issuer claim).
-FAKE_TOKEN = "eyJ0eXAiOiJKV1QabcDEF123.eyJpc3MiOiJBTVBXZWJQbGF5ghiJKL456.sigMNO789"
-
-
-def test_extract_finds_token_in_bundle():
-    js = f"!function(){{var dev='{FAKE_TOKEN}';return dev}}()"
-    assert auth.extract_developer_token(js) == FAKE_TOKEN
-
-
-def test_extract_missing_raises():
-    with pytest.raises(RuntimeError):
-        auth.extract_developer_token("no token anywhere in here")
+import applemusic_mcp
+from applemusic_mcp import amp_api, auth
+from applemusic_mcp.credential_store import CredentialMissing
 
 
 @responses.activate
-def test_harvest_locates_bundle_then_extracts():
-    responses.add(
-        responses.GET,
-        "https://music.apple.com/us/browse",
-        body='<html><script src="/assets/index~deadbeef99.js"></script></html>',
-    )
-    responses.add(
-        responses.GET,
-        "https://music.apple.com/assets/index~deadbeef99.js",
-        body=f"globalThis.cfg={{token:'{FAKE_TOKEN}'}};",
-    )
-    assert auth.harvest_developer_token() == FAKE_TOKEN
+def test_no_key_does_not_fall_back_to_the_web_player():
+    # No address is registered, so any request would fail with another error.
+    with pytest.raises(CredentialMissing):
+        auth.get_developer_token()
+    assert auth.has_developer_token() is False
+    assert len(responses.calls) == 0
 
 
 @responses.activate
-def test_harvest_raises_when_no_bundle():
-    responses.add(
-        responses.GET, "https://music.apple.com/us/browse", body="<html>no bundle here</html>"
-    )
-    with pytest.raises(RuntimeError):
-        auth.harvest_developer_token()
+def test_web_route_stops_before_any_request(signed_in):
+    """Also with both credentials: they are not for this route."""
+    signed_in.calls.clear()
+    with pytest.raises(amp_api.WebRouteUnavailable, match="Nothing was sent"):
+        amp_api.list_playlists()
+    assert len(responses.calls) == 0
+    assert signed_in.calls == []
 
 
-def test_resolve_prefers_generated_token(monkeypatch):
-    monkeypatch.setattr(auth, "get_developer_token", lambda: "GENERATED-PAID-TOKEN")
-    # Should never reach the harvest path.
-    monkeypatch.setattr(
-        auth, "harvest_developer_token", lambda: pytest.fail("must not harvest when generated")
-    )
-    assert auth.resolve_developer_token() == "GENERATED-PAID-TOKEN"
-
-
-def test_resolve_falls_back_to_cached_harvest(monkeypatch):
-    def no_generated():
-        raise FileNotFoundError
-
-    monkeypatch.setattr(auth, "get_developer_token", no_generated)
-    monkeypatch.setattr(auth, "_load_harvested_token", lambda: "CACHED-HARVEST")
-    monkeypatch.setattr(
-        auth, "harvest_developer_token", lambda: pytest.fail("must not re-harvest when cached")
-    )
-    assert auth.resolve_developer_token() == "CACHED-HARVEST"
-
-
-def test_resolve_harvests_fresh_when_no_cache(monkeypatch):
-    def no_generated():
-        raise ValueError("expired")
-
-    saved = {}
-    monkeypatch.setattr(auth, "get_developer_token", no_generated)
-    monkeypatch.setattr(auth, "_load_harvested_token", lambda: None)
-    monkeypatch.setattr(auth, "harvest_developer_token", lambda: "FRESH-HARVEST")
-    monkeypatch.setattr(auth, "_save_harvested_token", lambda t: saved.update(token=t))
-    assert auth.resolve_developer_token() == "FRESH-HARVEST"
-    assert saved["token"] == "FRESH-HARVEST"  # fresh harvest gets cached
+def test_no_module_looks_for_the_web_player_token():
+    for path in Path(applemusic_mcp.__file__).parent.glob("*.py"):
+        names = {
+            n.name for n in ast.walk(ast.parse(path.read_text())) if isinstance(n, ast.FunctionDef)
+        }
+        assert not [n for n in names if "harvest" in n or n == "resolve_web_token"], path.name

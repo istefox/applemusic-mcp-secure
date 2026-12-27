@@ -5,8 +5,10 @@ performs, against ``amp-api.music.apple.com`` (more permissive than the public
 ``api.music.apple.com`` — e.g. it accepts playlist DELETE where the public host
 401s). Every call here was captured/verified against the live web player.
 
-Auth: a developer token (generated, else harvested) + the captured media-user-token,
-plus ``Origin: https://music.apple.com`` (the web-player token is origin-bound).
+Auth: none in this version. The host accepts only the token of Apple's web player,
+and ADR 0001 (section 3.2) sends credentials only to ``api.music.apple.com``. Every
+operation here therefore ends in an explicit error before any request. Mapping each
+of them to the official API or to Music.app is a separate piece of work.
 
 This module is engine-agnostic — it has no AppleScript and works on any platform
 once the user has signed in. The server routes here in ``api`` mode (and in
@@ -51,13 +53,11 @@ logger = redaction.get_logger(__name__)
 _THROTTLE_STICKY_SECONDS = 120.0
 
 # Tracked PER RAIL, because the two hosts don't share a quota: the public
-# ``api.music.apple.com`` path uses whichever developer token is resolved, while
-# amp-api uses the harvested web-player token. With a generated dev token those
-# are genuinely separate budgets, so a 200 on one rail must NOT clear a live 429
-# on the other — that would resurrect the false "not found" this exists to kill.
-# (On the tokenless path both rails ride the same shared token and throttle
-# together, which the per-rail split handles correctly by coincidence.)
-WEB = "web"  # amp-api.music.apple.com, harvested web-player token
+# ``api.music.apple.com`` path uses the user's own developer token, amp-api would
+# use the web player's. Those are separate budgets, so a 200 on one rail must NOT
+# clear a live 429 on the other — that would resurrect the false "not found" this
+# exists to kill.
+WEB = "web"  # amp-api.music.apple.com
 API = "api"  # api.music.apple.com, developer token
 _last_429_at: dict[str, float] = {WEB: 0.0, API: 0.0}
 
@@ -77,8 +77,7 @@ def note_status(code: int, rail: str = WEB) -> None:
             "Apple Music returned HTTP 429 (rate limited) on the %s rail. Apple's window "
             "is rolling and ~60 min long, and no Retry-After header is sent. Results may "
             "come back EMPTY rather than as errors until it clears. For bulk catalog work "
-            "use `applemusic-mcp login --dev` (your own developer token gets its own "
-            "quota), or resolve by ISRC to spend 25x fewer requests.",
+            "resolve by ISRC to spend 25x fewer requests.",
             rail,
         )
 
@@ -176,17 +175,20 @@ def _err(r: requests.Response, action: str) -> str:
     return f"{reason}: {apple}" if apple else reason
 
 
-def _headers() -> dict:
-    # amp-api.music.apple.com is the web player's host: it accepts the harvested
-    # AMPWebPlay token and 401s a generated (Apple Developer) token. Always use
-    # the web token here — NOT resolve_developer_token(), which prefers generated.
+class WebRouteUnavailable(Exception):
+    """This operation exists only on the web player's route, which is not used.
+
+    Reads raise it instead of returning empty, or a caller would report "not found".
+    """
+
+
+def _headers() -> dict[str, str]:
+    # Every operation asks for its headers first, so nothing is sent.
     capabilities.require("web", "The web player's service")
-    return {
-        "Authorization": f"Bearer {auth.resolve_web_token()}",
-        "Music-User-Token": auth.get_user_token(),
-        "Content-Type": "application/json",
-        "Origin": ORIGIN,
-    }
+    raise WebRouteUnavailable(
+        "This operation needs Apple's web player route, which this version does not use. "
+        "Nothing was sent. Do it in Music.app or on music.apple.com."
+    )
 
 
 def _loose_eq(a: str, b: str) -> bool:
@@ -259,6 +261,8 @@ def list_playlists() -> list[dict]:
                 if nxt
                 else None
             )
+    except WebRouteUnavailable:
+        raise
     except Exception:
         pass
     return out
@@ -361,6 +365,8 @@ def get_tracks(playlist_id: str) -> Optional[list[dict]]:
                 )
             nxt = data.get("next")
             url = ("https://amp-api.music.apple.com" + nxt) if nxt else None
+    except WebRouteUnavailable:
+        raise
     except Exception:
         return None
     return out
@@ -407,7 +413,7 @@ def search_library_songs(term: str, limit: int = 25) -> list[dict]:
                 }
             )
         return out
-    except SearchError:
+    except (SearchError, WebRouteUnavailable):
         raise
     except Exception as e:
         raise _search_error("library", e) from e
@@ -440,7 +446,7 @@ def search_catalog_songs(term: str, limit: int = 5) -> list[dict]:
             }
             for s in songs
         ]
-    except SearchError:
+    except (SearchError, WebRouteUnavailable):
         raise
     except Exception as e:
         raise _search_error("catalog", e) from e
@@ -612,6 +618,8 @@ def list_folders() -> list[dict]:
             for c in r.json().get("data", [])
             if c.get("type") == _FOLDER_TYPE
         ]
+    except WebRouteUnavailable:
+        raise
     except Exception:
         return []
 
@@ -659,6 +667,8 @@ def get_rating(catalog_id: str, content_type: str = "songs") -> Optional[int]:
         if not data:
             return None
         return data[0].get("attributes", {}).get("value")
+    except WebRouteUnavailable:
+        raise
     except Exception:
         return None
 
@@ -699,6 +709,8 @@ def artist_in_favorites(artist_id: str, storefront: str = "us") -> Optional[bool
             return None
         data = r.json().get("data", [])
         return data[0].get("attributes", {}).get("inFavorites") if data else None
+    except WebRouteUnavailable:
+        raise
     except Exception:
         return None
 
@@ -809,7 +821,7 @@ def _replay_get(url: str, params: Optional[dict], action: str) -> Optional[dict]
     try:
         headers = _headers()
         r = requests.get(url, headers=headers, params=params, timeout=TIMEOUT)
-    except RuntimeError as e:  # the web token couldn't be fetched
+    except WebRouteUnavailable as e:
         raise ReplayError(redaction.safe_text(e)) from e
     except requests.exceptions.RequestException as e:
         raise ReplayError(f"could not reach Apple Music ({e.__class__.__name__})") from e

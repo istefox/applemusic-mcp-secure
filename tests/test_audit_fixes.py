@@ -9,6 +9,7 @@ import pytest
 import applemusic_mcp.server as server
 
 from .adding import add_over_the_web, report
+from .fake_keychain import sign_in
 from .fake_music_app import FakeMusicApp, track
 
 # -- HIGH: destructive web ops must not destroy the wrong playlist ----------
@@ -63,31 +64,6 @@ def test_playlist_rename_ambiguous_refuses(monkeypatch):
     monkeypatch.setattr(server.amp_api, "rename_playlist", lambda pid, n: (True, ""))
     out = server._playlist_rename_api("Workout", "New")
     assert out.startswith("Error") and "multiple" in out.lower()
-
-
-# -- HIGH: in-MCP signin must offer the macOS Safari path -------------------
-
-
-def test_signin_prefers_safari_on_macos(monkeypatch):
-    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-    from applemusic_mcp import auth, safari
-
-    saved = {}
-    monkeypatch.setattr(safari, "media_user_token", lambda: (True, "TOK"))
-    monkeypatch.setattr(auth, "save_user_token", lambda t: saved.setdefault("t", t))
-    out = server._auth_action("signin")
-    assert saved["t"] == "TOK"
-    assert "Safari" in out and out.startswith("✓")  # signed in via Safari, no Chrome flow
-
-
-def test_signin_safari_fail_no_playwright_guides_to_safari(monkeypatch):
-    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-    from applemusic_mcp import browser, safari
-
-    monkeypatch.setattr(safari, "media_user_token", lambda: (False, "Safari blocked."))
-    monkeypatch.setattr(browser, "is_available", lambda: False)  # no Playwright
-    out = server._auth_action("signin")
-    assert "Apple Events" in out and "browser" in out.lower()  # Safari fix + [browser] option
 
 
 # -- MEDIUM: off-macOS playlist add must de-dup + honor auto_add -------------
@@ -258,13 +234,14 @@ class _Resp:
 def _stub_attach(monkeypatch, add_calls, verify):
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     monkeypatch.setattr(server, "get_headers", lambda: {})
+    sign_in()
     monkeypatch.setattr(server, "get_storefront", lambda: "us")
     monkeypatch.setattr(server, "_VERIFY_DELAY_S", 0)
     monkeypatch.setattr(server, "_SYNC_POLL_BUDGET_S", 5)
     monkeypatch.setattr(server, "_SYNC_POLL_INTERVAL_S", 0)
     monkeypatch.setattr(server, "_SYNC_NUDGE_AFTER_S", 999)
     monkeypatch.setattr(
-        server.requests,
+        server.apple_api,
         "get",
         lambda *a, **k: _Resp(
             200,
@@ -279,7 +256,7 @@ def _stub_attach(monkeypatch, add_calls, verify):
             },
         ),
     )
-    monkeypatch.setattr(server.requests, "post", lambda *a, **k: _Resp(202, {}))
+    monkeypatch.setattr(server.apple_api, "post", lambda *a, **k: _Resp(202, {}))
     monkeypatch.setattr(server.asc, "find_library_track", lambda n, a: (True, {}))  # synced
     monkeypatch.setattr(
         server.amp_api, "resolve_playlist", lambda n, **k: {"id": "p.user", "canEdit": True}
@@ -642,11 +619,11 @@ def test_get_config_dir_raises_clean_error(monkeypatch):
         auth.get_config_dir()
 
 
-def test_env_var_user_token_injection(monkeypatch):
-    """APPLEMUSIC_USER_TOKEN is the headless/container injection path (for an Apple ID
-    that requires a hardware key that can't reach the box)."""
+def test_env_var_user_token_is_ignored(monkeypatch):
+    """Upstream accepts a token in APPLEMUSIC_USER_TOKEN; here only the keychain counts."""
     import applemusic_mcp.auth as auth
 
     monkeypatch.setenv("APPLEMUSIC_USER_TOKEN", "INJECTED-TOK")
-    assert auth.get_user_token() == "INJECTED-TOK"
-    assert auth.has_user_token() is True
+    assert auth.has_user_token() is False
+    with pytest.raises(FileNotFoundError):
+        auth.get_user_token()

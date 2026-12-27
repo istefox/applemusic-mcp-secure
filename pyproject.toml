@@ -46,9 +46,8 @@ dependencies = [
     # the default Mac install skips the ~500 MB Playwright download. Mac users who
     # want the Chrome web player install the `browser` extra (see optional-deps).
     "playwright>=1.44.0; sys_platform != 'darwin'",
-    # OS keychain for token storage (macOS Keychain / Windows Credential Locker /
-    # Linux Secret Service). Falls back to a 0600 file when no backend is available
-    # (e.g. headless servers), so this never blocks the API path.
+    # Credentials are kept only in the macOS login keychain, through keyring's macOS
+    # backend. There is no fallback: without it the tools that need no account still work.
     "keyring>=24.0.0",
     # macOS only: Quartz powers the canonical screen-locked / no-active-console
     # detection (CGSessionCopyCurrentDictionary). Without it that check silently

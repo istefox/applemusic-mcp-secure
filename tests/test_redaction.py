@@ -22,9 +22,11 @@ SRC = Path(redaction.__file__).parent
 
 
 @pytest.fixture(autouse=True)
-def _fresh_registry(monkeypatch):
-    monkeypatch.setattr(redaction, "_known_secrets", redaction.OrderedDict())
+def known(monkeypatch):
+    """The values known to the operation that each test here runs in."""
     monkeypatch.delenv("APPLEMUSIC_USER_TOKEN", raising=False)
+    with redaction.operation():
+        yield redaction._operation_secrets.get()
 
 
 @pytest.fixture
@@ -138,28 +140,28 @@ def test_token_from_the_environment_is_known(monkeypatch):
     assert MUT not in redaction.redact_text(f"value {MUT}")
 
 
-def test_registry_ignores_unusable_values_and_stays_bounded():
+def test_registry_ignores_unusable_values_and_stays_bounded(known):
     for value in (None, 12345678, "short", ""):
         redaction.register_secret(value)
-    assert not redaction._known_secrets
+    assert not known
     for i in range(redaction._MAX_KNOWN_SECRETS + 10):
         redaction.register_secret(f"sentinel-{i:04d}")
-    assert len(redaction._known_secrets) == redaction._MAX_KNOWN_SECRETS
+    assert len(known) == redaction._MAX_KNOWN_SECRETS
 
 
-def test_stored_records_register_their_token():
+def test_stored_records_register_their_token(known):
     redaction.register_secret_blob(json.dumps({"music_user_token": MUT, "created": 1}))
     redaction.register_secret_blob("raw-sentinel-value")
     redaction.register_secret_blob(None)
     redaction.register_secret_blob("[1]")
-    assert set(redaction._known_secrets) == {MUT, "raw-sentinel-value"}
+    assert set(known) == {MUT, "raw-sentinel-value"}
 
 
 @pytest.mark.parametrize("read_only", [False, True], ids=["written", "read"])
-def test_auth_storage_registers_the_token(read_only, mock_config_dir, monkeypatch):
-    auth.secret_set("music_user_token", json.dumps({"music_user_token": MUT}))
+def test_auth_storage_registers_the_token(read_only, known):
+    auth.save_user_token(MUT)
     if read_only:
-        redaction._known_secrets.clear()
+        known.clear()
         assert auth.get_user_token() == MUT
     assert MUT not in redaction.redact_text(f"value {MUT}")
 

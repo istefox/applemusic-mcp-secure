@@ -322,7 +322,7 @@ def test_add_not_authorized(monkeypatch):
     page.returns["add"] = 401
     set_engine(monkeypatch, page=page)
     ok, msg = browser.add_catalog_track_to_library("9", name="T")
-    assert not ok and "Not authorized" in msg and "login" in msg
+    assert not ok and "Not authorized" in msg and "applemusic_mcp.browser signin" in msg
 
 
 def test_add_other_status(monkeypatch):
@@ -766,19 +766,15 @@ def test_cookie_signed_in(monkeypatch):
     assert browser._cookie_signed_in(FakePage(cookies=[])) is False
 
 
-def test_capture_and_save_no_token(monkeypatch):
+def test_profile_not_signed_in(monkeypatch):
     monkeypatch.setattr(browser, "capture_user_token", lambda: None)
-    assert browser.capture_and_save_user_token() is False
+    assert browser.profile_signed_in() is False
 
 
-def test_capture_and_save_with_token(monkeypatch):
+def test_profile_signed_in_saves_nothing(monkeypatch, keychain):
     monkeypatch.setattr(browser, "capture_user_token", lambda: "tok")
-    saved = {}
-    import applemusic_mcp.auth as auth
-
-    monkeypatch.setattr(auth, "save_user_token", lambda t: saved.update(t=t))
-    assert browser.capture_and_save_user_token() is True
-    assert saved["t"] == "tok"
+    assert browser.profile_signed_in() is True
+    assert keychain.calls == []  # Apple's session cookie is not our credential
 
 
 def test_is_available_true():
@@ -824,7 +820,7 @@ def _patch_time(monkeypatch, monotonic_values):
 
 def test_signin_interactive_already_signed_in(monkeypatch):
     set_engine(monkeypatch)
-    monkeypatch.setattr(browser, "capture_and_save_user_token", lambda: True)
+    monkeypatch.setattr(browser, "profile_signed_in", lambda: True)
     ok, msg = browser.signin_interactive()
     assert ok and "Already signed in" in msg
 
@@ -835,7 +831,7 @@ def test_signin_interactive_browser_unavailable(monkeypatch):
     def boom():
         raise BrowserUnavailable("no chrome")
 
-    monkeypatch.setattr(browser, "capture_and_save_user_token", boom)
+    monkeypatch.setattr(browser, "profile_signed_in", boom)
     ok, msg = browser.signin_interactive()
     assert not ok and msg == "no chrome"
 
@@ -843,15 +839,15 @@ def test_signin_interactive_browser_unavailable(monkeypatch):
 def test_signin_interactive_poll_success(monkeypatch):
     set_engine(monkeypatch)
     seq = iter([False, True])
-    monkeypatch.setattr(browser, "capture_and_save_user_token", lambda: next(seq))
+    monkeypatch.setattr(browser, "profile_signed_in", lambda: next(seq))
     _patch_time(monkeypatch, [0, 1])
     ok, msg = browser.signin_interactive(timeout_s=90)
-    assert ok and "session captured" in msg
+    assert ok and "session kept" in msg
 
 
 def test_signin_interactive_timeout(monkeypatch):
     set_engine(monkeypatch)
-    monkeypatch.setattr(browser, "capture_and_save_user_token", lambda: False)
+    monkeypatch.setattr(browser, "profile_signed_in", lambda: False)
     _patch_time(monkeypatch, [0, 91])
     ok, msg = browser.signin_interactive(timeout_s=90)
     assert not ok and msg == "still-waiting"
@@ -867,7 +863,7 @@ def test_signin_interactive_poll_exception_then_timeout(monkeypatch):
             return False
         raise RuntimeError("transient")
 
-    monkeypatch.setattr(browser, "capture_and_save_user_token", cap)
+    monkeypatch.setattr(browser, "profile_signed_in", cap)
     _patch_time(monkeypatch, [0, 1, 91])
     ok, msg = browser.signin_interactive(timeout_s=90)
     assert not ok and msg == "still-waiting"
@@ -920,7 +916,7 @@ def test_clear_session_exists_raises(monkeypatch):
 def test_cli_signin_already_signed_in(monkeypatch, capsys):
     set_engine(monkeypatch)
     monkeypatch.setattr(browser, "_cookie_signed_in", lambda page: True)
-    monkeypatch.setattr(browser, "capture_and_save_user_token", lambda: True)
+    monkeypatch.setattr(browser, "profile_signed_in", lambda: True)
     assert browser._cli_signin() == 0
     assert "Already signed in" in capsys.readouterr().out
 
@@ -935,7 +931,7 @@ def test_cli_signin_poll_success(monkeypatch, capsys):
     set_engine(monkeypatch)
     seq = iter([False, True])
     monkeypatch.setattr(browser, "_cookie_signed_in", lambda page: next(seq))
-    monkeypatch.setattr(browser, "capture_and_save_user_token", lambda: True)
+    monkeypatch.setattr(browser, "profile_signed_in", lambda: True)
     _patch_time(monkeypatch, [0, 1])
     assert browser._cli_signin(timeout_s=600) == 0
     assert "Signed in" in capsys.readouterr().out
@@ -1068,55 +1064,14 @@ def test_engine_shutdown_when_not_started():
     eng.shutdown()  # no thread -> no-op, must not raise
 
 
-def test_ensure_session_cookie_injects_saved_token(monkeypatch):
-    """A saved (e.g. Safari-harvested) token is bridged into the profile so the web
-    player authorizes off the same sign-in."""
-    import applemusic_mcp.auth as real_auth
-
-    page = FakePage(cookies=[])  # profile has no cookie yet
-    added = []
-    page.context.add_cookies = lambda c: added.append(c)
-    monkeypatch.setattr(real_auth, "get_user_token", lambda: "SAVEDTOK")
-    browser._ensure_session_cookie(page)
-    assert added and added[0][0]["name"] == "media-user-token"
-    assert added[0][0]["value"] == "SAVEDTOK"
-
-
-def test_ensure_session_cookie_noop_when_cookie_already_current(monkeypatch):
-    """If the profile's cookie already equals our saved token, do nothing."""
-    import applemusic_mcp.auth as real_auth
-
-    page = FakePage(cookies=[{"name": "media-user-token", "value": "SAVEDTOK"}])
-    added = []
-    page.context.add_cookies = lambda c: added.append(c)
-    monkeypatch.setattr(real_auth, "get_user_token", lambda: "SAVEDTOK")
-    browser._ensure_session_cookie(page)
-    assert added == []  # already current → don't re-set
-
-
-def test_ensure_session_cookie_replaces_stale_cookie(monkeypatch):
-    """A stale profile cookie (≠ our saved token, e.g. left by a corrupt/ungraceful
-    profile) is REPLACED with the saved token — the fix for 'signed-out every launch'."""
-    import applemusic_mcp.auth as real_auth
-
-    page = FakePage(cookies=[{"name": "media-user-token", "value": "STALE"}])
-    added = []
-    page.context.add_cookies = lambda c: added.append(c)
-    monkeypatch.setattr(real_auth, "get_user_token", lambda: "FRESHTOK")
-    browser._ensure_session_cookie(page)
-    assert added and added[0][0]["value"] == "FRESHTOK"
-
-
-def test_ensure_session_cookie_noop_when_no_saved_token(monkeypatch):
-    import applemusic_mcp.auth as real_auth
-
+def test_the_keychain_token_never_enters_the_browser(monkeypatch, signed_in):
+    """The profile has its own sign-in: no cookie is added, no credential is read."""
     page = FakePage(cookies=[])
-    added = []
-    page.context.add_cookies = lambda c: added.append(c)
-
-    def _none():
-        raise FileNotFoundError("no token")
-
-    monkeypatch.setattr(real_auth, "get_user_token", _none)
-    browser._ensure_session_cookie(page)
-    assert added == []  # nothing to bridge
+    page.context.add_cookies = lambda c: pytest.fail("cookie added")
+    signed_in.calls.clear()
+    browser._check_signed_in(page)
+    try:
+        browser._ensure_player_ready(page)
+    except BrowserUnavailable:
+        pass  # the fake page has no player; only what happened to the token counts
+    assert signed_in.calls == []

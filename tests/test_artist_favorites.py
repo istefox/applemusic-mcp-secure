@@ -4,6 +4,8 @@ import pytest
 
 from applemusic_mcp import server
 
+from .fake_keychain import sign_in
+
 
 class FakeApple:
     """Stands in for the catalog lookup and the favorites endpoints."""
@@ -128,8 +130,9 @@ def test_artist_details_show_favorite_status_when_present(monkeypatch):
         def json(self):
             return {"data": [{"id": "1", "attributes": {"name": "Air", "genreNames": ["Electronic"], "inFavorites": True}}]}
         def raise_for_status(self): pass
-    monkeypatch.setattr(server.requests, "get", lambda *a, **k: R())
+    monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: R())
     monkeypatch.setattr(server, "get_headers", lambda: {})
+    sign_in()
     assert "Favorite: Yes" in server._catalog_artist_details("1")
 
 
@@ -157,8 +160,9 @@ class TestFindCatalogArtists:
             return R(200, {"results": {"artists": {"data": [
                 {"id": i, "attributes": {"name": n, "genreNames": [g]}} for i, n, g in found]}}})
 
-        monkeypatch.setattr(server.requests, "get", get)
+        monkeypatch.setattr(server.apple_api, "get", get)
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         return calls
 
     def test_id_is_looked_up_directly(self, monkeypatch):
@@ -203,8 +207,9 @@ def test_id_lookup_failure_other_than_not_found_is_reported(monkeypatch):
         def raise_for_status(self):
             raise requests.exceptions.HTTPError("500 Server Error")
 
-    monkeypatch.setattr(server.requests, "get", lambda *a, **k: R())
+    monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: R())
     monkeypatch.setattr(server, "get_headers", lambda: {})
+    sign_in()
     with pytest.raises(requests.exceptions.HTTPError):
         server._find_catalog_artists("657515")
 
@@ -219,8 +224,9 @@ def test_search_looks_at_the_most_results_apple_allows(monkeypatch):
         def raise_for_status(self):
             pass
 
-    monkeypatch.setattr(server.requests, "get", lambda url, **k: seen.update(k.get("params", {})) or R())
+    monkeypatch.setattr(server.apple_api, "get", lambda url, **k: seen.update(k.get("params", {})) or R())
     monkeypatch.setattr(server, "get_headers", lambda: {})
+    sign_in()
     server._find_catalog_artists("Air")
     assert seen["limit"] == 25
 
@@ -235,8 +241,9 @@ def test_artist_details_ask_for_favorite_status_without_an_extra_request(monkeyp
         def raise_for_status(self):
             pass
 
-    monkeypatch.setattr(server.requests, "get", lambda url, **k: calls.append((url, k.get("params"))) or R())
+    monkeypatch.setattr(server.apple_api, "get", lambda url, **k: calls.append((url, k.get("params"))) or R())
     monkeypatch.setattr(server, "get_headers", lambda: {})
+    sign_in()
     out = server._catalog_artist_details("1")
     assert "Favorite: No" in out
     assert calls[0][1] == {"extend": "inFavorites"} and len(calls) == 2  # artist + albums

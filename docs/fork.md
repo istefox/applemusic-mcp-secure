@@ -13,7 +13,7 @@ Fixes made here may also be proposed to upstream. The rule for each change:
 | Generic fix: a bug or weakness that affects any user | Lands here, and is a candidate for upstream |
 | Personal policy: stricter defaults, disabled features, repository settings | Stays here |
 
-**State on 2026-12-27:** the server code is based on upstream 0.25.1. The MCP server is read-only (AM-004): each action is classified in `src/applemusic_mcp/policy.py`, and only reads are run. Destructive operations are also refused where they would start (AM-006), independently of that classification: see [what this release excludes](usage.md#not-in-this-release). The server reaches Music.app and, at level `api`, Apple's public search and official catalog; the browser routes, control of the interface and personal data online are disabled (AM-007, [ADR 0003](adr/0003-startup-access.md)). How changes are tested: [testing and CI](TESTING_AND_CI.md). The protections marked "Planned" below are not implemented yet. Update this line and the table below when a work item lands.
+**State on 2026-12-27:** the server code is based on upstream 0.25.1. The MCP server is read-only (AM-004): each action is classified in `src/applemusic_mcp/policy.py`, and only reads are run. Destructive operations are also refused where they would start (AM-006), independently of that classification: see [what this release excludes](usage.md#not-in-this-release). The server reaches Music.app and, at level `api`, Apple's public search and official catalog; the browser routes, control of the interface and personal data online are disabled (AM-007, [ADR 0003](adr/0003-startup-access.md)). Credentials are kept only in the macOS login keychain (AM-003B, [ADR 0001](adr/0001-credential-storage-and-access-routes.md)). How changes are tested: [testing and CI](TESTING_AND_CI.md). The protections marked "Planned" below are not implemented yet. Update this line and the table below when a work item lands.
 
 ## Risks
 
@@ -23,7 +23,7 @@ Fixes made here may also be proposed to upstream. The rule for each change:
 |---|---|
 | **Wrong deletion target.** A delete or edit reaches a playlist, folder or track other than the intended one. Upstream already refuses some ambiguous and built-in targets; the fork aims to go further. | In place: AM-004 (only reads are run), AM-006 (destructive operations are blocked). Planned: AM-005A/B/C (preview and confirm writes) |
 | **Hostile instructions in names.** Text in a track, artist or playlist name is read by the assistant as a command. | Planned: AM-008B (treat music metadata as untrusted), AM-005A/B/C |
-| **Token exposure.** Apple Music credentials leak through files, logs or output. | Planned: AM-003A/B/C (credential storage), AM-008A (log redaction) |
+| **Token exposure.** Apple Music credentials leak through files, logs or output. | In place: AM-003B (credentials only in the login keychain, [details](sign-in.md)). Planned: AM-003C (move credentials from earlier versions), AM-008A (log redaction) |
 
 Not covered, now or by this plan:
 

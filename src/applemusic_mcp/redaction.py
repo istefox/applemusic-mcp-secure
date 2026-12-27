@@ -21,6 +21,9 @@ import os
 import re
 import threading
 from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -36,9 +39,13 @@ MAX_TEXT_LENGTH = 100_000
 _MIN_SECRET_LENGTH = 8
 _MAX_KNOWN_SECRETS = 64
 
-# A Music User Token has no recognisable shape, so the values this process has
-# actually read or stored are remembered and matched literally.
-_known_secrets: "OrderedDict[str, None]" = OrderedDict()
+# A Music User Token has no recognisable shape, so the values that the current
+# operation has read or stored are matched literally. They live as long as that
+# operation and no longer: ADR 0001 keeps the user token out of global memory. The
+# variable itself holds no value outside ``operation``.
+_operation_secrets: "ContextVar[OrderedDict[str, None] | None]" = ContextVar(
+    "applemusic_operation_secrets", default=None
+)
 _known_lock = threading.Lock()
 
 _ENV_SECRETS = ("APPLEMUSIC_USER_TOKEN",)
@@ -86,21 +93,46 @@ _SLASH = r"(?:/|\\{1,4}|%2F|%5C)"
 _USER_DIR = rf"(?:[A-Za-z]:)?{_SLASH}(?:Users|home){_SLASH}(?=[^{_PATH_END}])"
 
 
+@contextmanager
+def operation() -> Iterator[None]:
+    """Redact the credentials that the code inside reads, then forget them.
+
+    One tool call or one command is an operation. An inner one is part of the outer
+    one: its values stay known until the outer one ends, because the outer code may
+    still report an error that quotes them.
+    """
+    if _operation_secrets.get() is not None:
+        yield
+        return
+    known: OrderedDict[str, None] = OrderedDict()
+    token = _operation_secrets.set(known)
+    try:
+        yield
+    finally:
+        _operation_secrets.reset(token)
+        # A thread or a task started inside may hold a copy of the context.
+        with _known_lock:
+            known.clear()
+
+
 def register_secret(value: Any) -> None:
-    """Remember a credential value so that it is redacted wherever it appears.
+    """Redact a credential value wherever it appears, until the operation ends.
+
+    Outside ``operation`` the value is not kept, and only its shape can give it away.
 
     Args:
         value: The credential. Anything but a string of reasonable length is ignored.
     """
-    if not isinstance(value, str):
+    known = _operation_secrets.get()
+    if known is None or not isinstance(value, str):
         return
     with _known_lock:
         for form in {value.strip(), "".join(value.split())}:
             if len(form) >= _MIN_SECRET_LENGTH:
-                _known_secrets[form] = None
-                _known_secrets.move_to_end(form)
-        while len(_known_secrets) > _MAX_KNOWN_SECRETS:
-            _known_secrets.popitem(last=False)
+                known[form] = None
+                known.move_to_end(form)
+        while len(known) > _MAX_KNOWN_SECRETS:
+            known.popitem(last=False)
 
 
 def register_secret_blob(blob: Any) -> None:
@@ -125,7 +157,7 @@ def register_secret_blob(blob: Any) -> None:
 
 def _known_values() -> list[str]:
     with _known_lock:
-        values = set(_known_secrets)
+        values = set(_operation_secrets.get() or ())
     for name in _ENV_SECRETS:
         raw = os.environ.get(name, "")
         values.update(v for v in (raw.strip(), "".join(raw.split())))

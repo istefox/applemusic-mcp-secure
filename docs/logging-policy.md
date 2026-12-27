@@ -24,6 +24,16 @@ A value is replaced whole, by `[REDACTED]` or `[PATH]`. No part of it is kept, n
 
 Error text from Apple's web API, the browser and Safari engines, request setup, sign-in and the file operations of the `config` tool goes through the same rules before it appears in a tool response. `config(action="info")` shows file locations as `~/...`, or with `[PATH]` in place of a directory that names a user.
 
+### Credentials from the Keychain
+
+The rules above don't depend on where a credential comes from. For those in the login keychain, the server also limits where the value can be:
+
+- **One operation.** A tool call or a command that reads the Music User Token knows its value only until it ends. During that time the value is replaced wherever it appears, with or without a label. After that the server no longer holds it, so there is nothing left to write. The private key is dropped as soon as it has signed a token. The key and the signed tokens are recognised by their shape at any time.
+- **One developer token.** It stays in memory between requests, for one hour at most, and belongs to the running server or to the single command. It is dropped when that ends.
+- **Errors.** An unexpected error in a tool, or in a command other than `serve`, is reported with its redacted text only. The original error, its cause and its traceback don't reach the MCP client or the terminal.
+
+At level `music` no status report opens the keychain. At level `api` it checks whether the private key is there: `config(action="status")`, or `APPLEMUSIC_LEVEL=api applemusic-mcp status` in a terminal.
+
 ## Errors from Apple
 
 A failed request is logged with the operation, the UTC time, the duration and the HTTP status. From Apple's answer only three fields are used: the numeric error code, the title and the error identifier, each one only if it has the expected format and holds nothing to redact. The body and its `detail` text are never written. If the answer can't be read, the HTTP status is reported alone.
@@ -54,5 +64,5 @@ The setting applies when a row is written and again when it is shown. Turning it
 
 - Get a logger with `redaction.get_logger(__name__)`, never with `logging.getLogger`. A test checks this.
 - Pass exception text through `redaction.safe_text` before returning it from a tool.
-- Register a new kind of credential with `redaction.register_secret` where it is read.
+- Register a new kind of credential with `redaction.register_secret` where it is read. This works only inside `redaction.operation()`, which every tool call has. Never open one around something that lasts as long as the server.
 - A new audit detail that is neither a number nor an ID is hidden until its fixed values are added to the allowlist in `audit_log.py`.

@@ -41,19 +41,15 @@ except ModuleNotFoundError:  # mcp 2.x
 from mcp.types import ToolAnnotations
 
 from .auth import (
+    credential_problem,
+    developer_token_lifetime,
     get_developer_token,
-    get_user_token,
-    get_config_dir,
     get_user_preferences,
-    resolve_developer_token,
-    has_any_developer_token,
-    can_generate_developer_token,
-    developer_token_info,
+    has_developer_token,
     has_user_token,
     official_tier,
-    secret_get,
-    secret_delete,
 )
+from . import apple_api
 
 # Same shape as the library, but every request passes the checks of ADR 0003.
 from . import transport as requests
@@ -70,6 +66,7 @@ from . import macperms
 from . import playlist_sort
 from . import policy
 from . import destructive
+from .credential_store import PRIVATE_KEY, USER_TOKEN, CredentialMissing, StoreError
 
 # Check if AppleScript is available (macOS only)
 APPLESCRIPT_AVAILABLE = asc.is_available()
@@ -981,6 +978,10 @@ except TypeError:  # mcp 1.x
     mcp = FastMCP("Apple Music")
 
 
+class ToolFailed(Exception):
+    """An unexpected error in a tool: its redacted text, without the original error."""
+
+
 # Every registered tool: name -> (function a client reaches, annotations).
 _registered_tools: dict[str, tuple[Callable[..., str], ToolAnnotations]] = {}
 
@@ -993,11 +994,12 @@ def _tool(*args, **kwargs):
     and files. The function receives the spelling that was checked, not the one
     the client sent.
 
-    It also answers a permission-level refusal as tool text.
+    It also answers a refusal as tool text.
 
     A visible tool can still have an action its level can't run (an API-only
-    browse at ``music``); the refusal raised deep inside becomes a normal
-    "Error: ..." reply instead of a protocol error. The module-level name stays
+    browse at ``music``), or one that needs a credential the keychain won't give;
+    the refusal raised deep inside becomes a normal "Error: ..." reply instead of
+    a protocol error. The module-level name stays
     the plain function, so direct calls behave as before."""
     register = mcp.tool(*args, **kwargs)
 
@@ -1006,27 +1008,31 @@ def _tool(*args, **kwargs):
 
         @functools.wraps(fn)
         def level_safe(*a, **kw):
-            try:
-                call = signature.bind(*a, **kw)
-                call.apply_defaults()  # an omitted action is checked like a written one
-                checked = policy.authorize(fn.__name__, call.arguments)
-                # A read that has no way to its data stops here, before any effect
-                # and before a function could try another way.
-                policy.check_routes(
-                    fn.__name__,
-                    checked,
-                    capabilities.current(),
-                    music_app=APPLESCRIPT_AVAILABLE,
-                    tier=official_tier,
-                )
-                with policy.read_only_call():
-                    return fn(**checked)
-            except (
-                destructive.DestructiveOperationDenied,
-                policy.PolicyDenied,
-                capabilities.CapabilityDenied,
-            ) as e:
-                return f"Error: {e}"
+            # Tokens read for this call are redacted in its answer, then forgotten. An
+            # error is turned into text in here, while they are still known.
+            with redaction.operation():
+                try:
+                    call = signature.bind(*a, **kw)
+                    call.apply_defaults()  # an omitted action is checked like a written one
+                    checked = policy.authorize(fn.__name__, call.arguments)
+                    # A read that has no way to its data stops here, before any effect
+                    # and before a function could try another way.
+                    _check_routes(fn.__name__, checked)
+                    with policy.read_only_call():
+                        return fn(**checked)
+                except (
+                    destructive.DestructiveOperationDenied,
+                    policy.PolicyDenied,
+                    capabilities.CapabilityDenied,
+                    StoreError,
+                    amp_api.WebRouteUnavailable,
+                ) as e:
+                    return f"Error: {redaction.safe_text(e)}"
+                except Exception as e:  # noqa: BLE001 - raised again below
+                    failure = redaction.safe_text(e) or type(e).__name__
+            # Outside the handler: the original error may quote a token, and it would
+            # stay attached to this one, which the SDK sends to the client.
+            raise ToolFailed(failure)
 
         register(level_safe)
         _registered_tools[fn.__name__] = (level_safe, kwargs["annotations"])
@@ -1066,91 +1072,84 @@ def read_export(filename: str) -> str:
         return f"File not found: {filename}"
 
 
-def get_token_expiration_warning() -> str | None:
-    """Heads-up for the GENERATED (Apple Developer) token only — it does NOT
-    auto-refresh, so the user has to renew it. The harvested web-player token
-    refreshes itself (re-fetched ~1 day before expiry), so it needs no warning.
+def get_headers() -> dict[str, str]:
+    """Headers for a request to Apple's official API.
 
-    Escalates as expiry nears and stays silent until 14 days out so it doesn't
-    nag: notice at ≤14 days, urgent at ≤7, and a hard error once expired."""
-    data = developer_token_info()
-    if data is None:
-        return None  # web/harvested path auto-refreshes — nothing to warn about
-    if can_generate_developer_token():
-        return None  # the signing key is present — it auto-renews, no nudge needed
-    days_left = (data.get("expires", 0) - time.time()) / 86400
-
-    # Only reaches here for a keyless generated token (no .p8 to auto-renew), so
-    # give plenty of runway given sparse use: notice ≤30 days, urgent ≤7.
-    renew = "renew with `applemusic-mcp login --dev`"
-    days = round(days_left)
-    if days_left < 0:
-        return f"⚠️ Apple Developer token EXPIRED — {renew} (issues a fresh 180-day token)."
-    if days_left <= 7:
-        return f"⚠️ Apple Developer token expires in {days} day(s) — {renew} now."
-    if days_left <= 30:
-        return f"ℹ️ Apple Developer token expires in {days} days — {renew} soon."
-    return None
-
-    return None
-
-
-def get_headers() -> dict:
-    """Get headers for API requests.
-
-    Uses ``resolve_developer_token`` so the unified API path works with EITHER a
-    generated (preferred) or harvested (fallback) developer token, plus the
-    captured media-user-token.
-
-    The catalogue needs only the developer token (tier 1 of ADR 0001), so without a
-    saved user token the headers leave it out, and ``transport`` refuses a request
-    for account data that would need it.
+    The user token is not here: ``apple_api`` adds it to the requests that need it.
     """
-    headers = {
-        "Authorization": f"Bearer {resolve_developer_token()}",
+    # Before the store: a level without network must say so, not touch the keychain.
+    capabilities.require("network", "Reaching Apple Music")
+    return {
+        "Authorization": f"Bearer {get_developer_token()}",
         "Content-Type": "application/json",
-        # The harvested AMPWebPlay web-player token is origin-bound: api.music.apple.com
-        # returns 401 without this header. Generated (paid) tokens ignore it, so it's
-        # safe to send unconditionally.
-        "Origin": "https://music.apple.com",
     }
-    if capabilities.current().web or has_user_token():
-        headers["Music-User-Token"] = get_user_token()
-    return headers
+
+
+def _check_routes(tool: str, arguments: dict[str, Any]) -> None:
+    """Refuse a read that has no way to its data, and name a key that can't be used.
+
+    Args:
+        tool: Name of the tool.
+        arguments: What ``policy.authorize`` returned.
+
+    Raises:
+        PolicyDenied: No route is available.
+        StoreError: The same, because the private key is stored but can't be used.
+            "Nothing is stored" would send the user to import it again. A read that
+            another route can serve goes on: tier 0 of ADR 0001 needs no keychain.
+    """
+    problems: list[StoreError] = []
+
+    def tier() -> int:
+        held = official_tier()
+        if held < 1:
+            problem = credential_problem(PRIVATE_KEY)
+            if problem is not None and not isinstance(problem, CredentialMissing):
+                problems.append(problem)
+        return held
+
+    try:
+        policy.check_routes(
+            tool, arguments, capabilities.current(), music_app=APPLESCRIPT_AVAILABLE, tier=tier
+        )
+    except policy.PolicyDenied:
+        if problems:
+            raise problems[0] from None
+        raise
 
 
 def _reads_account() -> bool:
-    """Whether this server may read account data: the network is on and both
-    credentials are stored. Looks at files only, so it is safe before a local read."""
+    """Whether this server may read account data: the network and account data are on,
+    and both credentials are stored. Sends nothing, so it is safe before a local read."""
     return capabilities.current().network and official_tier() >= 2
 
 
 def _has_developer_token() -> bool:
-    """Probe whether a usable developer token is configured.
-
-    Returns False on any exception from get_developer_token() — that
-    includes missing/expired tokens AND environmental failures (config dir
-    permissions, malformed JSON, etc). Only a generated token counts; a
-    harvested web-player token does not.
+    """Whether a developer token can be made from a stored private key.
 
     Set APPLEMUSIC_FORCE_TOKENLESS=1 to force the tokenless path for
     testing UI automation flows without touching your credentials.
     """
-    if os.environ.get("APPLEMUSIC_FORCE_TOKENLESS") == "1":
-        return False
-    try:
-        get_developer_token()
-        return True
-    except Exception:
-        return False
+    # Without network no token is of use, so the keychain is left alone.
+    return not _forced_tokenless() and capabilities.current().network and has_developer_token()
 
 
 def _has_user_token() -> bool:
-    """True if a media-user-token is saved (captured via browser sign-in)."""
-    try:
-        return bool(get_user_token())
-    except Exception:
-        return False
+    """Whether a Music User Token is stored and usable."""
+    return capabilities.current().network and has_user_token()
+
+
+def _credentials_needed() -> str:
+    """Why the personal API can't be used, with the remedy, for an error message.
+
+    A locked keychain or a refused item is named as such: telling the user to sign
+    in again would not help."""
+    if not capabilities.current().network:
+        return capabilities.denied_message("Using Apple's API", "api")
+    if not capabilities.current().account:
+        return capabilities.denied_message("Apple Music account data", "account")
+    problems = [credential_problem(kind) for kind in (PRIVATE_KEY, USER_TOKEN)]
+    return " ".join(str(p) for p in problems if p is not None)
 
 
 def _forced_tokenless() -> bool:
@@ -1172,8 +1171,8 @@ _FORCED_TOKENLESS_MSG = (
 
 
 def _can_use_library_api() -> bool:
-    """True if the unified API mutation path is usable: a developer token is
-    obtainable (generated OR harvested) AND a media-user-token is saved.
+    """True if the unified API mutation path is usable: a private key AND a Music
+    User Token are stored and usable.
 
     This is the gate that replaces UI automation for catalog-adds: when both
     tokens resolve, adds go through ``_add_to_library_api``; otherwise we fall
@@ -1181,7 +1180,7 @@ def _can_use_library_api() -> bool:
     """
     if _forced_tokenless():
         return False
-    return has_any_developer_token() and _has_user_token()
+    return _has_developer_token() and _has_user_token()
 
 
 def _effective_mode(override: str = "") -> str:
@@ -1350,8 +1349,7 @@ def _no_player_msg(engine_override: Optional[str] = None, for_queue: bool = Fals
         )
     return (
         "No playback engine is available. On Windows/Linux playback uses Google Chrome "
-        "(the web player) — install Chrome and run `applemusic-mcp login` once to set "
-        "it up."
+        "(the web player), which needs its own sign-in in that browser."
     )
 
 
@@ -1424,8 +1422,8 @@ def _write_rail(op: str, *, catalog: bool = False) -> str:
     Returns one of:
       ``native``     – AppleScript on macOS (tokenless, local, fully legit)
       ``sanctioned`` – Apple Music API with a generated developer token (official)
-      ``web``        – amp-api with the harvested web token (community path; used
-                       only for ops the public API can't do, or with no dev token)
+      ``web``        – amp-api, the web player's own route. This version has no
+                       credential for it, so these writes end in an error
 
     Prefers the most official rail available. ``catalog=True`` marks an add of a
     song not already in the library (it needs the API even on macOS)."""
@@ -1471,6 +1469,8 @@ def _resolve_playlist_for_write(name: str):
     ``pl['name']`` (the resolved name), not the requested one."""
     try:
         pls = amp_api.list_playlists()
+    except amp_api.WebRouteUnavailable:
+        raise  # not "no such playlist"
     except Exception:
         pls = []
     if pls:
@@ -1525,15 +1525,9 @@ _SESSION_EXPIRED_MSG = (
 # Apple's throttle is a ROLLING ~60-minute window with no Retry-After header, so
 # "wait a moment" was wrong advice: a short cooldown still 429s, and each retry
 # adds to the very count keeping you throttled (#42).
-_THROTTLED_WINDOW = (
+_THROTTLED_REASON = (
     "Apple Music is rate-limiting requests (HTTP 429). Apple's window is rolling and "
     "up to ~60 minutes long — a short wait won't clear it, and retrying extends it."
-)
-_THROTTLED_REASON = (
-    f"{_THROTTLED_WINDOW} "
-    "For bulk work (playlist imports, library migrations), `applemusic-mcp login --dev` "
-    "uses your own Apple Developer token, which gets its own much larger quota instead "
-    "of sharing Apple's public web-player one."
 )
 _SESSION_THROTTLED_MSG = f"Error: {_THROTTLED_REASON}"
 
@@ -1821,6 +1815,13 @@ def _dropped_songs_msg(dropped: list[str]) -> str:
     )
 
 
+def _is_refused_store(e: Exception) -> bool:
+    """Whether the keychain can't be used, as opposed to holding no credential.
+
+    Only the second is a normal state that a fallback or an empty result may hide."""
+    return isinstance(e, StoreError) and not isinstance(e, CredentialMissing)
+
+
 def _search_or_empty(search, *args) -> list[dict]:
     try:
         return search(*args)
@@ -2089,7 +2090,7 @@ def _find_api_playlist_by_name(name: str) -> tuple[str | None, FuzzyMatchResult 
         # Collect all playlists first (for multi-pass matching)
         all_playlists = []
         while True:
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/me/library/playlists",
                 headers=headers,
                 params={"limit": 100, "offset": api_offset},
@@ -2732,7 +2733,7 @@ def _search_catalog_songs(query: str, limit: int = 5) -> list[dict]:
     """
     try:
         headers = get_headers()
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{get_storefront()}/search",
             headers=headers,
             params={"term": query, "types": "songs", "limit": min(limit, 25)},
@@ -2745,6 +2746,8 @@ def _search_catalog_songs(query: str, limit: int = 5) -> list[dict]:
     except capabilities.CapabilityDenied:
         raise  # a level refusal is not "not found"
     except Exception as e:
+        if _is_refused_store(e):
+            raise  # neither is a keychain that refuses
         raise amp_api.SearchError(f"catalog search failed: {_api_error(e)}") from e
     if response.status_code == 429:
         return []
@@ -2764,7 +2767,7 @@ def _search_catalog_albums(query: str, limit: int = 5) -> list[dict]:
     """
     try:
         headers = get_headers()
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{get_storefront()}/search",
             headers=headers,
             params={"term": query, "types": "albums", "limit": min(limit, 25)},
@@ -2776,8 +2779,9 @@ def _search_catalog_albums(query: str, limit: int = 5) -> list[dict]:
             return data.get("results", {}).get("albums", {}).get("data", [])
     except capabilities.CapabilityDenied:
         raise  # a level refusal is not "not found"
-    except Exception:
-        pass
+    except Exception as e:
+        if _is_refused_store(e):
+            raise
     return []
 
 
@@ -2853,7 +2857,7 @@ def _search_library_songs(query: str, limit: int = 5) -> list[dict]:
     """
     try:
         headers = get_headers()
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/me/library/search",
             headers=headers,
             params={"term": query, "types": "library-songs", "limit": min(limit, 25)},
@@ -3000,7 +3004,7 @@ def _add_to_library_api(catalog_ids: list[str], content_type: str = "songs") -> 
 
     try:
         headers = get_headers()
-        response = requests.post(
+        response = apple_api.post(
             f"{BASE_URL}/me/library",
             headers=headers,
             params={type_param: ",".join(catalog_ids)},
@@ -3014,7 +3018,7 @@ def _add_to_library_api(catalog_ids: list[str], content_type: str = "songs") -> 
         if response.status_code in (401, 403):
             return False, (
                 f"Not authorized (status {response.status_code}) — your session may have "
-                "expired. Re-run `applemusic-mcp login` or `applemusic-mcp login --dev`."
+                "expired. Re-run `applemusic-mcp login`."
             )
         return False, f"API returned status {response.status_code}"
     except (
@@ -3151,7 +3155,7 @@ def _find_library_song(
     others: list[_Edition] = []
     while True:
         try:
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/me/library/search",
                 headers=get_headers(),
                 params={
@@ -3187,7 +3191,7 @@ def _find_library_song(
 def _look_up_catalog_song(catalog_id: str) -> tuple[Optional[_CatalogSong], str]:
     """Look up a catalog song and its copy in the library. Returns (song, "") or (None, reason)."""
     try:
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{get_storefront()}/songs/{catalog_id}",
             headers=get_headers(),
             params={"include": "library"},
@@ -3255,7 +3259,7 @@ def _why_not_tellable_apart(song: _CatalogSong) -> str:
 def _look_up_library_song(library_id: str) -> tuple[Optional[_CatalogSong], str]:
     """Look up a song by its library ID. Returns (song, "") or (None, reason)."""
     try:
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/me/library/songs/{library_id}",
             headers=get_headers(),
             timeout=REQUEST_TIMEOUT,
@@ -3536,8 +3540,7 @@ def _unified_auto_search_to_playlist(
             search_name, search_artist = candidates[0]
             steps.append(f"Split '{track_name}' → name='{search_name}' artist='{search_artist}'")
 
-    # Catalog add-to-playlist runs over the unified API (dev token generated OR
-    # harvested, plus a captured media-user-token). The fragile UI automation
+    # Catalog add-to-playlist runs over the official API. The fragile UI automation
     # that broke across macOS/Music.app versions (#37) has been removed — there is
     # no UI fallback. If the API path isn't available, tell the user how to enable
     # it rather than degrading to something unreliable.
@@ -3546,12 +3549,7 @@ def _unified_auto_search_to_playlist(
     if not _can_use_library_api():
         if _forced_tokenless():
             return (False, f"Catalog add disabled: {_FORCED_TOKENLESS_MSG}", steps)
-        return (
-            False,
-            "Catalog add needs the API. Run `applemusic-mcp login` (browser sign-in, "
-            "no Apple Developer account) or `applemusic-mcp login --dev`.",
-            steps,
-        )
+        return False, f"Catalog add needs the API. {_credentials_needed()}", steps
 
     ok, result, api_steps = _auto_search_and_add_to_playlist(track_name, artist, playlist_name)
     steps.extend(api_steps)
@@ -3613,7 +3611,7 @@ def _auto_search_and_add_to_playlist(
         headers = get_headers()
 
         # Search catalog
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{get_storefront()}/search",
             headers=headers,
             params={
@@ -3666,7 +3664,11 @@ def _auto_search_and_add_to_playlist(
         if playlist_id:
             pl = {"id": playlist_id, "canEdit": True}  # explicit id from caller
         else:
-            pl = amp_api.resolve_playlist(playlist_name, api_created_only=False)
+            try:
+                pl = amp_api.resolve_playlist(playlist_name, api_created_only=False)
+            except amp_api.WebRouteUnavailable as e:
+                # The library add is already done, so it must not go unreported.
+                return False, f"{library_note}{e}", steps
         if not pl:
             return (
                 False,
@@ -3686,7 +3688,7 @@ def _auto_search_and_add_to_playlist(
             )
 
         if kind == "api":
-            pl_add_response = requests.post(
+            pl_add_response = apple_api.post(
                 f"{BASE_URL}/me/library/playlists/{playlist_id}/tracks",
                 headers=headers,
                 json={"data": [{"id": catalog_id, "type": "songs"}]},
@@ -3806,7 +3808,7 @@ def _rate_song_api(song_id: str, rating: str) -> tuple[bool, str]:
     try:
         headers = get_headers()
         body = {"type": "rating", "attributes": {"value": rating_value}}
-        response = requests.put(
+        response = apple_api.put(
             f"{BASE_URL}/me/ratings/songs/{song_id}",
             headers=headers,
             json=body,
@@ -3817,7 +3819,7 @@ def _rate_song_api(song_id: str, rating: str) -> tuple[bool, str]:
         if response.status_code in (401, 403):
             return False, (
                 f"Not authorized (status {response.status_code}) — your session may have "
-                "expired. Re-run `applemusic-mcp login` or `applemusic-mcp login --dev`."
+                "expired. Re-run `applemusic-mcp login`."
             )
         return False, f"API returned status {response.status_code}"
     except Exception as e:
@@ -3892,7 +3894,7 @@ def _playlist_list(
 
         # Paginate to get all playlists
         while True:
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/me/library/playlists",
                 headers=headers,
                 params={"limit": 100, "offset": api_offset},
@@ -3938,11 +3940,7 @@ def _playlist_list(
         if error:
             return error
 
-        # Add token warning if text format
-        warning = get_token_expiration_warning()
-        prefix = f"{warning}\n\n" if warning and format == "text" else ""
-
-        return prefix + format_output(
+        return format_output(
             playlist_data,
             format,
             export,
@@ -4114,7 +4112,7 @@ def _playlist_tracks(
 
                     # Find the playlist in the API library by matching name
                     query_stats["api_calls"] += 1
-                    response = requests.get(
+                    response = apple_api.get(
                         f"{BASE_URL}/me/library/playlists",
                         headers=headers,
                         params={"limit": 100},
@@ -4140,7 +4138,7 @@ def _playlist_tracks(
 
                             while True:
                                 query_stats["api_calls"] += 1
-                                track_response = requests.get(
+                                track_response = apple_api.get(
                                     f"{BASE_URL}/me/library/playlists/{api_playlist_id}/tracks",
                                     headers=headers,
                                     params={"limit": 100, "offset": api_offset},
@@ -4311,7 +4309,7 @@ def _playlist_tracks(
             while len(all_tracks) < needed:
                 batch_limit = min(100, needed - len(all_tracks))
                 query_stats["api_calls"] += 1
-                response = requests.get(
+                response = apple_api.get(
                     f"{BASE_URL}/me/library/playlists/{resolved.api_id}/tracks",
                     headers=headers,
                     params={"limit": batch_limit, "offset": api_offset},
@@ -4371,7 +4369,7 @@ def _playlist_tracks(
         api_offset = 0
         while True:
             query_stats["api_calls"] += 1
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/me/library/playlists/{resolved.api_id}/tracks",
                 headers=headers,
                 params={"limit": 100, "offset": api_offset},
@@ -4513,7 +4511,7 @@ def _get_playlist_track_names(playlist_id: str) -> tuple[bool, list[dict] | str]
         offset = 0
 
         while True:
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/me/library/playlists/{playlist_id}/tracks",
                 headers=headers,
                 params={"limit": 100, "offset": offset},
@@ -4590,7 +4588,7 @@ def _playlist_create(name: str, description: str = "") -> str:
 
         body = {"attributes": {"name": name, "description": description}}
 
-        response = requests.post(
+        response = apple_api.post(
             f"{BASE_URL}/me/library/playlists",
             headers=headers,
             json=body,
@@ -4648,7 +4646,7 @@ def _playlist_create_folder(path: str) -> str:
         return "Error: Nested folder paths require macOS. API only supports single-level folders."
     try:
         headers = get_headers()
-        response = requests.post(
+        response = apple_api.post(
             f"{BASE_URL}/me/library/playlist-folders",
             headers={**headers, "Content-Type": "application/json"},
             json={"attributes": {"name": path}},
@@ -5085,7 +5083,13 @@ class _NamedPlaylistPreview(_WebPlaylist):
         self.in_music_app = APPLESCRIPT_AVAILABLE and bool(resolved.applescript_name)
 
     def read(self) -> str:
-        return super().read() if self.id else "unknown"
+        if not self.id:
+            return "unknown"
+        try:
+            return super().read()
+        except amp_api.WebRouteUnavailable as e:
+            # A preview writes nothing: it goes on, and says duplicates aren't checked.
+            return str(e)
 
     def find(self, r: ResolvedInput, album: str, auto_add: bool):
         if not (self.in_music_app and r.input_type == InputType.CATALOG_ID):
@@ -5203,7 +5207,7 @@ class _ApiPlaylist:
         self, songs: list[_CatalogSong], report: _AddReport, *, allow_duplicates: bool, **_
     ) -> None:
         wanted = [s.library_id for s in songs]
-        response = requests.post(
+        response = apple_api.post(
             f"{BASE_URL}/me/library/playlists/{self.id}/tracks",
             headers=get_headers(),
             json={"data": [{"id": i, "type": "library-songs"} for i in wanted]},
@@ -5266,9 +5270,7 @@ class _MusicAppPlaylist:
             return None, _FAILED, (
                 "Track IDs require an API token on macOS (resolving the ID's "
                 "catalog metadata uses the REST API). To add by ID without a "
-                "token, pass the track by name instead. To configure an API "
-                "token, run `applemusic-mcp login` (browser sign-in, no Apple "
-                "Developer account) or `applemusic-mcp login --dev`."
+                f"token, pass the track by name instead. {_credentials_needed()}"
             )
         song, status, problem = _look_up_song_to_add(r.value, auto_add)
         if song and (problem := _why_not_tellable_apart(song)):
@@ -5542,15 +5544,13 @@ def _album_songs(album: str, artist: str) -> tuple[list[ResolvedInput], list[str
         return [], [], (
             "Error: Adding by album requires an API token (the album's "
             "tracklist is fetched from the catalog). To add tracks "
-            "without a token, pass them by name. To configure an API "
-            "token, run `applemusic-mcp login` (browser sign-in, no Apple "
-            "Developer account) or `applemusic-mcp login --dev`."
+            f"without a token, pass them by name. {_credentials_needed()}"
         )
     songs: list[ResolvedInput] = []
     notes: list[str] = []
 
     def get(path: str, params: dict) -> requests.Response:
-        return requests.get(
+        return apple_api.get(
             f"{BASE_URL}/catalog/{get_storefront()}/{path}",
             headers=get_headers(),
             params=params,
@@ -6089,8 +6089,7 @@ def _playlist_sort_api(
         destructive.deny()
     if not _can_use_library_api():
         return (
-            "Error: sorting over the web API needs the web sign-in. Run "
-            "`applemusic-mcp login`, then try again."
+            f"Error: sorting over the web API needs the Apple Music sign-in. {_credentials_needed()}"
         )
     if playlist.startswith("p.") and playlist[2:].isalnum():
         pid = playlist
@@ -6201,7 +6200,7 @@ def _playlist_sorted_view(
         rows = got[1]
     else:
         if not _can_use_library_api():
-            return "Error: reading this playlist needs the web sign-in (`applemusic-mcp login`)."
+            return f"Error: reading this playlist needs the sign-in. {_credentials_needed()}"
         if is_api_id:
             pid = playlist
         else:
@@ -6347,7 +6346,7 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
         all_tracks = []
         offset = 0
         while True:
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/me/library/playlists/{resolved.api_id}/tracks",
                 headers=headers,
                 params={"limit": 100, "offset": offset},
@@ -6364,12 +6363,18 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
                 break  # Last page
             offset += 100
 
-        name_taken = any(
-            _loose_equals(p.get("name", ""), new_name) for p in amp_api.list_playlists()
-        )
+        name_taken: Optional[bool]
+        try:
+            name_taken = any(
+                _loose_equals(p.get("name", ""), new_name) for p in amp_api.list_playlists()
+            )
+        except amp_api.WebRouteUnavailable:
+            # The copy itself uses the official API. Only the check for a playlist
+            # with the same name can't run, so say that instead of stopping.
+            name_taken = None
         # Create new playlist
         body = {"attributes": {"name": new_name}}
-        response = requests.post(
+        response = apple_api.post(
             f"{BASE_URL}/me/library/playlists",
             headers=headers,
             json=body,
@@ -6383,7 +6388,7 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
         for i in range(0, len(all_tracks), batch_size):
             batch = all_tracks[i : i + batch_size]
             track_data = [{"id": t["id"], "type": "library-songs"} for t in batch]
-            requests.post(
+            apple_api.post(
                 f"{BASE_URL}/me/library/playlists/{new_id}/tracks",
                 headers=headers,
                 json={"data": track_data},
@@ -6406,6 +6411,8 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
             if name_taken
             else ""
         )
+        if name_taken is None:
+            same_name = ". Couldn't check whether another playlist already has this name"
         return (
             f"Created '{new_name}' (ID: {new_id}) with {len(all_tracks)} tracks"
             f"{fuzzy_info}{same_name}"
@@ -6770,8 +6777,7 @@ def playlist(
             if not (capabilities.current().network and _can_use_library_api()):
                 return (
                     f"Error: '{playlist}' is an Apple Music playlist, which Music.app can't "
-                    "move. Sign in with `applemusic-mcp login` (level api or higher) and it "
-                    "moves through the API."
+                    "move and this version can't either. Drag it in Music.app instead."
                 )
             if "/" in (folder_target or ""):
                 return (
@@ -6835,7 +6841,7 @@ def library(
     year: str = "",
     replay_action: str = "",
 ) -> str:
-    """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Signed in, it reads Apple directly and each year includes its Replay playlist's id; without the sign-in or at the music level it reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (top songs only, no play counts). replay_action='add' instead adds the Replay playlists to the library (year='' every one, or one year/'all-time'), skipping ones already there; it needs the sign-in. The Replay playlists then work like any playlist in the playlist tool. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app). With track empty and artist set, action='rate' acts on the ARTIST (Favorite, the red star in Music's All Artists): rate_action 'love' favorites, 'clear' removes, 'get' says which; artist is a name or catalog artist ID; needs the sign-in (`applemusic-mcp login`)."""
+    """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). It reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (macOS; top songs only, no play counts); this version can't add them. The Replay playlists then work like any playlist in the playlist tool. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (needs the user's MusicKit key and sign-in); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app). With track empty and artist set, action='rate' acts on the ARTIST (Favorite, the red star in Music's All Artists): rate_action 'love' favorites, 'clear' removes, 'get' says which; artist is a name or catalog artist ID; needs the sign-in (`applemusic-mcp login`)."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "search":
@@ -6917,7 +6923,7 @@ def _library_search_by_words(query: str, headers: dict, limit: int) -> list[dict
 
     for anchor in sorted(dict.fromkeys(words), key=len, reverse=True)[:2]:
         try:
-            r = requests.get(
+            r = apple_api.get(
                 f"{BASE_URL}/me/library/search",
                 headers=headers,
                 params={"term": anchor, "types": "library-songs", "limit": 25},
@@ -6926,7 +6932,7 @@ def _library_search_by_words(query: str, headers: dict, limit: int) -> list[dict
             if r.status_code != 200:
                 continue
             rows = r.json().get("results", {}).get("library-songs", {}).get("data", [])
-        except capabilities.CapabilityDenied:
+        except (capabilities.CapabilityDenied, StoreError):
             raise
         except Exception:
             continue
@@ -7048,7 +7054,7 @@ def _library_search(
     # API fallback (or primary on non-macOS)
     try:
         headers = get_headers()
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/me/library/search",
             headers=headers,
             params={
@@ -7199,8 +7205,7 @@ def _library_add(
     if not track and not album:
         return "Error: Provide track or album parameter"
 
-    # Catalog add-to-library runs over the unified API (dev token generated OR
-    # harvested, plus a captured media-user-token). The fragile UI automation
+    # Catalog add-to-library runs over the official API. The fragile UI automation
     # that broke across macOS/Music.app versions (#37) has been removed — there
     # is no UI fallback. If the API path isn't available, tell the user how to
     # enable it.
@@ -7209,11 +7214,7 @@ def _library_add(
     if not _can_use_library_api():
         if _forced_tokenless():
             return f"Error: Adding to your library is disabled: {_FORCED_TOKENLESS_MSG}"
-        return (
-            "Error: Adding to your library needs the API. Run "
-            "`applemusic-mcp login` (browser sign-in, no Apple Developer account) "
-            "or `applemusic-mcp login --dev`."
-        )
+        return f"Error: Adding to your library needs the API. {_credentials_needed()}"
 
     # Helper to add a song by catalog search
     def _add_track_by_search(name: str, search_artist: str) -> None:
@@ -7337,7 +7338,7 @@ def _library_recently_played(
         # API limits to 10 per request, paginate up to max
         for offset in range(0, max_limit, 10):
             batch_limit = min(10, max_limit - offset)
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/me/recent/played/tracks",
                 headers=headers,
                 params={"limit": batch_limit, "offset": offset},
@@ -7642,7 +7643,7 @@ def _library_replay_add(year: str) -> str:
         verb = "is" if len(already) == 1 else "are"
         return f"{', '.join(already)} {verb} already in your library."
     try:
-        response = requests.post(
+        response = apple_api.post(
             f"{BASE_URL}/me/library",
             headers=get_headers(),
             params={"ids[playlists]": ",".join(p["playlist_id"] for p in new)},
@@ -7876,7 +7877,7 @@ def _catalog_search(
         if public_songs is not None:
             results = {"songs": {"data": []}} if public_songs else {}
         elif types == "music-videos" and not query:
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/catalog/{get_storefront()}/charts",
                 headers=headers,
                 params={"types": "music-videos", "limit": min(limit, 25)},
@@ -7888,7 +7889,7 @@ def _catalog_search(
             videos = charts[0].get("data", []) if charts else []
             results = {"music-videos": {"data": videos}}
         else:
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/catalog/{get_storefront()}/search",
                 headers=headers,
                 params={"term": query, "types": types, "limit": min(limit, 25)},
@@ -8094,7 +8095,7 @@ def _catalog_resolve_isrc(isrcs: str, format: str = "text", full: bool = False) 
         storefront = get_storefront()
         for start in range(0, len(wanted), _ISRC_BATCH_SIZE):
             batch = wanted[start : start + _ISRC_BATCH_SIZE]
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/catalog/{storefront}/songs",
                 headers=headers,
                 params={"filter[isrc]": ",".join(batch)},
@@ -8345,7 +8346,7 @@ def _catalog_album_tracks(
         try:
             headers = get_headers()
             search_term = f"{r.value} {r.artist}".strip() if r.artist else r.value
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/catalog/{get_storefront()}/search",
                 headers=headers,
                 params={"term": search_term, "types": "albums", "limit": 5},
@@ -8361,8 +8362,9 @@ def _catalog_album_tracks(
                         if not r.artist or _loose_contains(r.artist, album_artist):
                             album_id = a.get("id")
                             break
-        except Exception:
-            pass
+        except Exception as e:
+            if _is_refused_store(e):
+                raise
         if not album_id:
             return f"Album not found: {r.value}"
     else:
@@ -8382,7 +8384,7 @@ def _catalog_album_tracks(
         api_offset = 0
 
         while True:
-            response = requests.get(
+            response = apple_api.get(
                 base_url,
                 headers=headers,
                 params={"limit": 100, "offset": api_offset},
@@ -8466,7 +8468,7 @@ def _catalog_album_details(
 
         # Fetch album metadata
         album_url = f"{BASE_URL}/catalog/{get_storefront()}/albums/{album_id}"
-        album_response = requests.get(
+        album_response = apple_api.get(
             album_url,
             headers=headers,
             timeout=REQUEST_TIMEOUT,
@@ -8500,7 +8502,7 @@ def _catalog_album_details(
         api_offset = 0
 
         while True:
-            response = requests.get(
+            response = apple_api.get(
                 tracks_url,
                 headers=headers,
                 params={"limit": 100, "offset": api_offset},
@@ -8637,6 +8639,10 @@ def _resolve_explicit_ratings(tracks: list[dict], budget: int = _CLEAN_VERIFY_BU
             # No credentials: every remaining lookup will fail the same way,
             # so stop asking and say so once.
             stats["blocked"] = stats["blocked"] or "not signed in"
+            stats["unverified"] += 1
+            continue
+        except StoreError as e:
+            stats["blocked"] = stats["blocked"] or str(e)
             stats["unverified"] += 1
             continue
         except requests.exceptions.RequestException as e:
@@ -8867,7 +8873,7 @@ def _library_browse(
         while len(all_items) < max_to_fetch:
             batch_limit = 100 if fetch_all else min(100, int(max_to_fetch - len(all_items)))
             url = f"{BASE_URL}/me/{endpoint}" if "/" in endpoint else f"{BASE_URL}/me/library/songs"
-            response = requests.get(
+            response = apple_api.get(
                 url,
                 headers=headers,
                 params={"limit": batch_limit, "offset": api_offset},
@@ -8998,7 +9004,7 @@ def _discover_recommendations(limit: int, format: str, export: str, full: bool) 
     """Internal: Get personalized recommendations."""
     try:
         headers = get_headers()
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/me/recommendations",
             headers=headers,
             params={"limit": 10},
@@ -9043,7 +9049,7 @@ def _discover_heavy_rotation(format: str, export: str, full: bool) -> str:
     """Internal: Get heavy rotation."""
     try:
         headers = get_headers()
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/me/history/heavy-rotation",
             headers=headers,
             timeout=REQUEST_TIMEOUT,
@@ -9094,7 +9100,7 @@ def _library_recently_added(limit: int, format: str, export: str, full: bool) ->
 
         while len(all_items) < max_to_fetch:
             batch_limit = min(25, max_to_fetch - len(all_items))
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/me/library/recently-added",
                 headers=headers,
                 params={"limit": batch_limit, "offset": offset},
@@ -9147,7 +9153,7 @@ def _discover_personal_station() -> str:
     """Internal: Get personal station."""
     try:
         headers = get_headers()
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{get_storefront()}/stations",
             headers=headers,
             params={"filter[identity]": "personal"},
@@ -9241,7 +9247,7 @@ def _discover_top_songs(artist: str, storefront: str = "") -> str:
         if artist.isdigit():
             artist_id = artist
             # Look up artist name
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/catalog/{sf}/artists/{artist_id}",
                 headers=headers,
                 timeout=REQUEST_TIMEOUT,
@@ -9255,7 +9261,7 @@ def _discover_top_songs(artist: str, storefront: str = "") -> str:
                 artist_actual_name = artist
         else:
             # Search for artist by name
-            search_response = requests.get(
+            search_response = apple_api.get(
                 f"{BASE_URL}/catalog/{sf}/search",
                 headers=headers,
                 params={"term": artist, "types": "artists", "limit": 1},
@@ -9272,7 +9278,7 @@ def _discover_top_songs(artist: str, storefront: str = "") -> str:
             artist_actual_name = artist_data.get("attributes", {}).get("name", artist)
 
         # Get top songs
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{sf}/artists/{artist_id}/view/top-songs",
             headers=headers,
             timeout=REQUEST_TIMEOUT,
@@ -9311,7 +9317,7 @@ def _discover_similar_artists(artist: str, storefront: str = "") -> str:
         if artist.isdigit():
             artist_id = artist
             # Look up artist name
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/catalog/{sf}/artists/{artist_id}",
                 headers=headers,
                 timeout=REQUEST_TIMEOUT,
@@ -9325,7 +9331,7 @@ def _discover_similar_artists(artist: str, storefront: str = "") -> str:
                 artist_actual_name = artist
         else:
             # Search for artist by name
-            search_response = requests.get(
+            search_response = apple_api.get(
                 f"{BASE_URL}/catalog/{sf}/search",
                 headers=headers,
                 params={"term": artist, "types": "artists", "limit": 1},
@@ -9342,7 +9348,7 @@ def _discover_similar_artists(artist: str, storefront: str = "") -> str:
             artist_actual_name = artist_data.get("attributes", {}).get("name", artist)
 
         # Get similar artists
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{sf}/artists/{artist_id}/view/similar-artists",
             headers=headers,
             timeout=REQUEST_TIMEOUT,
@@ -9372,7 +9378,7 @@ def _discover_song_station(song_id: str, storefront: str = "") -> str:
         headers = get_headers()
         sf = storefront if storefront else get_storefront()
 
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{sf}/songs/{song_id}/station",
             headers=headers,
             timeout=REQUEST_TIMEOUT,
@@ -9415,7 +9421,7 @@ def _find_catalog_artists(artist: str) -> list[tuple[str, str, str]]:
     store = get_storefront()
     by_id: list[tuple[str, str, str]] = []
     if artist.isdigit():  # an ID, or a band named 311: look up both, refuse if both exist
-        r = requests.get(
+        r = apple_api.get(
             f"{BASE_URL}/catalog/{store}/artists/{artist}", headers=headers, timeout=REQUEST_TIMEOUT
         )
         if r.status_code != 404:
@@ -9425,7 +9431,7 @@ def _find_catalog_artists(artist: str) -> list[tuple[str, str, str]]:
                 a = data[0].get("attributes", {})
                 by_id = [(artist, a.get("name", artist), (a.get("genreNames") or [""])[0])]
     # 25 is the most results Apple's search returns, to catch a same-name artist.
-    r = requests.get(
+    r = apple_api.get(
         f"{BASE_URL}/catalog/{store}/search",
         headers=headers,
         params={"term": artist, "types": "artists", "limit": 25},
@@ -9456,8 +9462,8 @@ def _rate_artist(action: str, artist: str) -> str:
     capabilities.require("web", "Favorite artists")
     if not _can_use_library_api():
         return (
-            "Error: favoriting artists needs the Apple Music sign-in "
-            "(`applemusic-mcp login`); Music.app has no way to favorite an artist."
+            "Error: favoriting artists needs the Apple Music sign-in; Music.app has no "
+            f"way to favorite an artist. {_credentials_needed()}"
         )
     try:
         matches = _find_catalog_artists(artist.strip())
@@ -9540,7 +9546,7 @@ def _library_rate(
             return _STAR_NATIVE_ONLY
         try:
             headers = get_headers()
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/catalog/{get_storefront()}/songs/{catalog_id}",
                 headers=headers,
                 timeout=REQUEST_TIMEOUT,
@@ -9551,8 +9557,9 @@ def _library_rate(
                     attrs = data[0].get("attributes", {})
                     track_name = attrs.get("name", "")
                     track_artist = attrs.get("artistName", "")
-        except Exception:
-            pass
+        except Exception as e:
+            if _is_refused_store(e):
+                raise
         if not track_name:
             return f"Error: Could not find track info for catalog ID {catalog_id}"
 
@@ -9649,7 +9656,7 @@ def _catalog_song_details(song_id: str) -> str:
     """Internal: Get song details."""
     try:
         headers = get_headers()
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{get_storefront()}/songs/{song_id}",
             headers=headers,
             timeout=REQUEST_TIMEOUT,
@@ -9694,7 +9701,7 @@ def _catalog_artist_details(artist: str) -> str:
         if artist.isdigit():
             artist_id = artist
             # Look up artist details directly
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/catalog/{get_storefront()}/artists/{artist_id}",
                 headers=headers,
                 params={"extend": "inFavorites"},
@@ -9709,7 +9716,7 @@ def _catalog_artist_details(artist: str) -> str:
             attrs = artist_data.get("attributes", {})
         else:
             # Search for the artist by name
-            search_response = requests.get(
+            search_response = apple_api.get(
                 f"{BASE_URL}/catalog/{get_storefront()}/search",
                 headers=headers,
                 params={"term": artist, "types": "artists", "limit": 1, "extend": "inFavorites"},
@@ -9735,7 +9742,7 @@ def _catalog_artist_details(artist: str) -> str:
             output.append(f"Favorite: {'Yes' if attrs['inFavorites'] else 'No'}")
 
         # Get artist's albums
-        albums_response = requests.get(
+        albums_response = apple_api.get(
             f"{BASE_URL}/catalog/{get_storefront()}/artists/{artist_id}/albums",
             headers=headers,
             params={"limit": 10},
@@ -9766,7 +9773,7 @@ def _discover_charts(chart_type: str = "songs", storefront: str = "") -> str:
     try:
         headers = get_headers()
         sf = storefront if storefront else get_storefront()
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{sf}/charts",
             headers=headers,
             params={"types": chart_type, "limit": 20},
@@ -9804,7 +9811,7 @@ def _catalog_genres() -> str:
     """Internal: Get genres."""
     try:
         headers = get_headers()
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{get_storefront()}/genres",
             headers=headers,
             params={"limit": 50},
@@ -9832,7 +9839,7 @@ def _catalog_suggestions(term: str) -> str:
     """Internal: Get search suggestions."""
     try:
         headers = get_headers()
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{get_storefront()}/search/suggestions",
             headers=headers,
             params={"term": term, "kinds": "terms", "limit": 10},
@@ -9983,18 +9990,15 @@ def config(
     value: Optional[bool] = None,
     string_value: str = "",
     limit: int = 20,
-    confirm: bool = False,
 ) -> str:
     """Config, cache, and authentication.
 
     Settings/cache actions: info, set-pref, list-storefronts, audit-log,
     clear-tracks, clear-exports, clear-audit-log.
 
-    Auth actions (no terminal needed — just ask):
-    - auth-status (or status): which tokens are active, expiry/auto-renew, what works, next step
-    - signin: open a browser to sign in (any OS) and capture your session
-    - logout: sign out — clears your user token + browser session so you can switch accounts (needs confirm=True)
-    - reset: wipe ALL credentials for a clean slate or to drop a dev token for the web path; keeps your .p8 (needs confirm=True)
+    Auth: auth-status (or status) says what can be read and where to check the sign-in.
+    Signing in and out are done only by the user, in a terminal: `applemusic-mcp
+    import-key`, `login`, `logout`, `reset`.
     """
     action = action.lower().strip().replace("_", "-")
     # These delete files or credentials. Signing out and resetting are done on the command
@@ -10082,7 +10086,7 @@ def config(
         if action == "list-storefronts":
             try:
                 headers = get_headers()
-                response = requests.get(
+                response = apple_api.get(
                     f"{BASE_URL}/storefronts",
                     headers=headers,
                     timeout=REQUEST_TIMEOUT,
@@ -10295,12 +10299,12 @@ def config(
         # === AUTH (status / signin / logout / reset) ===
         if action in ("auth-status", "auth_status", "status", "signin", "login", "logout", "reset"):
             sub = "status" if action in ("auth-status", "auth_status", "status") else action
-            return _auth_action(sub, confirm)
+            return _auth_action(sub)
 
         # === UNKNOWN ACTION ===
         valid_actions = (
             "info, set-pref, list-storefronts, audit-log, clear-tracks, clear-exports, "
-            "clear-audit-log, status, signin, logout, reset"
+            "clear-audit-log, status"
         )
         return f"Error: Unknown action '{action}'. Valid: {valid_actions}"
 
@@ -10311,109 +10315,20 @@ def config(
         return f"Error: {redaction.safe_text(e)}"
 
 
-def _config_auth_status(mutation_status: "Optional[str]" = None) -> str:
-    """Check if authentication tokens are valid and API is accessible.
-
-    ``mutation_status`` (from ``amp_api.session_status()``) is rendered as a
-    separate line when supplied. It matters because catalog adds, playlist edits,
-    and ratings go through ``amp-api.music.apple.com`` with the harvested web
-    token, NOT the ``api.music.apple.com`` read path tested below — so the two can
-    disagree (reads fine, writes 401). The caller probes it once and passes it in.
-    """
-    dev_info = developer_token_info()
-    user_present = has_user_token()
-    session = "Web fallback writes (amp-api)"
-    throttled = _THROTTLED_REASON
-
+def _config_auth_status() -> str:
+    """Say which credentials are usable and whether Apple accepts them."""
     status = []
+    labels = {PRIVATE_KEY: "MusicKit private key", USER_TOKEN: "Music User Token"}
+    problems = {kind: credential_problem(kind) for kind in labels}
+    for kind, label in labels.items():
+        problem = problems[kind]
+        status.append(f"{label}: {'OK' if problem is None else problem}")
 
-    # Developer token. Two sources: a GENERATED (Apple Developer, 180-day) token
-    # the user renews themselves, or the HARVESTED web-player token that the tool
-    # auto-refreshes. Only the generated one needs a renewal nudge.
-    if dev_info is not None and can_generate_developer_token():
-        status.append(
-            "Developer Token: OK (generated — auto-renews ≤30 days out, no action needed)"
-        )
-    elif dev_info is not None:
-        try:
-            days_left = (dev_info.get("expires", 0) - time.time()) / 86400
-            days = round(days_left)
-            if days_left < 0:
-                status.append("Developer Token: EXPIRED — run `applemusic-mcp login --dev`")
-            elif days_left <= 7:
-                status.append(
-                    f"Developer Token: ⚠️ EXPIRES IN {days} DAY(S) — "
-                    "run `applemusic-mcp login --dev` now"
-                )
-            elif days_left <= 30:
-                status.append(
-                    f"Developer Token: expires in {days} days — "
-                    "run `applemusic-mcp login --dev` soon"
-                )
-            else:
-                status.append(f"Developer Token: OK ({days} days remaining, generated)")
-        except Exception:
-            status.append("Developer Token: ERROR reading token")
-    elif has_any_developer_token():
-        # No generated token, but a harvestable web-player token is available.
-        status.append("Developer Token: OK (web player — auto-refreshes, no action needed)")
-    else:
-        status.append(
-            "Developer Token: MISSING — run `applemusic-mcp login` (browser, no account) "
-            "or `applemusic-mcp login --dev` (Apple Developer)"
-        )
-
-    # User token (media-user-token). Persists; re-auth = signin (browser) or authorize.
-    if user_present:
-        status.append(
-            "Music User Token: OK (persists; re-auth with `applemusic-mcp login` if it fails)"
-        )
-    else:
-        status.append(
-            "Music User Token: MISSING — run `applemusic-mcp login` (browser) "
-            "or `applemusic-mcp login --dev` (dev token)"
-        )
-
-    # Test API connection
-    if has_any_developer_token() and user_present:
-        try:
-            headers = get_headers()
-            response = requests.get(
-                f"{BASE_URL}/me/library/playlists",
-                headers=headers,
-                params={"limit": 1},
-                timeout=REQUEST_TIMEOUT,
-            )
-            if response.status_code == 200:
-                status.append("API Connection: OK")
-            elif response.status_code in (401, 403):
-                status.append(
-                    "API Connection: UNAUTHORIZED — your session expired. Re-run "
-                    "`applemusic-mcp login` (browser) or `applemusic-mcp login --dev` (dev token)."
-                )
-            elif response.status_code == 429:
-                amp_api.note_status(429, amp_api.API)
-                status.append(f"API Connection: RATE-LIMITED (429) — {throttled}")
-            else:
-                status.append(f"API Connection: FAILED ({response.status_code})")
-        except Exception as e:
-            status.append(f"API Connection: ERROR - {redaction.safe_text(e)}")
-
-    # Mutation path (catalog add, playlist edit, rate): amp-api + the harvested
-    # web token. Reported separately because it can fail while the read path above
-    # is fine — that mismatch is what makes "add works" claims untrustworthy.
-    if mutation_status is not None:
-        status.append(
-            {
-                "ok": f"{session}: OK",
-                "expired": (
-                    f"{session}: UNAUTHORIZED — the web-player "
-                    "session expired. Re-run `applemusic-mcp login`."
-                ),
-                "throttled": f"{session}: RATE-LIMITED (429) — {throttled}",
-                "error": f"{session}: ERROR reaching amp-api (check your connection).",
-            }.get(mutation_status, f"{session}: {mutation_status}")
-        )
+    if capabilities.current().network and not any(problems.values()):
+        code, text = apple_api.connection_status()
+        if code is not None:
+            amp_api.note_status(code, amp_api.API)
+        status.append(f"API Connection: {text}")
 
     return "\n".join(status)
 
@@ -10734,29 +10649,10 @@ def _library_snapshot_delete(filename: str) -> str:
 
 
 # =============================================================================
-# Auth — conversational sign-in / status / switch-account (no terminal needed)
+# Auth — status only
 # =============================================================================
-# Local stdio MCP servers can't use Claude Code's native /mcp OAuth chip (that's
-# for remote HTTP servers), so the idiomatic "smooth auth" is a tool the
-# assistant drives: check status, sign in, switch accounts, reset.
-
-
-def _clear_credentials(*keys: str) -> tuple[list[str], list[str]]:
-    """Forget the named SECRET keys (token names, no .json) from BOTH the keychain
-    and disk. Returns (removed, failed) — ``failed`` lists secrets that were
-    present but couldn't be fully cleared (e.g. a locked keychain), so logout/
-    reset never report success while a credential survives."""
-    destructive.deny()
-    removed: list[str] = []
-    failed: list[str] = []
-    for key in keys:
-        present = secret_get(key) is not None
-        cleared = secret_delete(key)
-        if not cleared:
-            failed.append(key)
-        elif present:
-            removed.append(key)
-    return removed, failed
+# The server reads credentials and never saves, deletes or asks for them: signing
+# in and out are commands that the user runs in a terminal (ADR 0001, section 8).
 
 
 def _read_only_auth_status() -> str:
@@ -10767,187 +10663,63 @@ def _read_only_auth_status() -> str:
     return access_report.report(capabilities.current(), "your MCP client app")
 
 
-def _auth_action(action: str = "status", confirm: bool = False) -> str:
-    """Auth management, exposed through ``config`` (status/signin/logout/reset)."""
+def _auth_action(action: str = "status") -> str:
+    """Auth status, and where to sign in, exposed through ``config``."""
     if action.lower().strip().replace("-", "_") in ("logout", "reset"):
         destructive.deny()
     action = action.lower().strip().replace("-", "_")
 
-    if action in ("status", "info") and policy.in_read_only_call():
+    if action in ("signin", "login"):
+        return (
+            "Error: Signing in is done only by the user, in a terminal: "
+            "`applemusic-mcp login`. Nothing was changed."
+        )
+    if action not in ("status", "info"):
+        return f"Unknown action: {action}. Use: status"
+    if policy.in_read_only_call():
         return _read_only_auth_status()
 
-    if action in ("status", "info"):
-        mode = (get_user_preferences().get("mode") or "auto").lower()
-        # The "add/playlist/rate work" claim must be backed by the SAME path those
-        # operations use (amp-api + web token), not just token presence — otherwise
-        # status can promise writes that 401. Probe it once; pass it to the body
-        # renderer and use it for the verdict.
-        tokens_present = has_any_developer_token() and has_user_token()
-        # APPLEMUSIC_FORCE_TOKENLESS disables the API write path regardless of
-        # tokens. It's a test flag that's easy to leave set, so never green-lit.
-        forced = _forced_tokenless()
-        # The verdict must reflect the rail writes ACTUALLY take, not just the
-        # web-session probe: on macOS writes go native (Music.app), so a stale web
-        # session must not be reported as "your writes are broken."
-        rail = _write_rail("add")
-        mut = amp_api.session_status() if (tokens_present and not forced) else None
-        body = _config_auth_status(mut)
-        if forced:
-            body = f"⚠️ {_FORCED_TOKENLESS_MSG}\n\n{body}"
-
-        if forced:
-            nxt = (
-                "⚠️ API catalog/library adds are DISABLED — APPLEMUSIC_FORCE_TOKENLESS=1 "
-                "is set; unset it and restart the server. (On macOS, local Music.app "
-                "playlist edits and ratings still work; reads still work.)"
-            )
-        elif rail == "native":
-            # macOS: playlist & library edits and ratings run locally through
-            # Music.app, independent of the web session. Catalog add still needs API.
-            nxt = (
-                "✅ Ready — on macOS, playlist & library edits and ratings run locally "
-                "through Music.app."
-            )
-            if not _can_use_library_api():
-                nxt += " Adding catalog tracks needs sign-in: config(action='signin')."
-            elif mut and mut != "ok":
-                nxt += " (Web player session looks degraded; playback/queue may need re-auth.)"
-        elif rail == "sanctioned":
-            # off-macOS with a developer token: writes go through the official API.
+    mode = (get_user_preferences().get("mode") or "auto").lower()
+    # APPLEMUSIC_FORCE_TOKENLESS disables the API write path regardless of
+    # tokens. It's a test flag that's easy to leave set, so never green-lit.
+    forced = _forced_tokenless()
+    rail = _write_rail("add")
+    write_rail = _RAIL_LABELS.get(rail, "unknown")
+    body = _config_auth_status()
+    if forced:
+        body = f"⚠️ {_FORCED_TOKENLESS_MSG}\n\n{body}"
+        nxt = (
+            "⚠️ API catalog/library adds are DISABLED — APPLEMUSIC_FORCE_TOKENLESS=1 "
+            "is set; unset it and restart the server. (On macOS, local Music.app "
+            "playlist edits and ratings still work; reads still work.)"
+        )
+        write_rail += (
+            " for local edits; API catalog/library add DISABLED by APPLEMUSIC_FORCE_TOKENLESS"
+        )
+    elif rail == "native":
+        # macOS: playlist & library edits and ratings run locally through
+        # Music.app, independent of any credential. Catalog add still needs the API.
+        nxt = (
+            "✅ Ready — on macOS, playlist & library edits and ratings run locally "
+            "through Music.app."
+        )
+        if not _can_use_library_api():
+            nxt += f" Adding catalog tracks needs more: {_credentials_needed()}"
+    elif _can_use_library_api():
+        # off-macOS with a developer token: writes go through the official API.
+        # Stored credentials are not enough: Apple may have refused them just now.
+        if "API Connection: OK" in body:
             nxt = "✅ Ready — writes go through the Apple Music API (developer token)."
-        elif not tokens_present:
-            nxt = "⚠️ Not signed in yet — run config(action='signin') to finish setup."
-        elif mut == "ok":
-            nxt = "✅ Ready — catalog, playlists, add, and rate all work."
-        elif mut == "throttled":
-            nxt = f"⚠️ Rate-limited (429) right now — auth looks fine. {_THROTTLED_REASON}"
-        elif mut == "expired":
-            nxt = (
-                "⚠️ Reads may work, but add/playlist/rate are unauthorized — the "
-                "web-player session expired. Re-run config(action='signin')."
-            )
         else:
-            nxt = (
-                "⚠️ Couldn't confirm the add/playlist/rate path (amp-api unreachable). "
-                "Check your connection, then retry."
-            )
-        # Show which rail writes will actually take (independent of the playback mode).
-        if forced:
-            write_rail = (
-                f"{_RAIL_LABELS.get(rail, 'unknown')} for local edits; "
-                "API catalog/library add DISABLED by APPLEMUSIC_FORCE_TOKENLESS"
-            )
-        else:
-            write_rail = _RAIL_LABELS.get(rail, "unknown")
-        # Show the engines `mode` resolves to, so the user can see what auto picks
-        # (e.g. playback=native, queue=safari on macOS) and where playback will land.
-        engines = f"Engines: playback={_playback_engine()}, queue={_queue_engine()}"
-        perms = "\n".join(macperms.report_lines(capabilities.current(), "your MCP client app"))
-        perms = f"\n{perms}\n" if perms else ""
-        return f"{body}\nMode: {mode}\n{engines}\nWrites: {write_rail}\n{perms}\n{nxt}"
-
-    if action in ("signin", "login"):
-        if not capabilities.current().web:
-            return "Error: " + capabilities.denied_message("Signing in through a browser", "web")
-        # macOS default: harvest the token from a signed-in Safari (zero-install) —
-        # the same default as the CLI `login`. Only fall back to Chrome (with
-        # guidance), and only try Chrome at all when Playwright is actually present.
-        if APPLESCRIPT_AVAILABLE:
-            from . import safari
-            from .auth import save_user_token
-
-            try:
-                ok, res = safari.media_user_token()
-            except Exception as exc:  # noqa: BLE001
-                ok, res = False, redaction.safe_text(exc)
-            if ok:
-                save_user_token(res)
-                return (
-                    "✓ Signed in via Safari — no Chrome needed. Playback uses Music.app; "
-                    "for the cross-platform Chrome web player, "
-                    "`uvx --with 'applemusic-mcp[browser]' applemusic-mcp serve` in your MCP client's command (or `pip install 'applemusic-mcp[browser]'`)."
-                )
-            from . import browser
-
-            if not browser.is_available():
-                return (
-                    f"{res}\n\nTo finish on macOS without Chrome: enable Safari → Settings → "
-                    'Advanced → "Show features for web developers", then Develop → "Allow '
-                    'JavaScript from Apple Events", sign into Apple Music at music.apple.com '
-                    "in Safari, and ask me to sign in again. Or install the Chrome web "
-                    "player: `uvx --with 'applemusic-mcp[browser]' applemusic-mcp serve` in your MCP client's command (or `pip install 'applemusic-mcp[browser]'`), then ask again."
-                )
-            # Chrome/Playwright is installed — fall through to the Chrome flow.
-
-        from . import browser
-
-        try:
-            ok, msg = browser.signin_interactive()
-        except Exception as exc:  # noqa: BLE001
-            return f"Error: {redaction.safe_text(exc)}"
-        if ok:
-            return f"✓ {msg}"
-        if msg == "still-waiting":
-            return (
-                "A Chrome window is open on music.apple.com — finish signing in "
-                "(Apple ID + 2FA), then run config(action='signin') again and I'll capture "
-                "your session."
-            )
-        return (
-            f"Error: {msg}\n\nBrowser sign-in needs Google Chrome installed (for "
-            "full-length playback) and a desktop session — not a headless server. "
-            "The browser engine downloads itself automatically on first use."
-        )
-
-    if action == "logout":
-        if not confirm:
-            return (
-                "This signs you out: it clears your saved Apple Music user token (your "
-                "library and playlists are untouched, and so is a browser profile left by "
-                "an older version). This version has no way to sign back in. To proceed, "
-                "call config(action='logout', confirm=True)."
-            )
-        removed, failed = _clear_credentials("music_user_token", "harvested_token")
-        audit_log.log_action("logout", {"removed": removed, "failed": failed})
-        if failed:
-            return (
-                f"⚠️ Partly signed out — couldn't clear {', '.join(failed)} "
-                "(keychain may be locked). Unlock it and try again."
-            )
-        return (
-            "✓ Signed out — user token cleared. A browser profile left by an older version "
-            "is not touched."
-        )
-
-    if action == "reset":
-        if not confirm:
-            return (
-                "This wipes ALL saved credentials: developer token, config.json, user token "
-                "and web token. Your .p8 key file is left in place, and so is a browser "
-                "profile left by an older version. To proceed, call "
-                "config(action='reset', confirm=True)."
-            )
-        removed, failed = _clear_credentials(
-            "developer_token", "music_user_token", "harvested_token"
-        )
-        # config.json is plain config (team_id/key_id/prefs), not a keychain secret.
-        try:
-            if paths.Folder(get_config_dir()).unlink("config.json"):
-                removed.append("config.json")
-        except OSError:
-            failed.append("config.json")
-        audit_log.log_action("reset", {"removed": removed, "failed": failed})
-        if failed:
-            return (
-                f"⚠️ Partial reset — couldn't clear {', '.join(failed)} "
-                "(keychain may be locked). Unlock it and try again."
-            )
-        return (
-            "✓ Reset complete. To use the Apple Music catalog again, set up an Apple "
-            "Developer token with `applemusic-mcp login --dev`."
-        )
-
-    return f"Unknown action: {action}. Use: status, signin, logout, reset"
+            nxt = "⚠️ Not ready: see API Connection above."
+    else:
+        nxt = f"⚠️ Not signed in yet. {_credentials_needed()}"
+    # Show the engines `mode` resolves to, so the user can see what auto picks
+    # (e.g. playback=native, queue=safari on macOS) and where playback will land.
+    engines = f"Engines: playback={_playback_engine()}, queue={_queue_engine()}"
+    perms = "\n".join(macperms.report_lines(capabilities.current(), "your MCP client app"))
+    perms = f"\n{perms}\n" if perms else ""
+    return f"{body}\nMode: {mode}\n{engines}\nWrites: {write_rail}\n{perms}\n{nxt}"
 
 
 # =============================================================================
@@ -10955,7 +10727,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
 # =============================================================================
 # The personal playback queue is MusicKit-instance state (no REST endpoint), so
 # these route through the browser engine that drives the web player's MusicKit.
-# Cross-platform; needs a signed-in browser session (`applemusic-mcp login`).
+# Cross-platform; needs a signed-in browser session.
 
 
 def _queue_resolve_catalog_id(track: str, artist: str = "") -> Optional[str]:
@@ -11163,7 +10935,7 @@ def queue(
 _PLAYBACK_NEEDS_BROWSER = (
     "Native (Music.app) playback needs macOS, and this host isn't macOS. "
     'Set the web engine — config(action="set-pref", preference="mode", string_value="web") '
-    "— and run `applemusic-mcp login`, or pass engine='web' for this one call."
+    "or pass engine='web' for this one call."
 )
 
 
@@ -11204,7 +10976,7 @@ def playback(
     Chrome off-mac), or 'auto'. control/now_playing follow whichever engine is
     actively playing (so after a Safari queue, pause/next reach Safari). Safari needs
     a signed-in Safari + "Allow JavaScript from Apple Events"; Chrome needs a
-    signed-in Chrome (`applemusic-mcp login`) + a desktop session. reveal and airplay
+    signed-in Chrome + a desktop session. reveal and airplay
     are macOS-only. For the Up Next queue, use the separate `queue` tool.
     Actions: play, control, now_playing, settings, reveal, airplay."""
     action = action.lower().strip().replace("-", "_")
@@ -11390,7 +11162,7 @@ def _catalog_song_name(song_id: str) -> str:
     matching). Returns "" if the lookup fails — callers treat that as
     'no name hint' and fall back to the highlighted-row strategy."""
     try:
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{get_storefront()}/songs/{song_id}",
             headers=get_headers(),
             timeout=REQUEST_TIMEOUT,
@@ -11419,7 +11191,7 @@ def _convert_song_url_to_album(url: str) -> Optional[str]:
     try:
         headers = get_headers()
         sf = get_storefront()
-        response = requests.get(
+        response = apple_api.get(
             f"{BASE_URL}/catalog/{sf}/songs/{song_id}",
             headers=headers,
             params={"include": "albums"},
@@ -11536,7 +11308,7 @@ def _catalog_miss_play(name: str, artist: str, url: str, reveal: bool) -> str:
         + (
             "or play in the web player: set mode=web, or pass engine='web' for this call."
             if has_user_token()
-            else "or run `login` to play in the web player (needs an Apple Music subscription)."
+            else "or open its link in a browser (needs an Apple Music subscription)."
         )
     )
 
@@ -11557,7 +11329,7 @@ def _library_playlist_for_link(url: str) -> Optional[str]:
     try:
         headers = get_headers()
         if wanted.startswith("p."):
-            r = requests.get(
+            r = apple_api.get(
                 f"{BASE_URL}/me/library/playlists/{wanted}",
                 headers=headers,
                 timeout=REQUEST_TIMEOUT,
@@ -11567,7 +11339,7 @@ def _library_playlist_for_link(url: str) -> Optional[str]:
         else:
             match, offset = [], 0
             while True:
-                r = requests.get(
+                r = apple_api.get(
                     f"{BASE_URL}/me/library/playlists",
                     headers=headers,
                     params={"limit": 100, "offset": offset},
@@ -11698,7 +11470,7 @@ def _playback_play(
             )
         try:
             headers = get_headers()
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/catalog/{get_storefront()}/search",
                 headers=headers,
                 params={"term": f"{album} {artist}".strip(), "types": "albums", "limit": 5},
@@ -11783,7 +11555,7 @@ def _playback_play(
         catalog_id = r.value
         try:
             headers = get_headers()
-            response = requests.get(
+            response = apple_api.get(
                 f"{BASE_URL}/catalog/{get_storefront()}/songs/{catalog_id}",
                 headers=headers,
                 timeout=REQUEST_TIMEOUT,
@@ -12513,7 +12285,8 @@ def main():
         )
     apply_level(mcp)
     describe_tools(mcp)
-    mcp.run()
+    with developer_token_lifetime():  # it ends with the server
+        mcp.run()
 
 
 if __name__ == "__main__":

@@ -1,212 +1,199 @@
 """Command-line interface for the Apple Music MCP server.
 
-Five verbs, no ceremony:
+    applemusic-mcp serve              run the MCP server (your client calls this)
+    applemusic-mcp import-key FILE    store your MusicKit private key in the keychain
+    applemusic-mcp login              sign in, for your own library (not available yet)
+    applemusic-mcp logout             remove the sign-in (switch accounts)
+    applemusic-mcp status             show what the server may reach
+    applemusic-mcp reset              remove every stored credential and config.json
 
-    applemusic-mcp serve            run the MCP server (your client calls this)
-    applemusic-mcp login --dev      set up an Apple Developer token (.p8)
-    applemusic-mcp logout           forget the saved user token
-    applemusic-mcp status           show what the server may reach
-    applemusic-mcp reset --force    wipe all credentials
-
-Signing in through a browser is disabled in this version (ADR 0003), so `login`
-without `--dev` only says so.
+Only this command line saves or deletes credentials. The server just reads them.
 """
 
 import argparse
-import json
 import sys
+from collections.abc import Callable
+from pathlib import Path
 from typing import Optional, TextIO
 
-from . import access_report, capabilities, paths, redaction
-from .auth import (
-    get_config_dir,
-    generate_developer_token,
-    run_auth_server,
+from . import access_report, auth, capabilities, paths, redaction, sign_in
+from .auth import get_config_dir
+from .credential_store import KINDS, PRIVATE_KEY, USER_TOKEN, StoreError, get_store
+
+_LABELS = {PRIVATE_KEY: "MusicKit private key", USER_TOKEN: "Music User Token"}
+
+# Deleting an item here does not make it invalid: only Apple can do that.
+_REVOKE = {
+    PRIVATE_KEY: "The private key: Apple Developer account, Keys, select the key, Revoke.",
+    USER_TOKEN: f"The sign-in: {sign_in.REVOKE}",
+}
+_RUNNING_SERVER = (
+    "A server that is already running can use its current developer token for up to one hour. "
+    "Restart it to stop that now."
 )
 
+_MAX_KEY_BYTES = 65_536  # a .p8 file is a few hundred bytes
 
-def cmd_login(args):
-    """Sign in. On macOS the default is the Safari token harvest (no Chrome / no
-    Playwright); pass `--chrome` for the Chrome web player instead, or `--dev` for
-    the Apple Developer token flow. Off macOS, the Chrome web flow is the default
-    (it's the only path there)."""
-    if args.dev:
-        return _login_dev(args)
+
+def cmd_import_key(args: argparse.Namespace) -> int:
+    """Check a MusicKit private key and store it in the login keychain."""
+    from_stdin = args.path == "-"
+    if from_stdin and sys.stdin.isatty():
+        # Typed here, the key would stay visible in the terminal.
+        print("Error: with `-`, pipe the key in. Otherwise pass the path of the .p8 file.")
+        return 1
+    if from_stdin and not (args.team_id and args.key_id):
+        print("Error: with `-`, --team-id and --key-id are both required.")
+        return 1
 
     try:
-        # Before a browser module is imported, on every system and for every flag.
-        capabilities.require("web", "Signing in through a browser")
-    except (capabilities.CapabilityDenied, ValueError) as e:
+        if from_stdin:
+            data = sys.stdin.buffer.read(_MAX_KEY_BYTES + 1)
+        else:
+            with open(Path(args.path).expanduser(), "rb") as f:
+                data = f.read(_MAX_KEY_BYTES + 1)
+    except OSError as e:
+        print(f"Error: the key file cannot be read ({e.strerror}).")
+        return 1
+    if len(data) > _MAX_KEY_BYTES:
+        print("Error: this file is too large to be a MusicKit private key.")
+        return 1
+
+    team_id = args.team_id or input("  Team ID: ")
+    key_id = args.key_id or input("  Key ID: ")
+    try:
+        # Bytes that are not text cannot be a key: the check on the key says so.
+        auth.import_private_key(data.decode("ascii", "replace"), team_id, key_id)
+        # A new key means a new developer token too: prove that one can be made.
+        auth.get_developer_token()
+    except (StoreError, ValueError) as e:
         print(f"Error: {e}")
-        print("For the Apple Music catalog, set up a developer token: applemusic-mcp login --dev")
         return 1
 
-    import platform
-
-    is_mac = platform.system() == "Darwin"
-    # Explicit --safari always routes to the Safari harvest (which rejects non-macOS
-    # with a clear message rather than silently using Chrome).
-    if getattr(args, "safari", False):
-        return _login_safari()
-    want_chrome = getattr(args, "chrome", False)
-    # macOS default = Safari (zero-install, no Chrome). --chrome opts into Chrome.
-    # Off macOS = Chrome (Playwright ships there; it's the only path).
-    if is_mac and not want_chrome:
-        return _login_safari()
-    return _login_chrome(is_mac=is_mac)
-
-
-def _login_chrome(is_mac: bool = False):
-    """Chrome web-player sign-in (Playwright). The off-mac default; on macOS it's
-    opt-in via --chrome and needs the `browser` extra installed."""
-    from .browser import _cli_signin, _profile_in_use, is_available
-
-    # On macOS Playwright is an optional extra — guide instead of a cryptic failure.
-    if is_mac and not is_available():
-        print(
-            "Chrome sign-in needs Playwright, which macOS doesn't install by default.\n"
-            "  • Zero-install instead:  applemusic-mcp login --safari\n"
-            "  • Or with Chrome support:  uvx --with 'applemusic-mcp[browser]' applemusic-mcp login --chrome\n"
-            "    (pip users: pip install 'applemusic-mcp[browser]', then re-run)"
-        )
-        return 1
-
-    # Fail fast rather than fighting a running MCP server for the Chrome profile
-    # (which orphans windows and kills the server's browser context).
-    if _profile_in_use():
-        print(
-            "The MCP server appears to be running and using the browser profile.\n"
-            "Sign in through the server instead — ask your assistant to run the Apple\n"
-            "Music sign-in (it'll open the player window) — or stop the server first,\n"
-            "then re-run `applemusic-mcp login --chrome`.",
-            flush=True,
-        )
-        return 1
-    return _cli_signin()
+    print("Private key stored in the login keychain.")
+    if from_stdin:
+        print("If a copy of the key is still on disk, delete it by hand.")
+    else:
+        print(f"The original file is still on disk: {args.path}")
+        print("Delete it by hand and empty the Trash.")
+    print("Think of copies in backups and synced folders too.")
+    print("Use a key made only for this tool, with only the media service enabled.")
+    print("If it replaces another key, revoke the old one in your Apple Developer account.")
+    if sign_in.AVAILABLE:
+        print("Next, for your own library: applemusic-mcp login")
+    return 0
 
 
-def _login_safari():
-    """macOS default: harvest the media-user-token from a signed-in Safari (no
-    Chrome / no Playwright). The developer token is fetched tokenlessly on demand,
-    so this alone is a complete sign-in. On failure, spell out the (security-
-    sensitive) one-time Safari setting and the alternatives."""
-    import platform
-
-    if platform.system() != "Darwin":
-        print("--safari is macOS-only. Use `applemusic-mcp login --chrome` instead.")
-        return 1
-    from . import safari
-    from .auth import save_user_token
-
-    print("Reading your Apple Music session from Safari…")
-    ok, res = safari.media_user_token()
-    if not ok and res == safari.NOT_SIGNED_IN:
-        shown, why = safari.show_sign_in()
-        if not shown:
-            print(f"{res}\nCouldn't bring Safari forward to sign in: {why}")
+@redaction.operation()
+def cmd_login(args: argparse.Namespace) -> int:
+    """Sign in through a page served by this process, and store the user token."""
+    for name, instead in (
+        ("safari", "`applemusic-mcp login`"),
+        ("chrome", "`applemusic-mcp login`"),
+        ("dev", "`applemusic-mcp import-key`, then `applemusic-mcp login`"),
+    ):
+        if getattr(args, name, False):
+            print(f"Error: --{name} is not available in this version. It is replaced by {instead}.")
             return 1
-        print("Sign in to Apple Music in Safari (the music.apple.com tab is in front).")
-        print("Waiting up to 5 minutes; this finishes on its own once you're in. Ctrl-C stops.")
+    if args.port is not None:
+        print("Error: --port is not available in this version. The page uses a random free port.")
+        return 1
+    if not sign_in.AVAILABLE:  # before anything else: no keychain, no token, no port
+        print("Error: signing in is not available in this version yet.")
+        print("Everything that does not need your own Apple Music library keeps working.")
+        return 1
+    try:
+        sign_in.run()
+    except (StoreError, ValueError, OSError) as e:
+        print(f"Error: {redaction.safe_text(e)}")
+        return 1
+    return 0
+
+
+def _delete_items(kinds: tuple[str, ...]) -> tuple[list[str], bool]:
+    """Try every item, whatever happens to the others.
+
+    Returns:
+        The kinds that were deleted, and whether nothing is left.
+    """
+    deleted, clean = [], True
+    for kind in kinds:
         try:
-            ok, res = safari.wait_for_sign_in()
-        except KeyboardInterrupt:
-            print("\nStopped waiting. Run `applemusic-mcp login` again once you've signed in.")
-            return 1
-    if ok:
-        save_user_token(res)
-        print("Signed in via Safari — no Chrome needed (the developer token is fetched")
-        print("automatically). Playback uses Music.app on macOS. For the cross-platform")
-        print("web player, start the server in your MCP client with")
-        print("`uvx --with 'applemusic-mcp[browser]' applemusic-mcp serve`")
-        print("(or `pip install 'applemusic-mcp[browser]'`) and set mode=web.")
-        return 0
-
-    print(res)  # the specific reason (setting off / not signed in)
-    print()
-    print("To finish signing in, pick whichever you prefer:")
-    print('  1) Easiest, no Chrome — in Safari turn on Settings → Advanced → "Show')
-    print('     features for web developers", then the Develop menu → "Allow JavaScript')
-    print("     from Apple Events\", make sure you're signed into Apple Music at")
-    print("     music.apple.com, and re-run `applemusic-mcp login`.")
-    print("     (That setting only lets this tool read ONE cookie — your Apple Music")
-    print("     token — from your own signed-in Safari. It reads nothing else, and you")
-    print("     can turn it back off afterward.)")
-    print("  2) No browser at all — Apple Developer token:  applemusic-mcp login --dev")
-    print("  3) Use Chrome —  uvx --with 'applemusic-mcp[browser]' applemusic-mcp login --chrome")
-    print("     (pip users: pip install 'applemusic-mcp[browser]',")
-    print("     then applemusic-mcp login --chrome)")
-    return 1
+            if get_store().delete(kind):
+                deleted.append(kind)
+                print(f"{_LABELS[kind]}: deleted")
+            else:
+                print(f"{_LABELS[kind]}: none stored")
+        except StoreError as e:
+            clean = False
+            print(f"{_LABELS[kind]}: NOT deleted. {e}")
+    auth.forget_developer_token()
+    return deleted, clean
 
 
-def _browser_routes() -> bool:
-    """Whether the browser routes are on. Unusable settings count as off."""
-    try:
-        return capabilities.current().web
-    except ValueError:
-        return False
-
-
-def _login_dev(args):
-    """Guided Apple Developer token setup: ensure config.json, generate the
-    developer token, then authorize for a user token where the browser routes are
-    enabled. Prompts for anything missing."""
-    config_dir = get_config_dir()
-    config_file = config_dir / "config.json"
-
-    if not config_file.exists():
-        print("Apple Developer setup (one time). From your MusicKit key:")
-        team_id = args.team_id or input("  Team ID: ").strip()
-        key_id = args.key_id or input("  Key ID: ").strip()
-        key_path = args.key_path or input("  Path to .p8 key: ").strip()
-        if not (team_id and key_id and key_path):
-            print("Error: team ID, key ID, and .p8 path are all required.")
-            return 1
-        # Created here if it is missing, so that a full reset recognizes it as ours.
-        folder = paths.Folder(paths.ensure_root(config_dir, "config"))
-        settings = {"team_id": team_id, "key_id": key_id, "private_key_path": key_path}
-        folder.write(config_file.name, json.dumps(settings, indent=2))
-        print(f"Wrote {config_file}")
-
-    try:
-        generate_developer_token(expiry_days=args.days)
-        print("Developer token generated.")
-    except FileNotFoundError as e:
-        print(f"Error: {e}")
-        return 1
-    except Exception as e:
-        print(f"Error generating token: {e}")
-        return 1
-
-    if not _browser_routes():
-        print("The Apple Music catalog can now be read at level api.")
-        print("Your account data can't: signing in through a browser is disabled in this version.")
-        return 0
-    token = run_auth_server(port=args.port)
-    return 0 if token else 1
-
-
-def _forget(*keys: str) -> list[str]:
-    """Delete saved credentials and return the ones that are still there."""
-    from .auth import secret_delete
-
-    return [key for key in keys if secret_delete(key) is False]
+def _print_revocation(kinds: list[str]) -> None:
+    if not kinds:
+        return
+    print("\nDeleted here is not revoked with Apple. To revoke:")
+    for kind in kinds:
+        print(f"  - {_REVOKE[kind]}")
+    print(_RUNNING_SERVER)
 
 
 # Printed by logout and plain reset, which used to delete the profile.
 _PROFILE_NOTE = "A browser profile left by an older version is not touched."
 
 
-def cmd_logout(args):
-    """Sign out: clear the saved user token. Leaves any developer token in place."""
-    if kept := _forget("music_user_token", "harvested_token"):
-        print(f"Error: couldn't clear {', '.join(kept)}. Unlock the keychain and try again.")
-        return 1
-    print(f"Signed out: the saved user token is cleared. {_PROFILE_NOTE}")
-    return 0
+def cmd_logout(args: argparse.Namespace) -> int:
+    """Remove the Music User Token. The private key stays."""
+    deleted, clean = _delete_items((USER_TOKEN,))
+    _print_revocation(deleted)
+    if clean:
+        print(f"\nSigned out. {_PROFILE_NOTE}")
+    return 0 if clean else 1
+
+
+def _confirmed(args: argparse.Namespace) -> bool:
+    if args.force:
+        return True
+    if not sys.stdin.isatty():
+        print("Nothing was changed. Re-run with --force to proceed.")
+        return False
+    if input("Type yes to proceed: ").strip().lower() == "yes":
+        return True
+    print("Nothing was changed.")
+    return False
 
 
 # Typed in full: a "y" out of habit must not delete a signing key.
 _FULL_RESET_PHRASE = "delete all applemusic-mcp data"
+
+
+_KEYCHAIN_KEPT = (
+    "The configuration directory does not exist, so the keychain is not read or changed. A\n"
+    "private key or a sign-in stored there stays. To delete them: `applemusic-mcp reset`,\n"
+    "which asks first."
+)
+
+
+def _delete_all_items() -> None:
+    """Delete both keychain items for ``reset --all``, before any directory.
+
+    Raises:
+        IncompleteReset: An item is still there. The directories must stay, so that
+            the same command can be repeated.
+    """
+    from . import full_reset
+
+    deleted: list[str] = []
+    for kind in KINDS:
+        done, clean = _delete_items((kind,))
+        deleted += done
+        if not clean:
+            _print_revocation(deleted)
+            raise full_reset.IncompleteReset(f"the {_LABELS[kind]} is still in the keychain")
+    # Now, not at the end: what follows can still fail, and these are already gone.
+    _print_revocation(deleted)
 
 
 def _full_reset() -> int:
@@ -217,7 +204,6 @@ def _full_reset() -> int:
         started and could not finish.
     """
     from . import browser, destructive, full_reset
-    from .auth import keychain_delete
 
     def refuse(reason: str) -> int:
         destructive.log_refusal()
@@ -238,9 +224,17 @@ def _full_reset() -> int:
             print("This deletes these directories and everything in them:")
             for target in targets:
                 print(f"  {target.path}")
-            print("Your sign-ins, the browser session, the cache, exports, snapshots and activity")
+            print("The settings, the browser session, the cache, exports, snapshots and activity")
             print("log are lost, and so is every .p8 key in there. Apple lets you download a key")
             print("only once. This cannot be undone.")
+            # The keychain items go only with the directory that shows, with its marker,
+            # that this reset is about the installation they belong to.
+            with_keychain = any(target.role == "config" for target in targets)
+            if with_keychain:
+                print("It also deletes the MusicKit private key and the Music User Token from the")
+                print("keychain. That may be the ONLY copy of the private key.")
+            else:
+                print(_KEYCHAIN_KEPT)
             answer = input(f"Type '{_FULL_RESET_PHRASE}' to go on: ")
             if answer != _FULL_RESET_PHRASE:
                 return refuse("not confirmed")
@@ -249,13 +243,14 @@ def _full_reset() -> int:
             started = True
             # Only the engine: clear_session would look the profile up again by its path.
             browser._engine.shutdown()
-            # The keychain belongs to the sign-ins, so it goes only with their directory.
-            if any(target.role == "config" for target in targets):
-                for key in full_reset.SECRET_KEYS:
-                    if not keychain_delete(key):
-                        raise full_reset.IncompleteReset(f"the keychain still holds {key}")
+            if with_keychain:
+                _delete_all_items()
             for target in targets:
                 full_reset.remove(target)
+    except full_reset.NoTargets as exc:
+        code = refuse(str(exc))
+        print(_KEYCHAIN_KEPT)
+        return code
     except full_reset.UnsafeTarget as exc:
         return refuse(str(exc))
     except (EOFError, KeyboardInterrupt):
@@ -272,8 +267,11 @@ def _full_reset() -> int:
         print("Nothing is retried. Check the directories listed above by hand.")
         return 2
 
-    print("Full reset complete — all applemusic-mcp state removed (including your .p8).")
-    print("Run `applemusic-mcp login` to start fresh.")
+    if with_keychain:
+        print("\nFull reset complete: all applemusic-mcp state is removed.")
+    else:
+        print("The directories are deleted. The reset did not include the keychain.")
+        print(_KEYCHAIN_KEPT)
     return 0
 
 
@@ -284,41 +282,47 @@ def _is_terminal(stream: Optional[TextIO]) -> bool:
         return False
 
 
-def cmd_reset(args):
-    """Wipe ALL credentials (developer token, config.json, user/web tokens). The
-    .p8 key file is left in place — unless --all, a full uninstall that deletes
-    the whole state directories, the key included (see ``full_reset``)."""
+def cmd_reset(args: argparse.Namespace) -> int:
+    """Remove every stored credential and config.json, after confirmation.
+
+    With ``--all`` it is a full uninstall that also removes every state directory.
+    That one needs ``--force`` and, besides, a phrase typed at a terminal."""
     full = getattr(args, "all", False)
     if full and args.force:
         return _full_reset()
-    if not args.force:
-        if full:
-            print("--all is a FULL UNINSTALL: it deletes every applemusic-mcp state directory —")
-            print("credentials AND your .p8 key, the browser profile, and the cache/exports:")
-            for d in paths.all_state_dirs():
-                print(f"  {d}")
-            print("It asks you to type a sentence first. If one of them was not created by this")
-            print("version, or holds anything else, nothing is deleted.")
-        else:
-            print("This removes the developer token, config.json and the user/web tokens (your")
-            print(".p8 key file is kept). " + _PROFILE_NOTE)
-        print("Re-run with --force to proceed.")
+    if full:
+        print("--all is a FULL UNINSTALL: it deletes every applemusic-mcp directory, with any .p8")
+        print("key in there, and the credentials in the keychain:")
+        for d in paths.all_state_dirs():
+            print(f"  {d}")
+        print("If one of them was not created by this version, or holds anything else, nothing is")
+        print("deleted. Without the configuration directory, the keychain is left alone.")
+        print(
+            "Nothing was changed. Re-run with --force to proceed. It asks you to type a sentence."
+        )
         return 1
 
-    if kept := _forget("developer_token", "music_user_token", "harvested_token"):
-        print(f"Error: couldn't clear {', '.join(kept)}. Unlock the keychain and try again.")
+    print("This deletes the MusicKit private key and the Music User Token from the keychain.")
+    print("If you deleted the .p8 file, this may be the ONLY copy of the private key.")
+    print(f"It also deletes config.json, with your preferences. {_PROFILE_NOTE}")
+    if not _confirmed(args):
         return 1
 
+    deleted, clean = _delete_items(KINDS)
+    _print_revocation(deleted)
+    if not clean:
+        print("\nReset INCOMPLETE: see the items above that were not deleted. config.json stays.")
+        return 1
     paths.Folder(get_config_dir()).unlink("config.json")
-    print("Reset complete. Set up a developer token again with `applemusic-mcp login --dev`.")
-    print(_PROFILE_NOTE)
+    print("\nReset complete.")
     return 0
 
 
 def cmd_status(args):
     """Show what a server started with these settings may reach, and why not more.
 
-    Reads the settings and the stored files only: no request, no app, no prompt."""
+    Reads the settings and, if the level can use a credential, the login keychain:
+    no request, no app, no prompt."""
     print("Apple Music MCP status")
     print("=" * 40)
     print(f"Config: {redaction.display_path(paths.config_dir())}")
@@ -350,6 +354,30 @@ def cmd_serve(args):
     main()
 
 
+def _run(command: Callable[[argparse.Namespace], int], args: argparse.Namespace) -> int:
+    """Run one command, and report an unexpected error without its traceback.
+
+    Not for ``serve``: a credential is known for as long as this runs, and a server
+    must forget it after each tool call.
+
+    Args:
+        command: The function of the command.
+        args: Its arguments.
+
+    Returns:
+        The exit code.
+    """
+    with auth.developer_token_lifetime(), redaction.operation():
+        try:
+            return command(args)
+        except KeyboardInterrupt:
+            code, text = 130, "Stopped."
+        except Exception as e:  # noqa: BLE001 - its text, or that of its cause, may hold a token
+            code, text = 1, f"Error: unexpected {type(e).__name__}: {redaction.safe_text(e)}"
+    print(text, file=sys.stderr)
+    return code
+
+
 def main():
     """CLI entry point."""
     parser = argparse.ArgumentParser(description="MCP server for Apple Music")
@@ -365,44 +393,34 @@ def main():
     # Still parsed, so that an old client config gets the reason and not a usage error.
     serve.add_argument("--allow-ui", action="store_true", help=argparse.SUPPRESS)
 
-    login = sub.add_parser("login", help="Set up an Apple Developer token (--dev)")
-    login.add_argument("--dev", action="store_true", help="Apple Developer token flow (.p8)")
-    login.add_argument(
-        "--safari",
-        action="store_true",
-        help=argparse.SUPPRESS,  # disabled: answered with the reason
+    import_key = sub.add_parser(
+        "import-key", help="Store your MusicKit private key (.p8) in the login keychain"
     )
-    login.add_argument(
-        "--chrome",
-        action="store_true",
-        help=argparse.SUPPRESS,  # disabled: answered with the reason
-    )
-    login.add_argument("--team-id", dest="team_id", help="Apple Developer Team ID (with --dev)")
-    login.add_argument("--key-id", dest="key_id", help="MusicKit Key ID (with --dev)")
-    login.add_argument(
-        "--key-path", dest="key_path", help="The .p8 key, in the config folder (with --dev)"
-    )
-    login.add_argument("--days", type=int, default=180, help="Token validity in days (max 180)")
-    login.add_argument("--port", type=int, default=8765, help=argparse.SUPPRESS)
+    import_key.add_argument("path", help="Path of the .p8 file, or - to read standard input")
+    import_key.add_argument("--team-id", dest="team_id", help="Apple Developer Team ID")
+    import_key.add_argument("--key-id", dest="key_id", help="MusicKit Key ID")
 
+    login = sub.add_parser("login", help="Sign in, for your own library (not available yet)")
     # `signin` stays as a hidden alias for the heavily-documented old name.
-    signin = sub.add_parser("signin")
-    signin.add_argument("--dev", action="store_true")
-    signin.add_argument("--team-id", dest="team_id")
-    signin.add_argument("--key-id", dest="key_id")
-    signin.add_argument("--key-path", dest="key_path")
-    signin.add_argument("--days", type=int, default=180)
-    signin.add_argument("--port", type=int, default=8765)
+    for command in (login, sub.add_parser("signin")):
+        # Still parsed, so that old instructions get an answer that says what to do.
+        for old in ("--dev", "--safari", "--chrome"):
+            command.add_argument(old, action="store_true", help=argparse.SUPPRESS)
+        command.add_argument("--port", help=argparse.SUPPRESS)
 
-    sub.add_parser("logout", help="Forget the saved user token")
+    sub.add_parser("logout", help="Remove the sign-in (switch accounts)")
     sub.add_parser("status", help="Show what the server may reach")
-    reset = sub.add_parser("reset", help="Wipe all credentials (keeps your .p8 key file)")
-    reset.add_argument("--force", action="store_true", help="Confirm the wipe")
+    reset = sub.add_parser("reset", help="Remove every stored credential, private key included")
+    reset.add_argument(
+        "--force",
+        action="store_true",
+        help="Do not ask for confirmation. With --all: required, and it still asks",
+    )
     reset.add_argument(
         "--all",
         action="store_true",
         dest="all",
-        help="Full uninstall: delete the state directories (incl. .p8, browser profile, cache)",
+        help="Full uninstall: delete the state directories too (config, browser profile, cache)",
     )
 
     args = parser.parse_args()
@@ -410,7 +428,7 @@ def main():
     if args.command == "reset" and args.all and args.force:
         # Before ``pin``, which makes a folder private: the full reset must see the
         # folders as they are. It reads their paths once and checks them itself.
-        sys.exit(cmd_reset(args))
+        sys.exit(_run(cmd_reset, args))
 
     try:
         paths.pin()  # one answer to "which folders" for the whole run
@@ -421,14 +439,16 @@ def main():
         print(f"applemusic-mcp: {e}", file=sys.stderr)
         sys.exit(2)
 
-    if args.command in ("login", "signin"):
-        sys.exit(cmd_login(args))
+    if args.command == "import-key":
+        sys.exit(_run(cmd_import_key, args))
+    elif args.command in ("login", "signin"):
+        sys.exit(_run(cmd_login, args))
     elif args.command == "logout":
-        sys.exit(cmd_logout(args))
+        sys.exit(_run(cmd_logout, args))
     elif args.command == "status":
-        sys.exit(cmd_status(args))
+        sys.exit(_run(cmd_status, args))
     elif args.command == "reset":
-        sys.exit(cmd_reset(args))
+        sys.exit(_run(cmd_reset, args))
     elif args.command == "serve":
         cmd_serve(args)
     else:

@@ -1,7 +1,6 @@
 """Shared test fixtures."""
 
 import ipaddress
-import json
 import os
 import socket
 import subprocess
@@ -9,6 +8,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 import requests
+
+from .fake_keychain import FakeKeychain
 
 _real_popen_init = subprocess.Popen.__init__
 _real_socket_connect = socket.socket.connect
@@ -103,11 +104,13 @@ def _block_external_network(request):
 @pytest.fixture
 def api_unreachable(monkeypatch):
     """Every API read fails the way it does offline."""
+    from applemusic_mcp import apple_api
 
     def _offline(url, *args, **kwargs):
         raise requests.ConnectionError(f"offline test: {url}")
 
     monkeypatch.setattr(requests, "get", _offline)
+    monkeypatch.setattr(apple_api, "get", _offline)
 
 
 @pytest.fixture(autouse=True)
@@ -122,7 +125,7 @@ def _unrestricted_level(monkeypatch):
     So these tests say nothing about what production may reach. Tests about that
     take ``production_level``, which undoes all of it. It also keeps a level
     exported in the developer's shell out of the suite."""
-    from applemusic_mcp import amp_api, auth, capabilities, paths, server
+    from applemusic_mcp import amp_api, apple_api, capabilities, paths, server
 
     monkeypatch.delenv("APPLEMUSIC_LEVEL", raising=False)
     monkeypatch.delenv("APPLEMUSIC_ALLOW_UI", raising=False)
@@ -132,9 +135,9 @@ def _unrestricted_level(monkeypatch):
     )
     monkeypatch.setattr(capabilities, "_frozen", record)
     monkeypatch.setattr(paths, "_pinned", None)
-    for module in (server, amp_api, auth):
+    for module in (server, amp_api, apple_api):
         monkeypatch.setattr(module, "requests", requests)
-    # The files of a test hold no credentials; its fakes stand for a full set.
+    # The keychain of a test starts empty; its fakes stand for a full set.
     monkeypatch.setattr(server, "official_tier", lambda: 2)
     # ``server.main`` and the guard tests wrap these for the whole process.
     monkeypatch.setattr(requests.Session, "request", requests.Session.request)
@@ -147,9 +150,9 @@ def production_level(_unrestricted_level, monkeypatch):
 
     Returns a function that starts "a new process" with a level: it freezes the
     settings again, through the same call the server makes."""
-    from applemusic_mcp import amp_api, auth, capabilities, server, transport
+    from applemusic_mcp import amp_api, apple_api, auth, capabilities, server, transport
 
-    for module in (server, amp_api, auth):
+    for module in (server, amp_api, apple_api):
         monkeypatch.setattr(module, "requests", transport)
     monkeypatch.setattr(server, "official_tier", auth.official_tier)
     monkeypatch.setattr(capabilities, "_frozen", None)
@@ -229,11 +232,6 @@ def _isolate_browser_profile(request, tmp_path, monkeypatch):
     yield
 
 
-# Tests use file-based token storage (not the OS keychain) for determinism and so
-# the fixtures that write token JSON files keep working. The keychain path is
-# exercised explicitly in test_auth.py.
-os.environ.setdefault("APPLEMUSIC_NO_KEYRING", "1")
-
 # Redirect ALL persistent state (config / Chrome profile / cache / exports) to a
 # throwaway home for the whole session, BEFORE importing any applemusic_mcp module
 # (the path roots are read at import). This is the filesystem analogue of the
@@ -251,17 +249,63 @@ from applemusic_mcp import applescript as asc
 from applemusic_mcp import audit_log
 
 
-# Never hit Apple's network to harvest a web token during tests. amp-api's
-# resolve_web_token() harvests when nothing is cached; stub the harvest (the
-# network boundary) so the real resolver logic still runs but offline. Tests that
-# need the real harvest (test_harvest) restore it; tests that control harvesting
-# monkeypatch it per-test, which overrides this.
+@pytest.fixture
+def keychain():
+    """The in-memory keychain behind the credential store of this test."""
+    return FakeKeychain()
+
+
 @pytest.fixture(autouse=True)
-def _stub_web_token_harvest():
+def _credentials_in_memory(request, monkeypatch, keychain, tmp_path):
+    """No test reaches the real keychain: the store works on ``keychain``, and
+    building the real calls or the real backend fails the test. The live gates need
+    the user's own credentials."""
+    if request.node.get_closest_marker("ui") or request.node.get_closest_marker("ui_live"):
+        yield
+        return
+    from applemusic_mcp import auth
+    from applemusic_mcp import credential_store as cs
+
+    def _refuse(*args, **kwargs):
+        # Not an Exception, so code that swallows errors can't hide it.
+        pytest.fail("Blocked the real macOS keychain in a test: use the `keychain` fixture.")
+
+    # Not with monkeypatch: a test may undo that one, and the guard has to stay.
+    with (
+        auth.developer_token_lifetime(),  # as in a running server or command
+        patch.object(cs, "_store", keychain.unchecked_store()),
+        patch.object(cs, "MacSecurity", _refuse),
+        patch.object(cs, "_macos_backend", _refuse),
+        # Its own folder: tests that run at the same time don't wait for each other.
+        patch.object(cs, "_lock_folder", lambda: tmp_path),
+    ):
+        yield
+
+
+@pytest.fixture(scope="session")
+def signing_key():
+    """A real P-256 key, made for this run only."""
+    from .fake_keychain import signing_pem
+
+    return signing_pem()
+
+
+@pytest.fixture
+def with_key(keychain, signing_key):
+    """A keychain that holds the private key."""
     from applemusic_mcp import auth
 
-    with patch.object(auth, "harvest_developer_token", return_value="TEST_WEB_TOKEN"):
-        yield
+    auth.import_private_key(signing_key, "TEAM123456", "KEY1234567")
+    return keychain
+
+
+@pytest.fixture
+def signed_in(with_key, mock_user_token):
+    """A keychain that holds both credentials."""
+    from applemusic_mcp import auth
+
+    auth.save_user_token(mock_user_token)
+    return with_key
 
 
 # The verify and rollback waits exist for Music.app's real sync lag. Against mocks
@@ -411,38 +455,6 @@ def sample_config():
         "key_id": "TEST_KEY_ID",
         "private_key_path": "~/.config/applemusic-mcp/AuthKey_TEST.p8",
     }
-
-
-@pytest.fixture
-def sample_private_key():
-    """Sample EC private key for testing (not a real key)."""
-    # This is a test-only key, generated for testing purposes
-    return """-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgtest1234567890
-abcdefghijklmnopqrstuvwxyzABCDEFGHhRANCAARtest1234567890abcdefgh
-ijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890abcdefghi
------END PRIVATE KEY-----"""
-
-
-@pytest.fixture
-def configured_config_dir(mock_config_dir, sample_config, sample_private_key):
-    """Config directory with config.json and private key."""
-    # Write config
-    config_file = mock_config_dir / "config.json"
-    with open(config_file, "w") as f:
-        json.dump(sample_config, f)
-
-    # Write fake private key
-    key_file = mock_config_dir / "AuthKey_TEST.p8"
-    with open(key_file, "w") as f:
-        f.write(sample_private_key)
-
-    # Update config to use actual path
-    sample_config["private_key_path"] = str(key_file)
-    with open(config_file, "w") as f:
-        json.dump(sample_config, f)
-
-    return mock_config_dir
 
 
 @pytest.fixture

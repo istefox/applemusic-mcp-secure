@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Changes made in this fork.
+
+### Changed
+
+- **Credentials are kept only in the macOS login keychain.** `applemusic-mcp import-key` stores your MusicKit private key there, and the server makes short-lived developer tokens from it in memory. There is no file and no fallback. On Windows and Linux, the tools that need no credential keep working.
+- **`login`, `logout` and `reset` belong to the command line.** `reset` now deletes the private key too, with `config.json`, and asks first. `status` sends nothing to Apple and, at level `music`, doesn't open the keychain. `reset --all` leaves the keychain alone if the config directory doesn't exist, and names `reset` as the way to delete its items.
+- **Token files from earlier versions** are no longer read. They are not deleted.
+
+### Removed
+
+- **Signing in** is not available in this version yet, and with it your own library through Apple's API and the web players. A new sign-in page is in the code, switched off until it has been checked with Apple's service.
+- **`login --safari`, `--chrome`, `--dev` and `--port`**, and the token of Apple's web player. What only the web API could do no longer works: favoriting an artist, adding Replay playlists and reading Replay play counts, and off macOS also deleting, renaming and sorting playlists, removing songs, and folders.
+
 ## [0.25.1] - 2026-12-26
 
 Fixes for controlling the Music app on macOS. Thanks to [@parkjbdev](https://github.com/parkjbdev) for [#128](https://github.com/epheterson/applemusic-mcp/pull/128).
