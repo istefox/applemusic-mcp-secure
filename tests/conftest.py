@@ -236,7 +236,7 @@ def _isolate_browser_profile(request, tmp_path, monkeypatch):
 # throwaway home for the whole session, BEFORE importing any applemusic_mcp module
 # (the path roots are read at import). This is the filesystem analogue of the
 # network/AppleScript guards: a test can never touch the user's real ~/.config,
-# ~/.applemusic-mcp, or ~/.cache, no matter what it forgets to mock.
+# ~/.applemusic-mcp-secure, or ~/.cache, no matter what it forgets to mock.
 import tempfile as _tempfile
 
 # The real path: macOS keeps temporary files under /var, which is a link, and the
@@ -327,7 +327,7 @@ def mock_audit_log_for_all_tests(tmp_path, monkeypatch):
     getter again. With a separate ``patch.object`` the two undos ran in the wrong
     order and left this test's path installed for the tests that followed.
     """
-    audit_dir = tmp_path / ".cache" / "applemusic-mcp"
+    audit_dir = tmp_path / ".cache" / "applemusic-mcp-secure"
     audit_dir.mkdir(parents=True)
     log_path = audit_dir / "audit_log.jsonl"
     monkeypatch.setattr(audit_log, "get_audit_log_path", Mock(return_value=log_path))
@@ -433,7 +433,7 @@ def upstream_bodies(monkeypatch):
 @pytest.fixture
 def temp_config_dir(tmp_path):
     """Create a temporary config directory."""
-    config_dir = tmp_path / ".config" / "applemusic-mcp"
+    config_dir = tmp_path / ".config" / "applemusic-mcp-secure"
     config_dir.mkdir(parents=True)
     return config_dir
 
@@ -453,7 +453,7 @@ def sample_config():
     return {
         "team_id": "TEST_TEAM_ID",
         "key_id": "TEST_KEY_ID",
-        "private_key_path": "~/.config/applemusic-mcp/AuthKey_TEST.p8",
+        "private_key_path": "~/.config/applemusic-mcp-secure/AuthKey_TEST.p8",
     }
 
 

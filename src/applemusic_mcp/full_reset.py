@@ -1,4 +1,4 @@
-"""``applemusic-mcp reset --all``: delete every state directory of this application.
+"""``applemusic-mcp-secure reset --all``: delete every state directory of this application.
 
 Command line only. The directories can be anywhere, because environment variables
 move them, so a wrong value could point at somebody's documents. Therefore:

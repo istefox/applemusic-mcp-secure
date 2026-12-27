@@ -203,4 +203,4 @@ def test_web_player_refused_below_web(production_level):
 def test_conversational_signin_refused(production_level):
     production_level("api")
     out = server.config(action="signin")
-    assert "Nothing was changed" in out and "applemusic-mcp login" in out
+    assert "Nothing was changed" in out and "applemusic-mcp-secure login" in out

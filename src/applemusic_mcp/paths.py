@@ -1,9 +1,9 @@
 """Where this server keeps its files, and the only way it opens them (REQ-06).
 
 Three roots, matching the three things the tool stores:
-  - config  (~/.config/applemusic-mcp)    : config.json (credentials: login keychain)
-  - data    (~/.applemusic-mcp)            : the profile of the disabled browser player
-  - cache   (~/.cache/applemusic-mcp)      : track cache, exports, snapshots, audit log
+  - config  (~/.config/applemusic-mcp-secure)    : config.json (credentials: login keychain)
+  - data    (~/.applemusic-mcp-secure)            : the profile of the disabled browser player
+  - cache   (~/.cache/applemusic-mcp-secure)      : track cache, exports, snapshots, audit log
 
 Precedence per root: the root-specific env var wins, else ``APPLEMUSIC_MCP_HOME``
 relocates all three under one base, else the platform default under ``$HOME``.
@@ -30,12 +30,15 @@ from pathlib import Path
 from typing import Any, Final, Iterator, Mapping
 
 # No dot in the name: the export list shows every "*.*" file of the cache root.
-MARKER_NAME: Final = "applemusic-mcp-owner"
+MARKER_NAME: Final = "applemusic-mcp-secure-owner"
 _MARKER_VERSION: Final = 1
 _MARKER_MAX_BYTES: Final = 4096
 
 # The folder name of the default roots.
-_NAME: Final = "applemusic-mcp"
+_NAME: Final = "applemusic-mcp-secure"
+# The same two names in the original project. They only ever lead to a refusal.
+_UPSTREAM_MARKER_NAME: Final = "applemusic-mcp-owner"
+_UPSTREAM_NAME: Final = "applemusic-mcp"
 # In the order of ``all_state_dirs``.
 ROLES: Final = ("config", "data", "cache")
 
@@ -594,7 +597,7 @@ def _marker_content(role: str, root: os.stat_result) -> dict[str, Any]:
     Device and inode tie it to one directory, so a copy of it proves nothing."""
     return {
         "version": _MARKER_VERSION,
-        "application": "applemusic-mcp",
+        "application": "applemusic-mcp-secure",
         "role": role,
         "uid": root.st_uid,
         "device": root.st_dev,
@@ -638,6 +641,47 @@ def ensure_root(root: Path, role: str) -> Path:
         if root.is_file() and not root.is_symlink():
             raise FileExistsError(errno.EEXIST, "a storage folder is a file") from None
         raise
+
+
+def refuse_upstream_config() -> None:
+    """Stop if the config folder looks like one of the original project.
+
+    For the plain ``reset``, which deletes ``config.json`` without asking for a proof of
+    ownership. It only looks, so it can run before ``pin``, which makes a folder
+    private. A folder that was moved and has no ownership file is not recognised.
+
+    Raises:
+        PathRefused: The folder has the ownership file of the original project, or is
+            that project's default config folder.
+    """
+    try:
+        root = config_dir()
+        homes = [_home(), Path.home()]
+    except RuntimeError:  # "~somebody" that does not exist: ``pin`` reports it
+        return
+    # The name is enough. What the file says is not read: it proves nothing here.
+    if os.path.lexists(root / _UPSTREAM_MARKER_NAME):
+        if os.path.lexists(root / MARKER_NAME):
+            raise PathRefused("the config folder has the ownership files of two projects")
+        raise PathRefused("the config folder belongs to the original project")
+    try:
+        import pwd
+
+        # HOME can be changed for one command, the account's own directory cannot.
+        homes.append(Path(pwd.getpwuid(os.geteuid()).pw_dir))
+    except (ImportError, AttributeError, KeyError):
+        pass
+    for home in homes:
+        theirs = home / ".config" / _UPSTREAM_NAME
+        if root == theirs:
+            raise PathRefused("the config folder is the one of the original project")
+        try:
+            # Also through a link, or written with other capitals.
+            same = os.path.samefile(root, theirs)
+        except OSError:  # one of the two is not there
+            continue
+        if same:
+            raise PathRefused("the config folder is the one of the original project")
 
 
 def _write_marker(root_fd: int, role: str) -> None:

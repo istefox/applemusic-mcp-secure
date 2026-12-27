@@ -15,14 +15,14 @@ This is a **local** stdio MCP server. It talks to Apple Music on your behalf and
 - **Only the command line** saves or deletes credentials. The MCP server reads them.
 - **Your `.p8` file** is read once by `import-key` and not changed. Delete it yourself afterwards, together with its copies in backups and synced folders.
 - **Files from earlier versions** (`developer_token.json`, `music_user_token.json` and similar) are not read and not deleted.
-- **The Chrome profile** (`~/.applemusic-mcp/chrome`, mode `0700`) can hold a session with music.apple.com, if an older version made it. It is never opened.
-- The **audit log** (`~/.cache/applemusic-mcp/audit_log.jsonl`) records actions (e.g. "deleted playlist X") and library content — never tokens, cookies, or headers.
+- **The Chrome profile** (`~/.applemusic-mcp-secure/chrome`, mode `0700`) can hold a session with music.apple.com, if an older version made it. It is never opened.
+- The **audit log** (`~/.cache/applemusic-mcp-secure/audit_log.jsonl`) records actions (e.g. "deleted playlist X") and library content — never tokens, cookies, or headers.
 
-To delete the credentials and `config.json`: `applemusic-mcp reset`. It asks first, because the keychain may hold the only copy of your private key. The full uninstall, `reset --all --force`, deletes them too ([deleting local data](docs/configuration.md#deleting-local-data)), except when the config directory no longer exists: then it leaves the keychain alone and says so. Deleting is not revoking: the command also says how to revoke each credential with Apple, and a server that is already running can use its current developer token for up to one hour.
+To delete the credentials and `config.json`: `applemusic-mcp-secure reset`. It asks first, because the keychain may hold the only copy of your private key. The full uninstall, `reset --all --force`, deletes them too ([deleting local data](docs/configuration.md#deleting-local-data)), except when the config directory no longer exists: then it leaves the keychain alone and says so. Deleting is not revoking: the command also says how to revoke each credential with Apple, and a server that is already running can use its current developer token for up to one hour.
 
 ## Signing in
 
-`applemusic-mcp login` is **not available in this version yet**. The page it will use is in the code, switched off, until it has been checked with Apple's real service. No option turns it on.
+`applemusic-mcp-secure login` is **not available in this version yet**. The page it will use is in the code, switched off, until it has been checked with Apple's real service. No option turns it on.
 
 Tokens are no longer taken from Apple's web player or from a signed-in browser.
 

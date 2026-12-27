@@ -65,7 +65,7 @@ async def _call(s, tool, arguments):
 
 
 def _config_file(home):
-    return home / ".config" / "applemusic-mcp" / "config.json"
+    return home / ".config" / "applemusic-mcp-secure" / "config.json"
 
 
 def _run(args, home, fn):
@@ -92,7 +92,7 @@ def test_a_refused_setting_stops_the_server(args, tmp_path):
     )
     assert done.returncode == 2
     assert done.stdout == ""  # stdout belongs to the MCP messages
-    assert "applemusic-mcp: " in done.stderr
+    assert "applemusic-mcp-secure: " in done.stderr
 
 
 @pytest.mark.parametrize("level", ["music", "api", "web"])

@@ -35,13 +35,13 @@ def mock_audit_log_for_all_tests(tmp_path, monkeypatch):
     monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path))
     monkeypatch.delenv("APPLEMUSIC_CACHE_DIR", raising=False)
     monkeypatch.setattr(audit_log, "get_audit_log_path", _REAL_GET_PATH)
-    return tmp_path / ".cache" / "applemusic-mcp" / "audit_log.jsonl"
+    return tmp_path / ".cache" / "applemusic-mcp-secure" / "audit_log.jsonl"
 
 
 def test_get_audit_log_path_creates_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path))
     path = audit_log.get_audit_log_path()
-    assert path == tmp_path / ".cache" / "applemusic-mcp" / "audit_log.jsonl"
+    assert path == tmp_path / ".cache" / "applemusic-mcp-secure" / "audit_log.jsonl"
     assert path.parent.is_dir()
 
 

@@ -9,8 +9,8 @@ Usage:
     python scripts/validate_endpoints.py
 
 Requirements:
-    - Valid developer token (run: applemusic-mcp generate-token)
-    - Valid user token (run: applemusic-mcp authorize)
+    - Valid developer token (run: applemusic-mcp-secure import-key FILE)
+    - Valid user token (run: applemusic-mcp-secure login)
     - Active Apple Music subscription
 """
 
@@ -89,8 +89,8 @@ def main():
     else:
         failed += 1
         print("\n⚠️  Authentication issues detected. Fix these before continuing.")
-        print("   Run: applemusic-mcp generate-token")
-        print("   Run: applemusic-mcp authorize")
+        print("   Run: applemusic-mcp-secure import-key FILE")
+        print("   Run: applemusic-mcp-secure login")
         return 1
 
     # ========== PLAYLIST MANAGEMENT ==========

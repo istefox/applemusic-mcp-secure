@@ -13,7 +13,7 @@ Fixes made here may also be proposed to upstream. The rule for each change:
 | Generic fix: a bug or weakness that affects any user | Lands here, and is a candidate for upstream |
 | Personal policy: stricter defaults, disabled features, repository settings | Stays here |
 
-**State on 2026-12-27:** the server code is based on upstream 0.25.1. The MCP server is read-only (AM-004): each action is classified in `src/applemusic_mcp/policy.py`, and only reads are run. Destructive operations are also refused where they would start (AM-006), independently of that classification: see [what this release excludes](usage.md#not-in-this-release). The server reaches Music.app and, at level `api`, Apple's public search and official catalog; the browser routes, control of the interface and personal data online are disabled (AM-007, [ADR 0003](adr/0003-startup-access.md)). Credentials are kept only in the macOS login keychain (AM-003B, [ADR 0001](adr/0001-credential-storage-and-access-routes.md)). How changes are tested: [testing and CI](TESTING_AND_CI.md). The protections marked "Planned" below are not implemented yet. Update this line and the table below when a work item lands.
+**State on 2026-12-27:** the server code is based on upstream 0.25.1. The MCP server is read-only (AM-004): each action is classified in `src/applemusic_mcp/policy.py`, and only reads are run. Destructive operations are also refused where they would start (AM-006), independently of that classification: see [what this release excludes](usage.md#not-in-this-release). The server reaches Music.app and, at level `api`, Apple's public search and official catalog; the browser routes, control of the interface and personal data online are disabled (AM-007, [ADR 0003](adr/0003-startup-access.md)). Credentials are kept only in the macOS login keychain (AM-003B, [ADR 0001](adr/0001-credential-storage-and-access-routes.md)). It is installed from a reviewed commit, with a private signed Python, and has its own name (AM-013, [local installation](local-install.md)). How changes are tested: [testing and CI](TESTING_AND_CI.md). The protections marked "Planned" below are not implemented yet. Update this line and the table below when a work item lands.
 
 ## Risks
 
@@ -48,54 +48,9 @@ If you used an earlier version, you can turn off the macOS permissions that this
 
 ## Install this fork's code
 
-The package name and version are the same as upstream's, so `uvx applemusic-mcp`, `pip install applemusic-mcp` and the Claude Code plugin (including the copy in this repository, which currently runs `uvx applemusic-mcp==0.25.1`) all install **upstream's package from PyPI**. The plugin also sets no level, which upstream's package treats as unrestricted.
+Follow [local installation](local-install.md). The fork has its own names, so it can't be confused with upstream's package: the project, the launcher and the private folders are called `applemusic-mcp-secure`, and the server identifies itself as `io.github.istefox/applemusic-mcp-secure`. `status` shows the version and the commit that are running.
 
-Install from the fork's Git URL instead, pinned to a commit you have reviewed. Get the current commit of `main`:
-
-```bash
-git ls-remote https://github.com/istefox/applemusic-mcp-secure.git refs/heads/main
-```
-
-Check that it builds and starts, replacing `COMMIT_SHA` with the full hash:
-
-```bash
-uvx --from "git+https://github.com/istefox/applemusic-mcp-secure@COMMIT_SHA" applemusic-mcp --help
-```
-
-Then use the same source in your MCP client's config:
-
-```json
-{
-  "mcpServers": {
-    "Apple Music": {
-      "command": "uvx",
-      "args": [
-        "--from",
-        "git+https://github.com/istefox/applemusic-mcp-secure@COMMIT_SHA",
-        "applemusic-mcp",
-        "serve",
-        "--level",
-        "music"
-      ],
-      "env": {
-        "APPLEMUSIC_ALLOW_UI": "0"
-      }
-    }
-  }
-}
-```
-
-Or run it from a local clone. `--frozen` installs the dependency versions recorded in `uv.lock`; the Git URL above resolves them afresh.
-
-```bash
-git clone https://github.com/istefox/applemusic-mcp-secure.git
-git -C applemusic-mcp-secure switch --detach COMMIT_SHA
-uv run --frozen --no-dev --directory applemusic-mcp-secure applemusic-mcp --help
-```
-
-In the client config, set `command` to `uv` and pass the same arguments with the clone's absolute path, ending in `applemusic-mcp`, `serve`, `--level`, `music`. Keep the same `env` block.
-
-Remove any earlier `applemusic-mcp` plugin or server entry from the client, or upstream's package keeps running next to the fork. The version number cannot tell the two apart; the configured source can.
+`uvx applemusic-mcp`, `pip install applemusic-mcp` and the plugin of that name install **upstream's package from PyPI**. Remove any such entry from your client, or it keeps running next to the fork.
 
 ## Sync with upstream
 
@@ -117,7 +72,7 @@ gh pr create --repo istefox/applemusic-mcp-secure --base main
 
 - Always pass `--repo`: in a fork, `gh` can pick upstream as the target of a pull request.
 - Merge the pull request with a merge commit, not a squash. A squash hides the shared history, and the next sync conflicts again.
-- Check that the sync has not weakened a fork protection or re-enabled a release workflow.
+- Check that the sync has not weakened a fork protection or brought back a publishing step, a plugin that starts a server, or upstream's names. Read every workflow, not only the changed ones. `scripts/check_versions.py` catches part of this.
 
 ## Propose a fix to upstream
 

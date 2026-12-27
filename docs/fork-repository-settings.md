@@ -20,7 +20,7 @@ The names must match the job names in `.github/workflows/test.yml`. If a job is 
 
 **Ruleset on `v*` tags.** Nobody can create a tag matching `v*`, with no bypass.
 
-**Disabled workflows.** `release.yml` and `publish.yml` are disabled manually in the repository's Actions settings, so the fork does not publish releases or packages. `scorecard.yml` has a scheduled run, which GitHub disables by default on forks; it has not been enabled.
+**Disabled workflows.** `release.yml` and `publish.yml` are disabled manually in the repository's Actions settings, so the fork does not publish releases or packages. The files in the repository have no publishing steps either, see [versions of this fork](../RELEASING.md). `scorecard.yml` has a scheduled run, which GitHub disables by default on forks; it has not been enabled.
 
 **Code scanning.** `codeql.yml` is enabled. It analyzes the Python source and the workflows on every push and pull request to `main`, weekly, and on demand. It is not a required check. GitHub's default CodeQL setup stays off: the workflow replaces it.
 
@@ -46,10 +46,10 @@ These live in the repository, not in the GitHub settings.
 
 - **uv.** Every `setup-uv` step sets `version` and `checksum`. The checksum is the SHA-256 of the release archive the runner downloads: `uv-x86_64-unknown-linux-gnu.tar.gz` on Linux, `uv-aarch64-apple-darwin.tar.gz` in the macOS job. Change version and checksums together.
 - **Lockfile.** The `pytest` jobs use `--locked`, so they fail when `uv.lock` does not match `pyproject.toml`. `fresh-install` and `mcp-2x` resolve without the lockfile on purpose.
-- **Release build.** `publish.yml` builds without a cache and takes the build backend and its dependencies from `build-constraints.txt`, with hashes. To update them, edit `build-constraints.in` and run the command in the header of `build-constraints.txt` with `--upgrade`.
-- **PyPI publish action.** `publish.yml` pins a newer release of `pypa/gh-action-pypi-publish` than upstream.
+- **Local installation.** uv, Python and the packages it uses are pinned in `scripts/local-install.json`, see [versions of this fork](../RELEASING.md#change-what-is-installed).
+- **Wheel build.** The build backend and its dependencies are in `build-constraints.txt`, with hashes. To update them, edit `build-constraints.in` and run the command in the header of `build-constraints.txt` with `--upgrade`. Nothing publishes the wheel, and the local installation doesn't use it.
 
-To try the release build locally without publishing, use the uv version set in `publish.yml`:
+To try the build:
 
 ```bash
 uv build --no-cache --build-constraints build-constraints.txt --require-hashes -o "$(mktemp -d)"
@@ -108,7 +108,7 @@ REPO=istefox/applemusic-mcp-secure
 # Delete a ruleset: replace RULESET_ID
 gh api -X DELETE "repos/$REPO/rulesets/RULESET_ID"
 
-# Re-enable a workflow: release.yml, publish.yml or scorecard.yml
+# Re-enable a workflow
 gh api -X PUT "repos/$REPO/actions/workflows/scorecard.yml/enable"
 
 # Allow every action again, without requiring a full commit SHA
@@ -126,4 +126,4 @@ gh api -X DELETE "repos/$REPO/vulnerability-alerts"
 
 The pinned build tools are ordinary file changes: revert the pull request that introduced them.
 
-Read [RELEASING.md](../RELEASING.md) before re-enabling `release.yml` or `publish.yml`: once active, `release.yml` runs on every push to `main`.
+Keep `release.yml` and `publish.yml` disabled: see [versions of this fork](../RELEASING.md).

@@ -5,18 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.25.2] - 2026-12-27
 
-Changes made in this fork.
+The first version with this fork's own name. It is installed from reviewed source and published nowhere.
+
+### Added
+
+- **An installer for this fork's code**, `scripts/install_local.py`. It installs one reviewed commit with a private, signed Python, offline, from files checked against pinned SHA-256 values. A failed installation leaves the active version as it was. See [local installation](docs/local-install.md).
+- **`status` shows the version and the commit** that are running.
 
 ### Changed
 
-- **Credentials are kept only in the macOS login keychain.** `applemusic-mcp import-key` stores your MusicKit private key there, and the server makes short-lived developer tokens from it in memory. There is no file and no fallback. On Windows and Linux, the tools that need no credential keep working.
+- **The package, the command and the private folders are now called `applemusic-mcp-secure`**, so this fork no longer shares anything with the original project on the same Mac. Folders of the original project are not read, moved or deleted. The Python module is still `applemusic_mcp`.
+- **The plugin contains only the skill.** It no longer starts the original project's package from PyPI.
+- **Credentials are kept only in the macOS login keychain.** `applemusic-mcp-secure import-key` stores your MusicKit private key there, and the server makes short-lived developer tokens from it in memory. There is no file and no fallback. On Windows and Linux, the tools that need no credential keep working.
 - **`login`, `logout` and `reset` belong to the command line.** `reset` now deletes the private key too, with `config.json`, and asks first. `status` sends nothing to Apple and, at level `music`, doesn't open the keychain. `reset --all` leaves the keychain alone if the config directory doesn't exist, and names `reset` as the way to delete its items.
 - **Token files from earlier versions** are no longer read. They are not deleted.
 
 ### Removed
 
+- **The publishing workflows** for PyPI, the MCP registry and GitHub releases do nothing any more.
 - **Signing in** is not available in this version yet, and with it your own library through Apple's API and the web players. A new sign-in page is in the code, switched off until it has been checked with Apple's service.
 - **`login --safari`, `--chrome`, `--dev` and `--port`**, and the token of Apple's web player. What only the web API could do no longer works: favoriting an artist, adding Replay playlists and reading Replay play counts, and off macOS also deleting, renaming and sorting playlists, removing songs, and folders.
 

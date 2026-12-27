@@ -32,7 +32,7 @@ The rules above don't depend on where a credential comes from. For those in the 
 - **One developer token.** It stays in memory between requests, for one hour at most, and belongs to the running server or to the single command. It is dropped when that ends.
 - **Errors.** An unexpected error in a tool, or in a command other than `serve`, is reported with its redacted text only. The original error, its cause and its traceback don't reach the MCP client or the terminal.
 
-At level `music` no status report opens the keychain. At level `api` it checks whether the private key is there: `config(action="status")`, or `APPLEMUSIC_LEVEL=api applemusic-mcp status` in a terminal.
+At level `music` no status report opens the keychain. At level `api` it checks whether the private key is there: `config(action="status")`, or `APPLEMUSIC_LEVEL=api applemusic-mcp-secure status` in a terminal.
 
 ## Errors from Apple
 

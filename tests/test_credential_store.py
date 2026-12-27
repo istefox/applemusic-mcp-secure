@@ -316,7 +316,7 @@ def test_missing_is_not_reported_when_the_default_keychain_changed(keychain):
 def test_missing_item(keychain):
     keychain.fail["get"] = [None, NOT_FOUND]
     for _ in range(2):
-        with pytest.raises(cs.CredentialMissing, match="applemusic-mcp login"):
+        with pytest.raises(cs.CredentialMissing, match="applemusic-mcp-secure login"):
             keychain.store().read(cs.USER_TOKEN)
 
 
