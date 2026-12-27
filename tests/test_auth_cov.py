@@ -194,6 +194,45 @@ class TestSecretStore:
         assert auth._secret_file("k").read_text() == "fresh"
         assert ("applemusic-mcp", "k") not in fake.d  # stale keychain copy purged
 
+    @pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+    def test_opt_out_covers_every_keychain_operation(self, mock_config_dir, monkeypatch, platform):
+        """APPLEMUSIC_NO_KEYRING=1: set, get and delete work on the file alone."""
+        calls = []
+
+        class _RecordingKeyring(_FakeKeyring):
+            # Record instead of raising: secret_* swallow backend errors.
+            def get_keyring(self):
+                calls.append("get_keyring")
+                return super().get_keyring()
+
+            def set_password(self, service, key, value):
+                calls.append("set_password")
+                super().set_password(service, key, value)
+
+            def get_password(self, service, key):
+                calls.append("get_password")
+                return super().get_password(service, key)
+
+            def delete_password(self, service, key):
+                calls.append("delete_password")
+                super().delete_password(service, key)
+
+        monkeypatch.setenv("APPLEMUSIC_NO_KEYRING", "1")
+        monkeypatch.setattr(auth.sys, "platform", platform)
+        fake = _RecordingKeyring()
+        fake.d[("applemusic-mcp", "k")] = "existing"
+        monkeypatch.setattr(auth, "_keyring", fake)
+
+        auth.secret_set("k", "v")
+        assert calls == []
+        assert auth._secret_file("k").read_text() == "v"
+        assert auth.secret_get("k") == "v"
+        assert auth.secret_delete("k") is True
+        assert not auth._secret_file("k").exists()
+
+        assert calls == []
+        assert fake.d == {("applemusic-mcp", "k"): "existing"}
+
     def test_delete_swallows_backend_error(self, mock_config_dir, monkeypatch):
         """delete_password raising is caught (lines 125-126); deletion still
         verified by the post-read, which returns None → True."""

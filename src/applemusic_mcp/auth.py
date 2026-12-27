@@ -76,7 +76,8 @@ def _secret_file(key: str) -> Path:
 def secret_set(key: str, value: str) -> None:
     """Persist a secret blob under ``key``. Invariant: the secret lives in exactly
     ONE place. Keychain write deletes the file; file write (keychain unavailable)
-    best-effort deletes any keychain copy. Combined with file-precedence in
+    best-effort deletes any keychain copy, unless APPLEMUSIC_NO_KEYRING=1 rules
+    out every keychain operation. Combined with file-precedence in
     ``secret_get``, this prevents a stale keychain value from shadowing a newer
     file token (the SSH-writes-file / GUI-writes-keychain flap)."""
     if _keyring_ok():
@@ -87,7 +88,9 @@ def secret_set(key: str, value: str) -> None:
         except Exception:  # pragma: no cover - backend write failure → fall back
             pass
     # File path: drop any now-stale keychain copy so reads don't shadow this write.
-    if _keyring is not None:
+    # Check the opt-out itself, not _keyring_ok(): that is also False on macOS and
+    # Linux, where this cleanup still has to run.
+    if _keyring is not None and os.environ.get("APPLEMUSIC_NO_KEYRING") != "1":
         try:
             _keyring.delete_password(_KEYRING_SERVICE, key)
         except Exception:  # pragma: no cover
