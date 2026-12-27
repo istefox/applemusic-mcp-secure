@@ -19,6 +19,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
@@ -798,6 +799,103 @@ def test_ac4_files_of_another_user_are_not_touched(
     assert {problem.why for problem in found.problems} == {legacy.NOT_OURS}
 
 
+# The cookie file in its two places, with every folder of the profile on the way to it.
+ON_THE_WAY = [
+    (name, folder)
+    for name, folders in (
+        ("Default/Cookies", ("", "Default")),
+        ("Default/Network/Cookies", ("", "Default", "Default/Network")),
+    )
+    for folder in folders
+]
+
+
+@pytest.mark.parametrize("mode", [0o770, 0o702], ids=["group", "others"])
+@pytest.mark.parametrize("name,folder", ON_THE_WAY)
+def test_ac4_a_profile_folder_that_others_can_write_to_is_not_touched(
+    home: Path, command: Callable[..., Any], name: str, folder: str, mode: int
+) -> None:
+    chrome = _profile(home).parent
+    make(chrome / name, SECRET)
+    (chrome / folder).chmod(mode)
+    before = snapshot(home)
+    assert [item.blocked for item in look().residues] == [legacy.OPEN_TO_OTHERS]
+    code, output = command("--apply", answer="remove")
+    assert code == 1 and QUESTION not in output, output
+    assert snapshot(home) == before
+
+
+@pytest.mark.parametrize("mode", [0o770, 0o702], ids=["group", "others"])
+@pytest.mark.parametrize("name,folder", ON_THE_WAY)
+def test_ac4_a_profile_folder_that_opens_after_the_answer_stops_the_removal(
+    home: Path, name: str, folder: str, mode: int
+) -> None:
+    """The last look is after the last question to the keychain, right before the change."""
+    chrome, checks = _profile(home).parent, []
+    cookies = make(chrome / name, SECRET)
+
+    def check() -> None:
+        checks.append(1)
+        if len(checks) == 2:
+            (chrome / folder).chmod(mode)
+
+    with pytest.raises(legacy.Refused, match=legacy.OPEN_TO_OTHERS):
+        legacy.remove([_residue("Cookies")], check)
+    assert len(checks) == 2 and cookies.read_text() == SECRET
+
+
+class _OtherOwner:
+    """``os``, except that one folder belongs to somebody else. Only root can do it for real."""
+
+    def __init__(self, folder: Path) -> None:
+        self._inode = folder.stat().st_ino
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(os, name)
+
+    def _told(self, info: os.stat_result) -> Any:
+        fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+        if info.st_ino == self._inode:
+            fields["st_uid"] += 1
+        return SimpleNamespace(**fields)
+
+    def stat(self, *args: Any, **kwargs: Any) -> Any:
+        return self._told(os.stat(*args, **kwargs))
+
+    def fstat(self, fd: int) -> Any:
+        return self._told(os.fstat(fd))
+
+
+@pytest.mark.parametrize("name,folder", ON_THE_WAY)
+def test_ac4_a_profile_folder_of_another_user_is_not_touched(
+    home: Path, monkeypatch: pytest.MonkeyPatch, name: str, folder: str
+) -> None:
+    chrome = _profile(home).parent
+    make(chrome / name, SECRET)
+    item, before = _residue("Cookies"), snapshot(home)
+    monkeypatch.setattr(legacy, "os", _OtherOwner(chrome / folder))
+    found = look()
+    assert found.residues == ()
+    assert [problem.why for problem in found.problems] == [legacy.NOT_OURS]
+    with pytest.raises(legacy.Refused, match=legacy.NOT_OURS):
+        legacy.remove([item], ready)
+    assert snapshot(home) == before
+
+
+@pytest.mark.parametrize("mode", [0o700, 0o755])
+@pytest.mark.parametrize("name", ["Default/Cookies", "Default/Network/Cookies"])
+def test_ac4_a_private_profile_is_cleaned(
+    home: Path, command: Callable[..., Any], name: str, mode: int
+) -> None:
+    cookies = make(_profile(home).parent / name, SECRET)
+    for folder in cookies.parents:
+        if folder == home:
+            break
+        folder.chmod(mode)
+    code, output = command("--apply", answer="remove")
+    assert code == 0 and QUESTION in output and not cookies.exists(), output
+
+
 @pytest.mark.parametrize(
     "variables",
     [
@@ -1276,6 +1374,13 @@ def test_ac7_the_help_explains_the_command(
 )
 def test_ac7_the_documentation_covers_it(words: str) -> None:
     assert words in (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+
+
+def test_ac7_no_guide_tells_to_copy_the_old_settings() -> None:
+    """They may hold a credential, which a copy would carry into the new folder."""
+    text = (ROOT / "docs" / "local-install.md").read_text(encoding="utf-8")
+    assert "Don't copy the old `config.json`" in text
+    assert "copy `config.json` by hand" not in text
 
 
 def test_ac7_every_kind_says_how_to_revoke_it(old: Path) -> None:

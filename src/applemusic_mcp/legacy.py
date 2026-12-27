@@ -560,11 +560,17 @@ def inspect(places: Sequence[_Root]) -> Inventory:
     return Inventory(tuple(residues), tuple(problems))
 
 
-def _blocked(root: _Root, folder: int) -> Optional[str]:
-    """Why nothing can be removed from an open folder of ours, or None."""
-    if os.fstat(folder).st_mode & _OTHERS_WRITE:
+def _blocked(root: _Root, own: Sequence[int]) -> Optional[str]:
+    """Why nothing can be removed from an open folder of ours, or None.
+
+    Args:
+        root: The folder that was asked for.
+        own: That folder and every one below it down to the file, open. Each counts:
+            whoever can write to one of them can put another file in place of ours.
+    """
+    if any(os.fstat(folder).st_mode & _OTHERS_WRITE for folder in own):
         return OPEN_TO_OTHERS
-    if not root.fixed and not paths.has_valid_upstream_marker(folder, root.role):
+    if not root.fixed and not paths.has_valid_upstream_marker(own[0], root.role):
         return NO_MARKER
     return None
 
@@ -572,7 +578,7 @@ def _blocked(root: _Root, folder: int) -> Optional[str]:
 def _look_in_config(root: _Root, residues: list[Residue], problems: list[Problem]) -> None:
     with _walk(root.path) as opened:
         folder, way = opened[-1], _way(opened)
-        blocked = _blocked(root, folder)
+        blocked = _blocked(root, opened[-1:])
 
         def look(kind: str, name: str, read: Callable[[int], None]) -> None:
             try:
@@ -633,8 +639,8 @@ def _look_in_config(root: _Root, residues: list[Residue], problems: list[Problem
 
 
 def _look_in_data(root: _Root, residues: list[Residue], problems: list[Problem]) -> None:
-    with _walk(root.path) as opened:
-        blocked = _blocked(root, opened[-1])
+    with _walk(root.path):
+        pass  # a folder that is missing or not ours is not a matter of the profile
     try:
         store = _cookie_store(root.path)
         if store is None:
@@ -642,6 +648,7 @@ def _look_in_data(root: _Root, residues: list[Residue], problems: list[Problem])
         with _walk(root.path, store) as opened, _file(_COOKIES, opened[-1]) as fd:
             place = "/".join((root.shown, *store, _COOKIES))
             seen, way = _stamp(os.fstat(fd)), _way(opened)
+            blocked = _blocked(root, opened[-1 - len(store) :])
         residues.append(Residue(SESSION, place, blocked, root, store, _COOKIES, way, seen))
     except FileNotFoundError:
         problems.append(Problem(SESSION, f"{root.shown}/{_CHROME}", CHANGED))
@@ -774,16 +781,13 @@ def _compare(residue: Residue, opened: Sequence[int], fd: int) -> None:
     root = residue._root
     if root.role == "data" and _cookie_store(root.path) != residue._below:
         raise Refused(CHANGED)
-    if len(residue._below) == 0:
-        blocked = _blocked(root, opened[-1])
-    else:
-        blocked = _blocked(root, opened[-1 - len(residue._below)])
-    if blocked:
-        raise Refused(blocked)
     # Again from the top: an open folder stays the same one after it is moved away.
     with _walk(root.path, residue._below) as again:
         if not _way(again) == _way(opened) == residue._way:
             raise Refused(CHANGED)
+        blocked = _blocked(root, again[-1 - len(residue._below) :])
+        if blocked:
+            raise Refused(blocked)
         named = os.stat(residue._name, dir_fd=again[-1], follow_symlinks=False)
     if not _stamp(named) == _stamp(os.fstat(fd)) == residue._seen:
         raise Refused(CHANGED)
