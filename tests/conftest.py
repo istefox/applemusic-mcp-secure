@@ -5,7 +5,7 @@ import json
 import os
 import socket
 import subprocess
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 import requests
@@ -276,13 +276,18 @@ def _no_music_app_settle_waits(monkeypatch):
 
 # Mock audit log for all tests to avoid polluting real audit log
 @pytest.fixture(autouse=True)
-def mock_audit_log_for_all_tests(tmp_path):
-    """Ensure all tests use a temp audit log, not the real one."""
+def mock_audit_log_for_all_tests(tmp_path, monkeypatch):
+    """Ensure all tests use a temp audit log, not the real one.
+
+    Patched through ``monkeypatch``, the same undo stack a test uses to replace the
+    getter again. With a separate ``patch.object`` the two undos ran in the wrong
+    order and left this test's path installed for the tests that followed.
+    """
     audit_dir = tmp_path / ".cache" / "applemusic-mcp"
     audit_dir.mkdir(parents=True)
     log_path = audit_dir / "audit_log.jsonl"
-    with patch.object(audit_log, "get_audit_log_path", return_value=log_path):
-        yield log_path
+    monkeypatch.setattr(audit_log, "get_audit_log_path", Mock(return_value=log_path))
+    return log_path
 
 
 # Test debris markers. A playlist/folder is debris if its name starts with
