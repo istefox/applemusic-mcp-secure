@@ -32,8 +32,8 @@ wheels = [
 ]
 
 [[package]]
-name = "applemusic-mcp"
-version = "0.25.1"
+name = "applemusic-mcp-secure"
+version = "0.25.2"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },

@@ -286,22 +286,22 @@ class TestGetAuditLogPath:
     """Tests for get_audit_log_path function."""
 
     def test_returns_path_in_cache_dir(self):
-        """Should return path in ~/.cache/applemusic-mcp/."""
+        """Should return path in ~/.cache/applemusic-mcp-secure/."""
         result = audit_log.get_audit_log_path()
 
         assert result.name == "audit_log.jsonl"
-        assert "applemusic-mcp" in str(result)
+        assert "applemusic-mcp-secure" in str(result)
         assert ".cache" in str(result)
 
     def test_creates_parent_directory(self, tmp_path):
         """Should create parent directory if it doesn't exist."""
-        test_dir = tmp_path / "new_cache" / "applemusic-mcp"
+        test_dir = tmp_path / "new_cache" / "applemusic-mcp-secure"
         expected_path = test_dir / "audit_log.jsonl"
 
         with patch.object(Path, "home", return_value=tmp_path):
             with patch.object(audit_log, "get_audit_log_path", wraps=audit_log.get_audit_log_path):
                 # Manually construct what the function does
-                log_dir = tmp_path / ".cache" / "applemusic-mcp"
+                log_dir = tmp_path / ".cache" / "applemusic-mcp-secure"
                 log_dir.mkdir(parents=True, exist_ok=True)
                 result = log_dir / "audit_log.jsonl"
 

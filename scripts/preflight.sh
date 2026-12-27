@@ -8,19 +8,19 @@
 # the public host" finding.
 #
 # Unlike the old UI gate this is cross-platform: it needs a developer token
-# (generated or harvested) + a media-user-token (`applemusic-mcp signin`), not
+# (generated or harvested) + a media-user-token (`applemusic-mcp-secure signin`), not
 # Music.app or an unlocked Mac.
 #
 # Usage:   ./scripts/preflight.sh
-# Green => safe to bump version, update CHANGELOG, and open a PR (merge to main
-#          auto-tags + publishes to PyPI).
+# Green => safe to bump version, update CHANGELOG, and open a PR. Merging publishes
+#          nothing: see RELEASING.md.
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PY="${PYTHON:-python3}"
 
 echo "──────────────────────────────────────────────────────────"
-echo " applemusic-mcp · pre-release gate"
+echo " applemusic-mcp-secure · pre-release gate"
 echo "──────────────────────────────────────────────────────────"
 
 echo

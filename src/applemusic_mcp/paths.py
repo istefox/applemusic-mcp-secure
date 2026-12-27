@@ -33,15 +33,16 @@ from pathlib import Path
 from typing import Any, Final, Iterator, Mapping
 
 # No dot in the name: the export list shows every "*.*" file of the cache root.
-MARKER_NAME: Final = "applemusic-mcp-owner"
+MARKER_NAME: Final = "applemusic-mcp-secure-owner"
 _MARKER_VERSION: Final = 1
 _MARKER_MAX_BYTES: Final = 4096
 
-# The folder name of the original project. A base in ``APPLEMUSIC_MCP_HOME`` belongs to
-# this server alone, so the folders below it keep the names they always had.
-_NAME: Final = "applemusic-mcp"
-# The folder name of the default roots, which are ours and not shared with it.
-_DEFAULT_NAME: Final = f"{_NAME}-secure"
+# The folder name of the default roots.
+_NAME: Final = "applemusic-mcp-secure"
+# The same two names in the original project and in earlier versions of this fork. The
+# server refuses them. Only ``legacy`` looks for them, when a person asks.
+_UPSTREAM_MARKER_NAME: Final = "applemusic-mcp-owner"
+_UPSTREAM_NAME: Final = "applemusic-mcp"
 # In the order of ``all_state_dirs``.
 ROLES: Final = ("config", "data", "cache")
 
@@ -108,10 +109,6 @@ def _resolve_root(variable: str, *default: str) -> Path:
     return Path(value).expanduser() if value else _home().joinpath(*default)
 
 
-def _name() -> str:
-    return _NAME if os.environ.get("APPLEMUSIC_MCP_HOME") else _DEFAULT_NAME
-
-
 def upstream_default(role: str, home: Path | None = None) -> Path:
     """Where the original project keeps the files of one role when nothing moves them.
 
@@ -119,7 +116,8 @@ def upstream_default(role: str, home: Path | None = None) -> Path:
         role: One of ``ROLES``.
         home: The home folder. The one of this process when missing.
     """
-    parts = {"config": (".config", _NAME), "data": (f".{_NAME}",), "cache": (".cache", _NAME)}
+    name = _UPSTREAM_NAME
+    parts = {"config": (".config", name), "data": (f".{name}",), "cache": (".cache", name)}
     return (home or Path.home()).joinpath(*parts[role])
 
 
@@ -263,17 +261,17 @@ def _check_shape(path: Path) -> None:
 
 def config_dir() -> Path:
     """config.json. Credentials are in the login keychain, see ``credential_store``."""
-    return _pinned[0] if _pinned else _resolve_root("APPLEMUSIC_CONFIG_DIR", ".config", _name())
+    return _pinned[0] if _pinned else _resolve_root("APPLEMUSIC_CONFIG_DIR", ".config", _NAME)
 
 
 def data_dir() -> Path:
     """The profile of the browser player, which is disabled. Only ``reset --all`` opens it."""
-    return _pinned[1] if _pinned else _resolve_root("APPLEMUSIC_DATA_DIR", f".{_name()}")
+    return _pinned[1] if _pinned else _resolve_root("APPLEMUSIC_DATA_DIR", f".{_NAME}")
 
 
 def cache_dir() -> Path:
     """Regenerable state — track cache, exports, snapshots, audit log."""
-    return _pinned[2] if _pinned else _resolve_root("APPLEMUSIC_CACHE_DIR", ".cache", _name())
+    return _pinned[2] if _pinned else _resolve_root("APPLEMUSIC_CACHE_DIR", ".cache", _NAME)
 
 
 def all_state_dirs() -> list[Path]:
@@ -677,13 +675,13 @@ def snapshots() -> Folder:
 # -- ownership ----------------------------------------------------------------
 
 
-def _marker_content(role: str, root: os.stat_result) -> dict[str, Any]:
+def _marker_content(role: str, root: os.stat_result, application: str = _NAME) -> dict[str, Any]:
     """Return what the marker of ``root`` must say.
 
     Device and inode tie it to one directory, so a copy of it proves nothing."""
     return {
         "version": _MARKER_VERSION,
-        "application": "applemusic-mcp",
+        "application": application,
         "role": role,
         "uid": root.st_uid,
         "device": root.st_dev,
@@ -729,6 +727,47 @@ def ensure_root(root: Path, role: str) -> Path:
         raise
 
 
+def refuse_upstream_config() -> None:
+    """Stop if the config folder looks like one of the original project.
+
+    For the plain ``reset``, which deletes ``config.json`` without asking for a proof of
+    ownership. It only looks, so it can run before ``pin``, which makes a folder
+    private. A folder that was moved and has no ownership file is not recognised.
+
+    Raises:
+        PathRefused: The folder has the ownership file of the original project, or is
+            that project's default config folder.
+    """
+    try:
+        root = config_dir()
+        homes = [_home(), Path.home()]
+    except RuntimeError:  # "~somebody" that does not exist: ``pin`` reports it
+        return
+    # The name is enough. What the file says is not read: it proves nothing here.
+    if os.path.lexists(root / _UPSTREAM_MARKER_NAME):
+        if os.path.lexists(root / MARKER_NAME):
+            raise PathRefused("the config folder has the ownership files of two projects")
+        raise PathRefused("the config folder belongs to the original project")
+    try:
+        import pwd
+
+        # HOME can be changed for one command, the account's own directory cannot.
+        homes.append(Path(pwd.getpwuid(os.geteuid()).pw_dir))
+    except (ImportError, AttributeError, KeyError):
+        pass
+    for home in homes:
+        theirs = home / ".config" / _UPSTREAM_NAME
+        if root == theirs:
+            raise PathRefused("the config folder is the one of the original project")
+        try:
+            # Also through a link, or written with other capitals.
+            same = os.path.samefile(root, theirs)
+        except OSError:  # one of the two is not there
+            continue
+        if same:
+            raise PathRefused("the config folder is the one of the original project")
+
+
 def _write_marker(root_fd: int, role: str) -> None:
     """Write the marker into an open folder that this process has just created."""
     # Relative to the open folder, so the marker lands in the one it describes.
@@ -749,9 +788,32 @@ def has_valid_marker(root_fd: int, role: str) -> bool:
         root_fd: Descriptor of the directory.
         role: The role it must have been created for.
     """
+    return _proves(root_fd, role, MARKER_NAME, _NAME)
+
+
+def has_valid_upstream_marker(root_fd: int, role: str) -> bool:
+    """Return whether an earlier version, or the original project, created a directory.
+
+    Only for ``legacy``: this proves nothing to the rest of the application. A directory
+    with the ownership files of both is not clear, so it is not proven either.
+
+    Args:
+        root_fd: Descriptor of the directory.
+        role: The role it must have been created for.
+    """
+    try:
+        os.stat(MARKER_NAME, dir_fd=root_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return _proves(root_fd, role, _UPSTREAM_MARKER_NAME, _UPSTREAM_NAME)
+    except (OSError, NotImplementedError):
+        pass
+    return False
+
+
+def _proves(root_fd: int, role: str, name: str, application: str) -> bool:
     try:
         fd = os.open(
-            MARKER_NAME,
+            name,
             # O_NONBLOCK: a pipe with this name must not hang the check.
             os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
             dir_fd=root_fd,
@@ -772,4 +834,4 @@ def has_valid_marker(root_fd: int, role: str) -> bool:
             content = json.loads(f.read(_MARKER_MAX_BYTES))
         except (OSError, ValueError, RecursionError):
             return False
-    return bool(content == _marker_content(role, root))
+    return bool(content == _marker_content(role, root, application))

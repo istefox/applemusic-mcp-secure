@@ -161,20 +161,20 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         monkeypatch.delenv(f"APPLEMUSIC_{name}_DIR", raising=False)
     monkeypatch.delenv("APPLEMUSIC_USER_TOKEN", raising=False)
     monkeypatch.setattr(paths, "_pinned", None)
-    monkeypatch.setattr(auth, "DEFAULT_CONFIG_DIR", root / ".config" / "applemusic-mcp")
+    monkeypatch.setattr(auth, "DEFAULT_CONFIG_DIR", root / ".config" / "applemusic-mcp-secure")
     monkeypatch.setattr(auth, "_config_cache", None)
     monkeypatch.setattr(track_cache, "_track_cache", None)
     return root
 
 
 def _config(home: Path) -> Path:
-    folder = home / ".config" / "applemusic-mcp"
+    folder = home / ".config" / "applemusic-mcp-secure"
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
 
 def _cache(home: Path) -> Path:
-    folder = home / ".cache" / "applemusic-mcp"
+    folder = home / ".cache" / "applemusic-mcp-secure"
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
@@ -502,7 +502,7 @@ def test_ac3_every_change_is_refused_before_any_effect(
         assert answer == f"Error: {destructive.MESSAGE}"
     else:
         _assert_names_the_capability(answer)
-    for hint in ("--level", "--allow-ui", "applemusic-mcp login"):
+    for hint in ("--level", "--allow-ui", "applemusic-mcp-secure login"):
         assert hint not in answer
     assert music.launches == []
     assert wire.sent == []
@@ -527,7 +527,7 @@ def test_ac3_an_excluded_change_is_also_refused_by_its_capability(
     before = _snapshot(home)
     answer = _serve(tool, **arguments)
     _assert_names_the_capability(answer)
-    for hint in ("--level", "--allow-ui", "applemusic-mcp login"):
+    for hint in ("--level", "--allow-ui", "applemusic-mcp-secure login"):
         assert hint not in answer
     assert music.launches == []
     assert wire.sent == []
@@ -1383,6 +1383,8 @@ def test_ac5_the_source_starts_programs_in_known_places_only() -> None:
     """``processes`` is the live one. The others are upstream code that is kept and
     gated: ``test_ac5_the_dormant_routes_start_nothing`` calls them."""
     assert _launch_sites() == {
+        # Only scripts/install_local.py runs it, and no other module imports it (see below).
+        "_handover.py": ["__init__"],
         "applescript.py": [
             "_ensure_music_frontmost",
             "_ensure_music_frontmost",
@@ -1397,6 +1399,9 @@ def test_ac5_the_source_starts_programs_in_known_places_only() -> None:
     }
     for source in SOURCES:
         tree = ast.parse(source.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                assert "_handover" not in ast.unparse(node), source.name
         assert not _imports(tree) & {"pty", "multiprocessing", "pexpect"}, source.name
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
@@ -1496,10 +1501,10 @@ def test_ac6_a_linked_folder_is_not_entered(
 ) -> None:
     if where == "root":
         (home / ".cache").mkdir()
-        (home / ".cache" / "applemusic-mcp").symlink_to(sentinel.parent)
+        (home / ".cache" / "applemusic-mcp-secure").symlink_to(sentinel.parent)
     else:
-        (sentinel.parent / "applemusic-mcp").mkdir()
-        (sentinel.parent / "applemusic-mcp" / sentinel.name).write_text("private")
+        (sentinel.parent / "applemusic-mcp-secure").mkdir()
+        (sentinel.parent / "applemusic-mcp-secure" / sentinel.name).write_text("private")
         (home / ".cache").symlink_to(sentinel.parent)
     before = _snapshot(sentinel.parent)
     folder = paths.cache()
@@ -1512,7 +1517,7 @@ def test_ac6_a_linked_folder_is_not_entered(
     assert _snapshot(sentinel.parent) == before
 
     # Put an ordinary folder back and the same calls work.
-    (home / ".cache" / "applemusic-mcp" if where == "root" else home / ".cache").unlink()
+    (home / ".cache" / "applemusic-mcp-secure" if where == "root" else home / ".cache").unlink()
     paths.pin()
     folder.ensure()
     folder.write("songs_2.csv", "ok")
@@ -1588,7 +1593,7 @@ def test_ac6_the_roots_are_settled_at_the_start(
     paths.pin()
     monkeypatch.setenv("APPLEMUSIC_CACHE_DIR", str(sentinel.parent))
     paths.pin()
-    assert paths.cache_dir() == home / ".cache" / "applemusic-mcp"
+    assert paths.cache_dir() == home / ".cache" / "applemusic-mcp-secure"
 
 
 @pytest.mark.parametrize(
@@ -1613,7 +1618,7 @@ def test_ac6_a_full_reset_deletes_our_files_only(home: Path, sentinel: Path) -> 
         folder.ensure()
     paths.config().write("config.json", "{}")
     paths.cache().write("songs_20260101_101010.csv", "ours")
-    profile = home / ".applemusic-mcp" / "chrome"
+    profile = home / ".applemusic-mcp-secure" / "chrome"
     profile.mkdir(parents=True)  # by an older version, so without a marker
     (profile / "Cookies").write_text("browser data")
     link = _cache(home) / "songs_20260101_101011.csv"
@@ -1738,7 +1743,7 @@ def test_ac7_replay_problems_are_told_apart(
     assert "not available in this version" in albums
     assert len({missing_year, missing, denied, albums}) == 4
     for answer in (missing_year, missing, denied, albums):
-        assert "applemusic-mcp login" not in answer
+        assert "applemusic-mcp-secure login" not in answer
         assert "--level" not in answer
     assert wire.sent == []
 
@@ -1855,7 +1860,9 @@ def test_ac7_a_default_server_asks_music_once_and_only_when_read(tmp_path: Path)
     async def talk() -> tuple[set[str], str, bool, str]:
         async with stdio_client(parameters) as (read, write):
             async with ClientSession(read, write) as session:
-                await session.initialize()
+                hello = await session.initialize()
+                info = getattr(hello, "serverInfo", None) or hello.server_info  # mcp 1.x, 2.x
+                assert info.name == "io.github.istefox/applemusic-mcp-secure"
                 tools = {tool.name for tool in (await session.list_tools()).tools}
                 status = await session.call_tool("config", {"action": "status"})
                 quiet = not log.exists()

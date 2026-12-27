@@ -23,7 +23,7 @@ from typing import Any, Optional
 
 import pytest
 
-from applemusic_mcp import cli, legacy, paths, server
+from applemusic_mcp import cli, legacy, paths, provenance, server
 
 from .fake_keychain import FakeKeychain
 
@@ -119,6 +119,20 @@ def _profile(home: Path) -> Path:
     return home / ".applemusic-mcp" / "chrome" / "Default"
 
 
+def earlier_marker(root: Path, role: str, **changes: object) -> Path:
+    """Write the ownership file that an earlier version put in a folder it made."""
+    info = root.stat()
+    says = {
+        "version": 1,
+        "application": "applemusic-mcp",
+        "role": role,
+        "uid": info.st_uid,
+        "device": info.st_dev,
+        "inode": info.st_ino,
+    }
+    return make(root / "applemusic-mcp-owner", {**says, **changes}, mode=0o600)
+
+
 def look() -> legacy.Inventory:
     return legacy.inspect(legacy.roots())
 
@@ -136,7 +150,7 @@ def command(
 
         monkeypatch.setattr(cli, "_is_terminal", lambda stream: True)
         monkeypatch.setattr("builtins.input", reply)
-        monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "migrate-legacy", *arguments])
+        monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", "migrate-legacy", *arguments])
         with pytest.raises(SystemExit) as stop:
             cli.main()
         shown = capsys.readouterr()
@@ -645,11 +659,40 @@ def test_ac4_this_version_has_folders_of_its_own(home: Path) -> None:
     assert paths.cache_dir() == home / ".cache" / "applemusic-mcp-secure"
 
 
-def test_ac4_a_moved_base_keeps_its_layout(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(home / "base"))
-    assert paths.config_dir() == home / "base" / ".config" / "applemusic-mcp"
-    assert paths.data_dir() == home / "base" / ".applemusic-mcp"
-    paths.pin()
+def test_ac4_a_moved_base_has_the_same_names(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(paths, "_pinned", None)
+    for base in (home / "base", home):  # also when it is the home folder itself
+        monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(base))
+        assert paths.config_dir() == base / ".config" / "applemusic-mcp-secure"
+        assert paths.data_dir() == base / ".applemusic-mcp-secure"
+        assert paths.cache_dir() == base / ".cache" / "applemusic-mcp-secure"
+        monkeypatch.setattr(paths, "_pinned", None)
+        paths.pin()
+        monkeypatch.setattr(paths, "_pinned", None)
+
+
+def test_ac4_the_old_names_under_a_moved_base(
+    home: Path, monkeypatch: pytest.MonkeyPatch, command: Callable[..., Any]
+) -> None:
+    """Only the command looks there, and it needs the proof of an earlier version."""
+    base = home / "base"
+    token = make(_config(base) / "developer_token.json", RECORDS["developer_token"])
+    cookies = make(_profile(base) / "Cookies", "x")
+    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(base))
+    shown = [
+        "$APPLEMUSIC_MCP_HOME/.config/applemusic-mcp/developer_token.json",
+        "$APPLEMUSIC_MCP_HOME/.applemusic-mcp/chrome/Default/Cookies",
+    ]
+    assert [(i.place, i.blocked) for i in look().residues] == [(p, legacy.NO_MARKER) for p in shown]
+    code, output = command("--apply", answer="remove")
+    assert code == 1 and QUESTION not in output and str(home) not in output, output
+    assert token.exists() and cookies.exists()
+    earlier_marker(token.parent, "config")
+    earlier_marker(base / ".applemusic-mcp", "data")
+    assert [(item.place, item.blocked) for item in look().residues] == [(p, None) for p in shown]
+    code, output = command("--apply", answer="remove")
+    assert code == 0, output
+    assert not token.exists() and not cookies.exists()
 
 
 @pytest.mark.parametrize(
@@ -662,7 +705,6 @@ def test_ac4_a_moved_base_keeps_its_layout(home: Path, monkeypatch: pytest.Monke
         ("DATA_DIR", "~/.applemusic-mcp/chrome"),
         ("CACHE_DIR", "~/.cache/applemusic-mcp"),
         ("CACHE_DIR", "~/.config/applemusic-mcp"),
-        ("MCP_HOME", "~"),
     ],
 )
 def test_ac4_the_server_refuses_the_original_folders(
@@ -796,17 +838,34 @@ def test_ac4_a_moved_folder_replaces_the_one_at_home(
     assert len(look().residues) == 1
 
 
-@pytest.mark.parametrize("marker", [None, "cache", "config"])
+@pytest.mark.parametrize(
+    "marker",
+    [None, "earlier", "this version", "both", "other role", "copied", "other name", "open", "link"],
+)
 def test_ac4_a_moved_folder_needs_proof(
     home: Path, monkeypatch: pytest.MonkeyPatch, command: Callable[..., Any], marker: Optional[str]
 ) -> None:
     root = home / "moved"
-    if marker:
-        paths.ensure_root(root, marker)
+    if marker in ("this version", "both"):
+        paths.ensure_root(root, "config")
     path = make(root / "developer_token.json", RECORDS["developer_token"])
+    if marker in ("earlier", "both"):
+        earlier_marker(root, "config")
+    elif marker == "other role":
+        earlier_marker(root, "cache")
+    elif marker == "copied":
+        earlier_marker(root, "config", inode=root.stat().st_ino + 1)
+    elif marker == "other name":
+        earlier_marker(root, "config", application="applemusic-mcp-secure")
+    elif marker == "open":
+        earlier_marker(root, "config").chmod(0o644)
+    elif marker == "link":
+        real = earlier_marker(root, "config")
+        real.rename(home / "real")
+        real.symlink_to(home / "real")
     monkeypatch.setenv("APPLEMUSIC_CONFIG_DIR", str(root))
     code, output = command("--apply", answer="remove")
-    proved = marker == "config"
+    proved = marker == "earlier"
     assert path.exists() is not proved
     assert code == (0 if proved else 1)
     assert (legacy.NO_MARKER in output) is not proved
@@ -1022,7 +1081,7 @@ def test_ac5_a_wrong_argument_is_not_quoted(
 ) -> None:
     before = snapshot(old)
     code, output = command(*arguments)
-    assert code == 2 and output == "usage: applemusic-mcp migrate-legacy [--apply]\n"
+    assert code == 2 and output == "usage: applemusic-mcp-secure migrate-legacy [--apply]\n"
     assert snapshot(old) == before
 
 
@@ -1031,6 +1090,23 @@ def test_ac5_a_reason_holds_no_cause(home: Path) -> None:
     with pytest.raises(legacy.Refused) as refusal:
         legacy._without(SECRET.encode(), {"developer_token"})
     assert refusal.value.__cause__ is None and refusal.value.__context__ is None
+
+
+def test_ac5_a_busy_installation_stops_it_before_anything_is_read(
+    old: Path, monkeypatch: pytest.MonkeyPatch, command: Callable[..., Any]
+) -> None:
+    def busy() -> None:
+        raise provenance.InstallationError("The installation is being changed.")
+
+    def refuse(*args: object) -> None:
+        raise AssertionError("it looked at the old files")
+
+    monkeypatch.setattr(provenance, "hold", busy)
+    monkeypatch.setattr(legacy, "roots", refuse)
+    before = snapshot(old)
+    code, output = command("--apply", answer="remove")
+    assert (code, output) == (2, "applemusic-mcp-secure: The installation is being changed.\n")
+    assert snapshot(old) == before
 
 
 # -- AC6: the hint of the server ------------------------------------------------
@@ -1064,7 +1140,7 @@ def test_ac6_the_hint_is_the_command_and_nothing_else(
     old: Path, start: Callable[[], tuple[str, str]], command: Callable[..., Any]
 ) -> None:
     before = snapshot(_config(old)), snapshot(old / ".applemusic-mcp")
-    assert start() == ("", "applemusic-mcp migrate-legacy\n")
+    assert start() == ("", "applemusic-mcp-secure migrate-legacy\n")
     assert (snapshot(_config(old)), snapshot(old / ".applemusic-mcp")) == before
 
 
@@ -1177,7 +1253,7 @@ def test_ac7_the_help_explains_the_command(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     for arguments in (["--help"], ["migrate-legacy", "--help"]):
-        monkeypatch.setattr(sys, "argv", ["applemusic-mcp", *arguments])
+        monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", *arguments])
         with pytest.raises(SystemExit) as stop:
             cli.main()
         assert stop.value.code == 0
@@ -1189,7 +1265,7 @@ def test_ac7_the_help_explains_the_command(
 @pytest.mark.parametrize(
     "words",
     [
-        "applemusic-mcp migrate-legacy --apply",
+        "applemusic-mcp-secure migrate-legacy --apply",
         "~/.config/applemusic-mcp-secure",
         "~/.applemusic-mcp-secure",
         "~/.cache/applemusic-mcp-secure",

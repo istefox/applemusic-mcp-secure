@@ -1,27 +1,10 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.epheterson/applemusic-mcp",
-  "description": "Apple Music MCP server: playlists, library, catalog, playback and Up Next, on Mac/Windows/Linux.",
+  "name": "io.github.istefox/applemusic-mcp-secure",
+  "description": "Read-only Apple Music MCP server for a Mac, installed locally from reviewed source.",
   "repository": {
-    "url": "https://github.com/epheterson/applemusic-mcp",
+    "url": "https://github.com/istefox/applemusic-mcp-secure",
     "source": "github"
   },
-  "version": "0.25.1",
-  "packages": [
-    {
-      "registryType": "pypi",
-      "identifier": "applemusic-mcp",
-      "version": "0.25.1",
-      "transport": {
-        "type": "stdio"
-      },
-      "runtimeHint": "uvx",
-      "packageArguments": [
-        {
-          "type": "positional",
-          "value": "serve"
-        }
-      ]
-    }
-  ]
+  "version": "0.25.2"
 }

@@ -115,7 +115,7 @@ def deprecation_notice(level: str | None) -> str:
     if name not in DEPRECATED_LEVELS:
         return ""
     return (
-        f"applemusic-mcp: level '{name}' is deprecated and now means "
+        f"applemusic-mcp-secure: level '{name}' is deprecated and now means "
         f"'{DEPRECATED_LEVELS[name]}'. Web players and UI control stay disabled."
     )
 
@@ -126,7 +126,7 @@ def user_token_notice() -> str:
     ADR 0001 asks for it: the variable has no effect. The value is not repeated."""
     if not os.environ.get(ENV_USER_TOKEN, "").strip():
         return ""
-    return f"applemusic-mcp: {ENV_USER_TOKEN} is ignored: {_REASONS['account']}."
+    return f"applemusic-mcp-secure: {ENV_USER_TOKEN} is ignored: {_REASONS['account']}."
 
 
 # The record of this process. Written once by ``freeze``; nothing resets it.

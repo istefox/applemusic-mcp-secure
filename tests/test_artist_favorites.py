@@ -95,7 +95,7 @@ def test_artists_cannot_be_disliked_or_starred(apple):
 def test_needs_the_sign_in(apple, monkeypatch):
     monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
     out = rate("love", "Radiohead")
-    assert out.startswith("Error") and "applemusic-mcp login" in out and apple.writes == []
+    assert out.startswith("Error") and "applemusic-mcp-secure login" in out and apple.writes == []
 
 
 @pytest.mark.usefixtures("upstream_bodies")

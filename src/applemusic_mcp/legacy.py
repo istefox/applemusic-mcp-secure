@@ -1,6 +1,6 @@
 """Credentials that an earlier version, or the original project, left in files.
 
-``applemusic-mcp migrate-legacy`` finds them and, one at a time and after a person
+``applemusic-mcp-secure migrate-legacy`` finds them and, one at a time and after a person
 says so, removes them. None can be moved to the keychain: ADR 0001 admits no token
 from these places, so there is nothing here that reads one out.
 
@@ -40,7 +40,7 @@ try:
 except ImportError:  # Windows, where ``is_supported`` is False
     fcntl = None  # type: ignore[assignment]
 
-COMMAND: Final = "applemusic-mcp migrate-legacy"
+COMMAND: Final = "applemusic-mcp-secure migrate-legacy"
 
 DEVELOPER: Final = "developer token"
 USER: Final = "Music User Token"
@@ -198,7 +198,7 @@ class _Root:
         path: The folder.
         shown: How it is named to people.
         fixed: It is the default folder of the original project. Any other one can be
-            changed only with an ownership marker.
+            changed only with the ownership marker of an earlier version.
         problem: Why it is not opened at all, or None.
     """
 
@@ -564,7 +564,7 @@ def _blocked(root: _Root, folder: int) -> Optional[str]:
     """Why nothing can be removed from an open folder of ours, or None."""
     if os.fstat(folder).st_mode & _OTHERS_WRITE:
         return OPEN_TO_OTHERS
-    if not root.fixed and not paths.has_valid_marker(folder, root.role):
+    if not root.fixed and not paths.has_valid_upstream_marker(folder, root.role):
         return NO_MARKER
     return None
 

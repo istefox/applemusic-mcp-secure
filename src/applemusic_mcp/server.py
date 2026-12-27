@@ -973,10 +973,12 @@ def get_storefront() -> str:
 # and reports the mcp library's own version there instead (a client would show
 # "Apple Music 1.25.0"); 2.x accepts one but leaves it blank if unset. Pass it
 # where it is supported.
+# The name is this fork's own, so that a client can tell it from upstream's server.
+SERVER_NAME = "io.github.istefox/applemusic-mcp-secure"
 try:
-    mcp = FastMCP("Apple Music", version=_pkg_version)
+    mcp = FastMCP(SERVER_NAME, version=_pkg_version)
 except TypeError:  # mcp 1.x
-    mcp = FastMCP("Apple Music")
+    mcp = FastMCP(SERVER_NAME)
 
 
 class ToolFailed(Exception):
@@ -1658,7 +1660,7 @@ def _playlist_remove_api(
                     "Retry once the window clears."
                 )
             if st == "expired":
-                return f"Error: your web session expired — re-run `applemusic-mcp login`. ({msg})"
+                return f"Error: your web session expired — re-run `applemusic-mcp-secure login`. ({msg})"
             return (
                 f"Error: couldn't remove from '{playlist}' over the web API ({msg}). This "
                 "playlist was likely created in Music.app, which the web API can't modify "
@@ -3019,7 +3021,7 @@ def _add_to_library_api(catalog_ids: list[str], content_type: str = "songs") -> 
         if response.status_code in (401, 403):
             return False, (
                 f"Not authorized (status {response.status_code}) — your session may have "
-                "expired. Re-run `applemusic-mcp login`."
+                "expired. Re-run `applemusic-mcp-secure login`."
             )
         return False, f"API returned status {response.status_code}"
     except (
@@ -3820,7 +3822,7 @@ def _rate_song_api(song_id: str, rating: str) -> tuple[bool, str]:
         if response.status_code in (401, 403):
             return False, (
                 f"Not authorized (status {response.status_code}) — your session may have "
-                "expired. Re-run `applemusic-mcp login`."
+                "expired. Re-run `applemusic-mcp-secure login`."
             )
         return False, f"API returned status {response.status_code}"
     except Exception as e:
@@ -5052,7 +5054,7 @@ class _WebPlaylist:
                     "Retry once the window clears."
                 )
             if st == "expired":
-                return f"Error: your web session expired — re-run `applemusic-mcp login`. ({msg})"
+                return f"Error: your web session expired — re-run `applemusic-mcp-secure login`. ({msg})"
             return (
                 f"Error: couldn't add to '{self.label}' over the web API ({msg}). This "
                 "playlist was likely created in Music.app, which the web API can't "
@@ -6842,7 +6844,7 @@ def library(
     year: str = "",
     replay_action: str = "",
 ) -> str:
-    """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). It reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (macOS; top songs only, no play counts); this version can't add them. The Replay playlists then work like any playlist in the playlist tool. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (needs the user's MusicKit key and sign-in); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app). With track empty and artist set, action='rate' acts on the ARTIST (Favorite, the red star in Music's All Artists): rate_action 'love' favorites, 'clear' removes, 'get' says which; artist is a name or catalog artist ID; needs the sign-in (`applemusic-mcp login`)."""
+    """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). It reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (macOS; top songs only, no play counts); this version can't add them. The Replay playlists then work like any playlist in the playlist tool. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (needs the user's MusicKit key and sign-in); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app). With track empty and artist set, action='rate' acts on the ARTIST (Favorite, the red star in Music's All Artists): rate_action 'love' favorites, 'clear' removes, 'get' says which; artist is a name or catalog artist ID; needs the sign-in (`applemusic-mcp-secure login`)."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "search":
@@ -7655,7 +7657,7 @@ def _library_replay_add(year: str) -> str:
     if response.status_code in (401, 403):
         return (
             f"Error adding Replay playlists: not authorized ({response.status_code}). "
-            "Run `applemusic-mcp login` again."
+            "Run `applemusic-mcp-secure login` again."
         )
     if response.status_code not in (200, 201, 202, 204):
         return f"Error adding Replay playlists: Apple Music returned {response.status_code}"
@@ -9998,7 +10000,7 @@ def config(
     clear-tracks, clear-exports, clear-audit-log.
 
     Auth: auth-status (or status) says what can be read and where to check the sign-in.
-    Signing in and out are done only by the user, in a terminal: `applemusic-mcp
+    Signing in and out are done only by the user, in a terminal: `applemusic-mcp-secure
     import-key`, `login`, `logout`, `reset`.
     """
     action = action.lower().strip().replace("_", "-")
@@ -10673,7 +10675,7 @@ def _auth_action(action: str = "status") -> str:
     if action in ("signin", "login"):
         return (
             "Error: Signing in is done only by the user, in a terminal: "
-            "`applemusic-mcp login`. Nothing was changed."
+            "`applemusic-mcp-secure login`. Nothing was changed."
         )
     if action not in ("status", "info"):
         return f"Unknown action: {action}. Use: status"
@@ -12263,7 +12265,7 @@ def main():
         paths.pin()
         lvl = capabilities.freeze()
     except (ValueError, paths.PathRefused) as e:
-        print(f"applemusic-mcp: {e}", file=sys.stderr)
+        print(f"applemusic-mcp-secure: {e}", file=sys.stderr)
         sys.exit(2)
     capabilities.install_network_guard()
     atexit.register(_shutdown_browser_engine)
@@ -12276,11 +12278,11 @@ def main():
     try:
         policy.validate(_registered_tools)
     except policy.PolicyError as e:
-        print(f"applemusic-mcp: the server can't start: {e}", file=sys.stderr)
+        print(f"applemusic-mcp-secure: the server can't start: {e}", file=sys.stderr)
         sys.exit(2)
     if lvl.name == "music" and not APPLESCRIPT_AVAILABLE:
         print(
-            "applemusic-mcp: level music reads Music.app, which needs macOS; only local "
+            "applemusic-mcp-secure: level music reads Music.app, which needs macOS; only local "
             "status and history work on this system.",
             file=sys.stderr,
         )

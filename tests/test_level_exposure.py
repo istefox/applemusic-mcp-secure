@@ -65,7 +65,7 @@ async def _call(s, tool, arguments):
 
 
 def _config_file(home):
-    return home / ".config" / "applemusic-mcp" / "config.json"
+    return home / ".config" / "applemusic-mcp-secure" / "config.json"
 
 
 def _run(args, home, fn):
@@ -92,7 +92,7 @@ def test_a_refused_setting_stops_the_server(args, tmp_path):
     )
     assert done.returncode == 2
     assert done.stdout == ""  # stdout belongs to the MCP messages
-    assert "applemusic-mcp: " in done.stderr
+    assert "applemusic-mcp-secure: " in done.stderr
 
 
 @pytest.mark.parametrize("level", ["music", "api", "web"])
@@ -161,8 +161,9 @@ def test_the_hint_about_old_files_is_not_for_the_client(args, left, tmp_path):
     """It is one line on stderr. The tools and their schemas are the same with and
     without it, and no call runs the command."""
     if left:
-        _config_file(tmp_path).parent.mkdir(parents=True)
-        (_config_file(tmp_path).parent / "developer_token.json").write_text("{}")
+        folder = tmp_path / ".config" / "applemusic-mcp"  # the name earlier versions used
+        folder.mkdir(parents=True)
+        (folder / "developer_token.json").write_text("{}")
     env = {**os.environ, "APPLEMUSIC_MCP_HOME": str(tmp_path)}
     env.pop("APPLEMUSIC_LEVEL", None)
     env.pop("APPLEMUSIC_ALLOW_UI", None)
@@ -180,6 +181,6 @@ def test_the_hint_about_old_files_is_not_for_the_client(args, left, tmp_path):
         tools, answer = asyncio.run(talk(errlog))
         errlog.seek(0)
         lines = errlog.read().splitlines()
-    assert lines.count("applemusic-mcp migrate-legacy") == (1 if left else 0)
+    assert lines.count("applemusic-mcp-secure migrate-legacy") == (1 if left else 0)
     assert "migrate" not in tools and "legacy" not in tools
     assert "developer_token" not in answer and "Error" in answer

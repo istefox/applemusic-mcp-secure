@@ -47,6 +47,6 @@ Delete the VM when you are done, and leave the template as it was.
 | `tests` | The suite on Linux with Python 3.10 to 3.13 and on macOS with Python 3.12, a default `pip` install, and the suite with MCP 2.x |
 | `CodeQL` | Analysis of the Python code and of the workflows |
 
-Both run on pull requests to `main`, drafts included, and on pushes to `main`. The release and publishing workflows are disabled in this fork. They use standard hosted runners and no Apple credential. Everything in a pull request, logs included, is public.
+Both run on pull requests to `main`, drafts included, and on pushes to `main`. The release and publishing workflows are disabled in this fork and have no publishing steps, see [versions of this fork](../RELEASING.md). They use standard hosted runners and no Apple credential. Everything in a pull request, logs included, is public.
 
 Before a merge, check that the runs belong to the current head of the pull request and that every required job passed. Results of an earlier commit don't count. The settings of the repository are in [fork repository settings](fork-repository-settings.md).

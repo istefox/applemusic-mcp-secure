@@ -755,7 +755,7 @@ class TestLibraryAdd:
         monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
         result = server._library_add(track="Song A")
         assert "Error" in result
-        assert "import-key" in result and "applemusic-mcp login" in result
+        assert "import-key" in result and "applemusic-mcp-secure login" in result
 
     @responses.activate
     def test_catalog_id_track_success(
@@ -1459,7 +1459,7 @@ class TestLibraryReplayRecapMusicApp:
     def test_missing_year_lists_the_ones_in_music_app(self, replay_local):
         out = server.library(action="replay", year="2019")
         assert out.startswith("Error: no Replay 2019 playlist in Music.app. Available: 2025, 2024.")
-        assert "applemusic-mcp login" not in out  # it wouldn't add the missing year
+        assert "applemusic-mcp-secure login" not in out  # it wouldn't add the missing year
 
     def test_all_time_reads_the_replay_all_time_playlist(self, replay_local):
         replay_local.lib["Replay All Time"] = 100
@@ -1473,7 +1473,7 @@ class TestLibraryReplayRecapMusicApp:
     def test_all_time_not_added_says_where_to_get_it(self, replay_local):
         out = server.library(action="replay", year="all-time")
         assert out.startswith("Error: no Replay All Time playlist in Music.app.")
-        assert "Home page" in out and "applemusic-mcp login" not in out
+        assert "Home page" in out and "applemusic-mcp-secure login" not in out
         assert replay_local.reads == []
 
     def test_no_replay_playlists_says_how_to_get_one(self, replay_local):
@@ -1481,7 +1481,7 @@ class TestLibraryReplayRecapMusicApp:
             del replay_local.lib[name]
         out = server.library(action="replay")
         assert "No Replay playlists in your Music library" in out
-        assert "Home page" in out and "applemusic-mcp login" not in out
+        assert "Home page" in out and "applemusic-mcp-secure login" not in out
 
     def test_albums_or_artists_alone_are_not_available(self, replay_local):
         out = server.library(action="replay", types="artists")

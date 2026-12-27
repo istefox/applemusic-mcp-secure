@@ -1,11 +1,10 @@
-# applemusic-mcp
+# applemusic-mcp-secure
 
-[![Release](https://img.shields.io/github/v/release/epheterson/applemusic-mcp.svg?label=release)](https://github.com/epheterson/applemusic-mcp/releases)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![macOS](https://img.shields.io/badge/macOS-15%20%7C%2026-blue.svg)]()
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
-[![Downloads](https://static.pepy.tech/badge/applemusic-mcp)](https://pepy.tech/project/applemusic-mcp)
+[![macOS](https://img.shields.io/badge/macOS-27-blue.svg)](docs/local-install.md)
 [![MCP](https://img.shields.io/badge/MCP-server-purple.svg)](https://modelcontextprotocol.io/)
+
+A read-only fork of [applemusic-mcp](https://github.com/epheterson/applemusic-mcp), for personal use. It is not published anywhere: [install it from reviewed source](docs/local-install.md).
 
 MCP server for Apple Music. It gives any [MCP client](https://modelcontextprotocol.io/clients) (Claude, Cursor, Cline, Windsurf) control of your playlists, library, catalog, discovery, playback, and the Up Next queue. Runs on macOS, Windows, and Linux.
 
@@ -77,39 +76,22 @@ Music.app's catalog search and catalog play click inside the app, so this fork d
 
 **Requirements:** Python 3.10+ and a Mac. On Linux only the catalog works, at level `api`; the server doesn't start on Windows in this fork. No browser is needed or started.
 
-> The commands below install the **original project's** package from PyPI, which has none of the limits described here. To run this fork, follow [install this fork's code](docs/fork.md#install-this-forks-code).
+**Install this fork** from a commit you have reviewed: [local installation](docs/local-install.md). `pip install applemusic-mcp`, `uvx applemusic-mcp` and the Claude Code plugin of that name install the **original project**, which has none of the limits described here.
 
-**Claude Code**, one line:
-
-```bash
-claude mcp add "Apple Music" -- uvx applemusic-mcp serve --level music
-```
-
-Or as a **Claude Code plugin**, which adds a skill that teaches Claude the tools (it sets no level, and installs the original package):
-
-```
-/plugin marketplace add epheterson/applemusic-mcp
-/plugin install applemusic-mcp@applemusic-mcp
-```
-
-**Claude Desktop / Cursor / Cline / Windsurf**, install once, then add the config block:
-
-```bash
-pipx install applemusic-mcp        # or: pip install applemusic-mcp
-```
+Then add the server to your client, with the full path of the launcher. Replace `YOU` with your user name:
 
 ```json
 {
   "mcpServers": {
     "Apple Music": {
-      "command": "applemusic-mcp",
+      "command": "/Users/YOU/Library/Application Support/applemusic-mcp-secure/applemusic-mcp-secure",
       "args": ["serve", "--level", "music"]
     }
   }
 }
 ```
 
-Change `music` to `api` to [read the online catalog](#choose-how-much-it-can-reach). Off the Mac use `api`, since `music` needs Music.app. Config file locations, storage folders and source installs: [configuration](docs/configuration.md).
+Change `music` to `api` to [read the online catalog](#choose-how-much-it-can-reach). Off the Mac use `api`, since `music` needs Music.app; the installer is for the Mac only. Config file locations and storage folders: [configuration](docs/configuration.md).
 
 Restart your client and try *"List my Apple Music playlists"* or *"What's playing?"* The first time it reads your library, macOS asks whether the app that runs the server may control Music. That is the only permission it needs.
 
@@ -117,7 +99,7 @@ Restart your client and try *"List my Apple Music playlists"* or *"What's playin
 
 Not needed for Music.app or for song search. Credentials are kept only in the macOS login keychain. There is no file and no fallback: on Windows and Linux, and wherever the keychain can't be used, the tools that need no credential keep working and the others say what is missing.
 
-This describes the source in this repository. The `applemusic-mcp` package on PyPI and the Claude Code plugin install the original project, which has other commands. The installation with the signed Python that the keychain needs is not published yet.
+The keychain needs the signed Python that the [local installation](docs/local-install.md) sets up. In the commands below, `applemusic-mcp-secure` stands for the full path of the launcher.
 
 | For | You need | Status |
 |---|---|---|
@@ -127,8 +109,8 @@ This describes the source in this repository. The `applemusic-mcp` package on Py
 | Your account data online: recently played, recommendations | The key, and a sign-in | **Disabled in this version** |
 
 ```bash
-applemusic-mcp import-key AuthKey_ABC123.p8   # asks for the Team ID and the Key ID
-APPLEMUSIC_LEVEL=api applemusic-mcp status    # what is on, what is off and why
+applemusic-mcp-secure import-key AuthKey_ABC123.p8   # asks for the Team ID and the Key ID
+APPLEMUSIC_LEVEL=api applemusic-mcp-secure status    # what is on, what is off and why
 ```
 
 Signing in through Safari or Chrome is disabled, and a token saved in a file by an earlier version is not read. Where the key comes from, and what to do with the `.p8` file afterwards: [credentials and signing in](docs/sign-in.md).
@@ -147,19 +129,19 @@ Seven action-based tools keep the MCP context small. Each takes an `action` and 
 | `queue` | list, set, play_next, play_last, remove, jump, clear, autoplay (Up Next — Safari on macOS, Chrome elsewhere; `engine=` to pick) |
 | `config` | status, signin, logout, reset, info, set-pref, list-storefronts, audit-log, clear-audit-log, clear-tracks, clear-exports |
 
-Batching, importing playlists, dry runs, export formats and storefronts: [usage patterns](https://github.com/epheterson/applemusic-mcp/blob/main/docs/usage.md).
+Batching, importing playlists, dry runs, export formats and storefronts: [usage patterns](docs/usage.md).
 
 ## CLI
 
 ```bash
-applemusic-mcp serve --level music   # run the MCP server (your client calls this)
-applemusic-mcp import-key KEY.p8     # store your MusicKit private key in the login keychain
-applemusic-mcp login                 # sign in for your account data (not available yet)
-applemusic-mcp logout                # remove the sign-in, keep the private key
-applemusic-mcp status                # permission level, routes, credentials, macOS permissions needed
-applemusic-mcp reset                 # delete every credential, the private key included, and config.json (asks first)
-applemusic-mcp reset --all --force   # full uninstall: also the browser profile and the cache (asks first)
-applemusic-mcp migrate-legacy        # show credentials left in files by an earlier version (--apply: remove, one by one)
+applemusic-mcp-secure serve --level music   # run the MCP server (your client calls this)
+applemusic-mcp-secure import-key KEY.p8     # store your MusicKit private key in the login keychain
+applemusic-mcp-secure login                 # sign in for your account data (not available yet)
+applemusic-mcp-secure logout                # remove the sign-in, keep the private key
+applemusic-mcp-secure status                # permission level, routes, credentials, macOS permissions needed
+applemusic-mcp-secure reset                 # delete every credential, the private key included, and config.json (asks first)
+applemusic-mcp-secure reset --all --force   # full uninstall: also the browser profile and the cache (asks first)
+applemusic-mcp-secure migrate-legacy        # show credentials left in files by an earlier version (--apply: remove, one by one)
 ```
 
 ## Good to know
@@ -169,18 +151,11 @@ applemusic-mcp migrate-legacy        # show credentials left in files by an earl
 - **Apple Music Replay comes from your playlists.** Add them yourself from **Replay: Your Top Music** on Music's Home page, and `library(action="replay")` reads them in rank order: top songs only, no play counts, albums or artists, at every level.
 - A handful of user playlists silently revert AppleScript edits ([known Music.app bug](https://www.macscripter.net/t/add-current-track-from-apple-music-to-playlist/72058)); the server detects and surfaces the rollback.
 
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=epheterson/applemusic-mcp&type=Date)](https://star-history.com/#epheterson/applemusic-mcp&Date)
-
 ---
 
 ## License
 
 MIT · *Unofficial community project — not affiliated with or endorsed by Apple. Uses your own Apple Music account for personal use; follow Apple's terms.*
-
-<!-- Identifier for the official MCP Registry (PyPI ownership check). -->
-mcp-name: io.github.epheterson/applemusic-mcp
 
 ## Credits
 

@@ -169,7 +169,7 @@ def _err(r: requests.Response, action: str) -> str:
     note_status(r.status_code)
     reason = f"status {r.status_code}"
     if r.status_code in (401, 403):
-        reason += " — not authorized, re-run `applemusic-mcp login`"
+        reason += " — not authorized, re-run `applemusic-mcp-secure login`"
     if r.status_code == 429:
         reason += " — rate limited; wait (Apple's window is rolling, up to ~60 min)"
     return f"{reason}: {apple}" if apple else reason
