@@ -323,6 +323,18 @@ def cleanup_test_playlists():
 
 
 @pytest.fixture
+def upstream_bodies(monkeypatch):
+    """Let one test run the body of an operation that this release excludes.
+
+    The bodies are kept as they are upstream, and so are their tests. Ask for this by
+    name, on the single test that needs it: ``@pytest.mark.usefixtures("upstream_bodies")``.
+    Never autouse, never on a module. Nothing in the package can do the same."""
+    from applemusic_mcp import destructive
+
+    monkeypatch.setattr(destructive, "deny", lambda: None)
+
+
+@pytest.fixture
 def temp_config_dir(tmp_path):
     """Create a temporary config directory."""
     config_dir = tmp_path / ".config" / "applemusic-mcp"

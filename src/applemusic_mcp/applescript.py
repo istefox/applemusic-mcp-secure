@@ -24,7 +24,7 @@ import shutil
 import time
 from typing import Any, Callable, Optional
 
-from . import macperms
+from . import destructive, macperms
 
 
 def is_available() -> bool:
@@ -1451,6 +1451,7 @@ def copy_playlist_tracks(source_id: str, dest_id: str) -> tuple[bool, Any]:
         (True, (tracks_in_destination, tracks_in_source, refused_names))
         or (False, error).
     """
+    destructive.deny()
     safe_source = _escape_for_applescript(source_id)
     safe_dest = _escape_for_applescript(dest_id)
     first_total = None
@@ -1859,6 +1860,7 @@ def move_to_root(item_name: str) -> tuple[bool, str]:
     Returns:
         Tuple of (success, message or error)
     """
+    destructive.deny()
     safe_item = _escape_for_applescript(item_name)
     # This is a delete-and-recreate, not a move: the original playlist is
     # deleted and the persistent ID changes. Resolving it by partial match
@@ -1943,6 +1945,7 @@ def delete_folder(folder_path: str) -> tuple[bool, str]:
     Returns:
         Tuple of (success, message or error)
     """
+    destructive.deny()
     script = f"""
     tell application "Music"
 {_resolve_folder_path_applescript(folder_path)}
@@ -2057,6 +2060,7 @@ def delete_playlist(playlist_name: str) -> tuple[bool, str]:
     Returns:
         Tuple of (success, message or error)
     """
+    destructive.deny()
     safe_name = _escape_for_applescript(playlist_name)
     script = f"""
     tell application "Music"
@@ -2085,6 +2089,7 @@ def rename_playlist(playlist_name: str, new_name: str) -> tuple[bool, str]:
     Returns:
         Tuple of (success, message or error)
     """
+    destructive.deny()
     safe_old = _escape_for_applescript(playlist_name)
     safe_new = _escape_for_applescript(new_name)
     script = f"""
@@ -2313,6 +2318,7 @@ def remove_track_from_playlist(
     Returns:
         Tuple of (success, message or error)
     """
+    destructive.deny()
     safe_playlist = _escape_for_applescript(playlist_name)
     track_filter = _track_filter_clause(track_name, artist, track_id)
     if track_filter is None:
@@ -2383,6 +2389,7 @@ def remove_from_library(
     Returns:
         Tuple of (success, message or error)
     """
+    destructive.deny()
     track_filter = _track_filter_clause(track_name, artist, track_id)
     if track_filter is None:
         return False, "Must provide track_name or track_id"
@@ -4059,6 +4066,7 @@ def love_track(track_name: str, artist: Optional[str] = None) -> tuple[bool, str
     Returns:
         Tuple of (success, message or error)
     """
+    destructive.deny()
     track_resolve = _resolve_library_track_applescript(track_name, artist)
 
     script = f"""
@@ -4085,6 +4093,7 @@ def dislike_track(track_name: str, artist: Optional[str] = None) -> tuple[bool, 
     Returns:
         Tuple of (success, message or error)
     """
+    destructive.deny()
     track_resolve = _resolve_library_track_applescript(track_name, artist)
 
     script = f"""
@@ -4139,6 +4148,7 @@ def set_rating(track_name: str, rating: int, artist: Optional[str] = None) -> tu
     Returns:
         Tuple of (success, message or error)
     """
+    destructive.deny()
     rating = max(0, min(100, rating))
     track_resolve = _resolve_library_track_applescript(track_name, artist)
 
@@ -5504,6 +5514,7 @@ def copy_tracks_in_order(
 def clear_playlist(persistent_id: str) -> tuple[bool, Any]:
     """Remove every track from a user playlist (the songs stay in the library),
     in ranges from the end. Returns (True, tracks_left) or (False, error)."""
+    destructive.deny()
     safe = _escape_for_applescript(persistent_id)
     script = f"""
     tell application "Music"
@@ -5536,6 +5547,7 @@ def clear_playlist(persistent_id: str) -> tuple[bool, Any]:
 
 def delete_playlist_by_id(persistent_id: str) -> tuple[bool, str]:
     """Delete exactly the user playlist with this persistent ID; no name fallback."""
+    destructive.deny()
     safe = _escape_for_applescript(persistent_id)
     script = f"""
     tell application "Music"

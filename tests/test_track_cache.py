@@ -210,6 +210,7 @@ class TestCachePersistence:
 class TestClearCache:
     """Test cache clearing functionality."""
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_clear_removes_all_entries(self, tmp_path):
         """Should remove all cache entries."""
         with patch("applemusic_mcp.track_cache.get_cache_dir", return_value=tmp_path):
@@ -223,6 +224,7 @@ class TestClearCache:
             assert len(cache._cache["albums"]) == 0
             assert len(cache._cache["name_index"]) == 0
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_clear_persists_to_disk(self, tmp_path):
         """Should save empty cache to disk."""
         with patch("applemusic_mcp.track_cache.get_cache_dir", return_value=tmp_path):

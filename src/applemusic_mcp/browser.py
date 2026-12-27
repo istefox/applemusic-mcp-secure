@@ -45,7 +45,7 @@ logger = get_logger(__name__)
 
 MUSIC_URL = "https://music.apple.com"
 BROWSE_URL = f"{MUSIC_URL}/us/browse"
-from . import paths
+from . import destructive, paths, policy
 from .musickit_js import (  # shared MusicKit JS (Chrome + Safari engines)
     _ADD_JS,
     _CONTROL_JS,
@@ -190,7 +190,8 @@ class _BrowserEngine:
 
         try:
             self._pw = sync_playwright().start()
-            PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+            paths.ensure_root(PROFILE_DIR.parent, "data")
+            PROFILE_DIR.mkdir(exist_ok=True)
             # 0700 — this profile holds the signed-in Apple ID session + the
             # media-user-token cookie (the most sensitive store in the project).
             try:
@@ -986,6 +987,8 @@ def clear_session() -> None:
     """Shut the browser engine down and delete the persistent Chrome profile (the
     signed-in Apple ID session). Lets logout/reset hand the user a clean slate so
     the next sign-in can use a different account."""
+    if policy.in_read_only_call():
+        destructive.deny()
     import shutil
 
     try:

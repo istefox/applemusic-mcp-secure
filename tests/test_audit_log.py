@@ -245,6 +245,7 @@ class TestFormatEntriesForDisplay:
 class TestClearAuditLog:
     """Tests for clear_audit_log function."""
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_clears_existing_log(self, mock_audit_log_for_all_tests):
         """Should delete the log file."""
         audit_log.log_action("test", {"data": "value"})
@@ -255,6 +256,7 @@ class TestClearAuditLog:
         assert result is True
         assert not mock_audit_log_for_all_tests.exists()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_returns_true_when_no_file(self, mock_audit_log_for_all_tests):
         """Should return True even when file doesn't exist."""
         assert not mock_audit_log_for_all_tests.exists()
@@ -263,6 +265,7 @@ class TestClearAuditLog:
 
         assert result is True
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_handles_permission_error(self, tmp_path):
         """Should return False on permission error."""
         # Create a read-only situation (mock the unlink to fail)

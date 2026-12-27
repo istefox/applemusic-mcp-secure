@@ -565,6 +565,7 @@ class TestTrackMetadata:
 class TestInputSanitization:
     """Test that user input is properly sanitized to prevent injection."""
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_quote_escaping_in_playlist_name(self, monkeypatch):
         """Should properly escape quotes in playlist names."""
         # Mock the AppleScript boundary so create/delete run offline; the quote

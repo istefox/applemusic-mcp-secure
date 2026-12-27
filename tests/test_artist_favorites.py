@@ -45,15 +45,18 @@ def rate(action, artist, track=""):
     return server._library_rate(action, track, artist)
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_love_an_artist_by_name(apple):
     out = rate("love", "Radiohead")
     assert "Radiohead" in out and "Favorited" in out and apple.fav == {"657515"}
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_love_by_catalog_id(apple):
     assert "Radiohead" in rate("love", "657515") and apple.fav == {"657515"}
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_clear_removes_the_favorite(apple):
     apple.fav.add("657515")
     out = rate("clear", "Radiohead")
@@ -66,16 +69,19 @@ def test_get_reports_the_state(apple):
     assert "Favorite" in rate("get", "Radiohead") and "not" not in rate("get", "Radiohead")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_ambiguous_name_refuses_and_lists_ids(apple):
     out = rate("love", "Air")
     assert out.startswith("Error") and "111" in out and "222" in out and apple.writes == []
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_unknown_artist(apple):
     out = rate("love", "Nobody At All")
     assert out.startswith("Error") and "No artist" in out and apple.writes == []
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_artists_cannot_be_disliked_or_starred(apple):
     for action in ("dislike", "set"):
         out = rate(action, "Radiohead")
@@ -83,17 +89,20 @@ def test_artists_cannot_be_disliked_or_starred(apple):
     assert apple.writes == []
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_needs_the_sign_in(apple, monkeypatch):
     monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
     out = rate("love", "Radiohead")
     assert out.startswith("Error") and "applemusic-mcp login" in out and apple.writes == []
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_api_failure_is_an_error(apple, monkeypatch):
     monkeypatch.setattr(server.amp_api, "favorite_artist", lambda a, on=True: (False, "HTTP 401"))
     assert rate("love", "Radiohead").startswith("Error")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_with_a_track_artist_still_just_narrows_the_song(monkeypatch):
     seen = {}
     monkeypatch.setattr(server, "_resolve_track", lambda t, a: seen.update(t=t, a=a) or [])
@@ -101,11 +110,13 @@ def test_with_a_track_artist_still_just_narrows_the_song(monkeypatch):
     assert seen == {"t": "Idioteque", "a": "Radiohead"}
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_clear_on_a_song_says_artists_only(monkeypatch):
     out = server._library_rate("clear", "Idioteque", "Radiohead")
     assert out.startswith("Error") and "artist" in out.lower()
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_tool_reaches_artist_rating(apple):
     out = server.library(action="rate", rate_action="love", artist="Radiohead")
     assert "Favorited" in out

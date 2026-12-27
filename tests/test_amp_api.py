@@ -43,6 +43,7 @@ def test_create_playlist():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_rename_uses_patch_attributes_name():
     responses.add(responses.PATCH, f"{amp_api.AMP}/me/library/playlists/p.1", status=204)
     ok, _ = amp_api.rename_playlist("p.1", "New Name")
@@ -65,6 +66,7 @@ def test_add_tracks_body_is_catalog_songs():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_remove_track_real_query_format():
     # The captured web-player call: DELETE .../tracks?ids[library-songs]=<rel>&mode=all
     responses.add(
@@ -80,6 +82,7 @@ def test_remove_track_real_query_format():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_remove_from_library_deletes_by_library_id():
     # Verified live: DELETE /me/library/songs/{libraryId} -> 204.
     responses.add(responses.DELETE, f"{amp_api.AMP}/me/library/songs/i.ABC", status=204)
@@ -144,6 +147,7 @@ def test_search_library_songs_no_catalog_id_for_an_upload():
     assert amp_api.search_library_songs("Demo")[0]["catalog_id"] == ""
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_delete_playlist_hits_amp_host():
     responses.add(responses.DELETE, f"{amp_api.AMP}/me/library/playlists/p.1", status=204)
     ok, _ = amp_api.delete_playlist("p.1")
@@ -152,6 +156,7 @@ def test_delete_playlist_hits_amp_host():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_delete_playlist_401_message():
     responses.add(responses.DELETE, f"{amp_api.AMP}/me/library/playlists/p.1", status=401)
     ok, msg = amp_api.delete_playlist("p.1")
@@ -176,6 +181,7 @@ def test_create_folder_posts_with_parent_relationship():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_move_playlist_to_folder_puts_parent():
     responses.add(responses.PUT, f"{amp_api.AMP}/me/library/playlists/p.1/parent", status=204)
     ok, _ = amp_api.move_playlist_to_folder("p.1", "p.FOLDER")
@@ -187,6 +193,7 @@ def test_move_playlist_to_folder_puts_parent():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_rate_love_puts_value_1():
     responses.add(responses.PUT, f"{amp_api.AMP}/me/ratings/songs/123", status=200)
     ok, msg = amp_api.rate("123", 1)
@@ -197,6 +204,7 @@ def test_rate_love_puts_value_1():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_rate_clear_deletes():
     responses.add(responses.DELETE, f"{amp_api.AMP}/me/ratings/songs/123", status=204)
     ok, msg = amp_api.rate("123", 0)
@@ -243,6 +251,7 @@ def test_error_reason_is_surfaced_and_logged(caplog):
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_401_reason_hints_signin():
     responses.add(
         responses.DELETE,
@@ -630,6 +639,7 @@ def test_create_playlist_error_status():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_rename_playlist_error_and_exception():
     responses.add(responses.PATCH, f"{amp_api.AMP}/me/library/playlists/p.1", status=403)
     ok, msg = amp_api.rename_playlist("p.1", "N")
@@ -637,6 +647,7 @@ def test_rename_playlist_error_and_exception():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_rename_playlist_exception():
     responses.add(
         responses.PATCH,
@@ -675,6 +686,7 @@ def test_add_tracks_exception():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_remove_track_error_and_exception():
     responses.add(
         responses.DELETE,
@@ -686,6 +698,7 @@ def test_remove_track_error_and_exception():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_remove_track_exception():
     responses.add(
         responses.DELETE,
@@ -697,6 +710,7 @@ def test_remove_track_exception():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_remove_from_library_error_and_exception():
     responses.add(responses.DELETE, f"{amp_api.AMP}/me/library/songs/i.ABC", status=404)
     ok, msg = amp_api.remove_from_library("i.ABC")
@@ -704,6 +718,7 @@ def test_remove_from_library_error_and_exception():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_remove_from_library_exception():
     responses.add(
         responses.DELETE,
@@ -715,6 +730,7 @@ def test_remove_from_library_exception():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_delete_playlist_exception():
     responses.add(
         responses.DELETE,
@@ -747,6 +763,7 @@ def test_create_folder_exception():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_delete_folder_ok():
     responses.add(responses.DELETE, f"{amp_api.AMP}/me/library/playlist-folders/p.F", status=204)
     ok, msg = amp_api.delete_folder("p.F")
@@ -754,6 +771,7 @@ def test_delete_folder_ok():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_delete_folder_error():
     responses.add(responses.DELETE, f"{amp_api.AMP}/me/library/playlist-folders/p.F", status=403)
     ok, msg = amp_api.delete_folder("p.F")
@@ -761,6 +779,7 @@ def test_delete_folder_error():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_delete_folder_exception():
     responses.add(
         responses.DELETE,
@@ -824,6 +843,7 @@ def test_resolve_folder_id_match_and_none():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_move_playlist_to_folder_error_and_exception():
     responses.add(responses.PUT, f"{amp_api.AMP}/me/library/playlists/p.1/parent", status=500)
     ok, msg = amp_api.move_playlist_to_folder("p.1", "p.F")
@@ -831,6 +851,7 @@ def test_move_playlist_to_folder_error_and_exception():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_move_playlist_to_folder_exception():
     responses.add(
         responses.PUT,
@@ -863,6 +884,7 @@ def test_get_rating_exception_is_none():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_rate_dislike_puts_value_negative_1():
     responses.add(responses.PUT, f"{amp_api.AMP}/me/ratings/songs/123", status=200)
     ok, msg = amp_api.rate("123", -1)
@@ -873,6 +895,7 @@ def test_rate_dislike_puts_value_negative_1():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_rate_error_status_surfaces_reason():
     responses.add(responses.PUT, f"{amp_api.AMP}/me/ratings/songs/123", status=500)
     ok, msg = amp_api.rate("123", 1)
@@ -880,6 +903,7 @@ def test_rate_error_status_surfaces_reason():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_rate_exception():
     responses.add(
         responses.PUT,
@@ -891,6 +915,7 @@ def test_rate_exception():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_err_empty_body_yields_bare_reason(caplog):
     """_err with an empty body returns just the reason (no snippet suffix)."""
     responses.add(responses.DELETE, f"{amp_api.AMP}/me/library/playlists/p.1", body="", status=500)
@@ -966,6 +991,7 @@ def test_note_status_ignores_other_errors():
 
 
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_err_429_explains_the_rolling_window():
     responses.add(responses.DELETE, f"{amp_api.AMP}/me/library/playlists/p.1", body="", status=429)
     ok, msg = amp_api.delete_playlist("p.1")

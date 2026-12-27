@@ -23,7 +23,7 @@ from typing import Optional
 
 import requests
 
-from . import auth, redaction
+from . import auth, destructive, redaction
 
 AMP = "https://amp-api.music.apple.com/v1"
 ORIGIN = "https://music.apple.com"
@@ -466,6 +466,7 @@ def create_playlist(name: str, description: str = "") -> tuple[bool, str]:
 
 def rename_playlist(playlist_id: str, name: str) -> tuple[bool, str]:
     """Rename a library playlist (PATCH attributes.name)."""
+    destructive.deny()
     try:
         r = requests.patch(
             f"{AMP}/me/library/playlists/{playlist_id}",
@@ -508,6 +509,7 @@ def remove_track(playlist_id: str, relationship_id: str) -> tuple[bool, str]:
     """Remove ONE track from a playlist — the web player's real per-track call:
     DELETE .../tracks?ids[library-songs]={relationshipId}&mode=all (the id is the
     playlist-track relationship id, i.xxx, from get_tracks)."""
+    destructive.deny()
     try:
         r = requests.delete(
             f"{AMP}/me/library/playlists/{playlist_id}/tracks",
@@ -526,6 +528,7 @@ def remove_from_library(library_song_id: str) -> tuple[bool, str]:
     """Remove ONE song from the user's library — the web player's real call,
     verified live: DELETE /me/library/songs/{libraryId} (the id is the
     library-song id, i.xxx, from search_library_songs/get_tracks). Returns 204."""
+    destructive.deny()
     try:
         r = requests.delete(
             f"{AMP}/me/library/songs/{library_song_id}", headers=_headers(), timeout=TIMEOUT
@@ -539,6 +542,7 @@ def remove_from_library(library_song_id: str) -> tuple[bool, str]:
 
 def delete_playlist(playlist_id: str) -> tuple[bool, str]:
     """Delete a library playlist (amp-api accepts it; the public host 401s)."""
+    destructive.deny()
     try:
         r = requests.delete(
             f"{AMP}/me/library/playlists/{playlist_id}", headers=_headers(), timeout=TIMEOUT
@@ -577,6 +581,7 @@ def create_folder(name: str, parent_id: str = ROOT_FOLDER) -> tuple[bool, str]:
 
 
 def delete_folder(folder_id: str) -> tuple[bool, str]:
+    destructive.deny()
     try:
         r = requests.delete(
             f"{AMP}/me/library/playlist-folders/{folder_id}", headers=_headers(), timeout=TIMEOUT
@@ -617,6 +622,7 @@ def resolve_folder_id(name: str) -> Optional[str]:
 def move_playlist_to_folder(playlist_id: str, folder_id: str = ROOT_FOLDER) -> tuple[bool, str]:
     """Move a playlist into a folder (or the root) — PUT the parent relationship.
     Note: the web player UI has no 'move to folder', so this goes beyond it."""
+    destructive.deny()
     try:
         r = requests.put(
             f"{AMP}/me/library/playlists/{playlist_id}/parent",
@@ -655,6 +661,7 @@ def get_rating(catalog_id: str, content_type: str = "songs") -> Optional[int]:
 
 def rate(catalog_id: str, value: int, content_type: str = "songs") -> tuple[bool, str]:
     """Love (value=1) or dislike (value=-1) a catalog item. value=0 clears."""
+    destructive.deny()
     try:
         if value == 0:
             r = requests.delete(
@@ -694,6 +701,7 @@ def artist_in_favorites(artist_id: str, storefront: str = "us") -> Optional[bool
 
 def favorite_artist(artist_id: str, on: bool = True) -> tuple[bool, str]:
     """Favorite (on=True) or un-favorite a catalog artist: the red star in Music."""
+    destructive.deny()
     try:
         send = requests.post if on else requests.delete
         r = send(
