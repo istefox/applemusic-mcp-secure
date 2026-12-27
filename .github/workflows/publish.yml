@@ -32,15 +32,23 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39  # v3.2.4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-cache: true
+          # Bump the two together: the checksum is the SHA-256 of that release's
+          # uv-x86_64-unknown-linux-gnu.tar.gz, the archive this runner downloads.
+          version: "0.14.0"
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+          # Release artifacts are built from fresh downloads only.
+          enable-cache: false
 
       - name: Set up Python
         run: uv python install 3.12
 
       - name: Build distributions
-        run: uv build
+        # build-constraints.txt pins hatchling and everything it needs, with
+        # hashes; --require-hashes also fails on a dependency missing from it.
+        # Regenerate it from build-constraints.in.
+        run: uv build --build-constraints build-constraints.txt --require-hashes
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -83,7 +91,7 @@ jobs:
       - name: Publish to PyPI
         # Pinned like everything else (see the policy at the top of the file);
         # Dependabot moves it if an advisory lands against it.
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           # Without this, a re-dispatch after an already-successful upload
           # fails here with "file already exists" and skips the registry job

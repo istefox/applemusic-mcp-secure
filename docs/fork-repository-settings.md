@@ -1,6 +1,6 @@
 # Fork repository settings
 
-These controls live in the GitHub settings of `istefox/applemusic-mcp-secure`, not in the code. The workflow files are unchanged, so the fork stays aligned with upstream.
+These controls live in the GitHub settings of `istefox/applemusic-mcp-secure`, not in the code. The workflow files differ from upstream only where [Pinned build tools](#pinned-build-tools) says so: check those lines when syncing.
 
 ## Controls
 
@@ -26,7 +26,34 @@ The names must match the job names in `.github/workflows/test.yml`. If a job is 
 
 **Dependabot.** Alerts and security updates are enabled. [`.github/dependabot.yml`](../.github/dependabot.yml) turns off routine version updates, so Dependabot opens pull requests only for security updates.
 
+**Allowed actions.** Workflows may use only the actions listed here, and every action must be pinned to a full commit SHA. The list covers all the workflow files, including the disabled ones:
+
+- `actions/checkout`, `actions/setup-python`, `actions/upload-artifact`, `actions/download-artifact`
+- `actions/attest-build-provenance`, and `actions/attest`, which it calls
+- `astral-sh/setup-uv`
+- `anchore/sbom-action`
+- `pypa/gh-action-pypi-publish`, which also calls `actions/setup-python`
+- `github/codeql-action/init`, `github/codeql-action/analyze`, `github/codeql-action/upload-sarif`
+- `ossf/scorecard-action`
+
+Before adding an action to a workflow, add it to the list, together with any action it calls. Otherwise the run fails.
+
 `test.yml` is active.
+
+## Pinned build tools
+
+These live in the repository, not in the GitHub settings.
+
+- **uv.** Every `setup-uv` step sets `version` and `checksum`. The checksum is the SHA-256 of `uv-x86_64-unknown-linux-gnu.tar.gz` in that uv release. Change both together.
+- **Lockfile.** The `pytest` jobs use `--locked`, so they fail when `uv.lock` does not match `pyproject.toml`. `fresh-install` and `mcp-2x` resolve without the lockfile on purpose.
+- **Release build.** `publish.yml` builds without a cache and takes the build backend and its dependencies from `build-constraints.txt`, with hashes. To update them, edit `build-constraints.in` and run the command in the header of `build-constraints.txt` with `--upgrade`.
+- **PyPI publish action.** `publish.yml` pins a newer release of `pypa/gh-action-pypi-publish` than upstream.
+
+To try the release build locally without publishing, use the uv version set in `publish.yml`:
+
+```bash
+uv build --no-cache --build-constraints build-constraints.txt --require-hashes -o "$(mktemp -d)"
+```
 
 ## Verify
 
@@ -47,6 +74,10 @@ gh api "repos/$REPO/rules/branches/main"
 # Workflow states
 gh api "repos/$REPO/actions/workflows" --jq '.workflows[] | {path, state}'
 
+# Actions policy, then the allowed actions
+gh api "repos/$REPO/actions/permissions"
+gh api "repos/$REPO/actions/permissions/selected-actions"
+
 # Latest CodeQL run on main
 gh run list -R "$REPO" -w codeql.yml -b main -L 1
 
@@ -63,6 +94,7 @@ Expected:
 - The `branch` ruleset has the rules `pull_request` (`required_approving_review_count: 0`), `required_status_checks` (the six checks above), `non_fast_forward` and `deletion`.
 - The `tag` ruleset covers `refs/tags/v*` and has the rule `creation`.
 - `release.yml` and `publish.yml` have the state `disabled_manually`; `scorecard.yml` has the state `disabled_fork`; `codeql.yml` and `test.yml` are `active`. GitHub also lists its own `dynamic/dependabot/` workflows.
+- `actions/permissions` returns `"enabled": true`, `"allowed_actions": "selected"` and `"sha_pinning_required": true`. `selected-actions` returns `false` for `github_owned_allowed` and `verified_allowed`, and in `patterns_allowed` the 13 actions above, each followed by `@*`.
 - The latest CodeQL run succeeded for both `analyze (python)` and `analyze (actions)`.
 - `vulnerability-alerts` returns 204 and `automated-security-fixes` returns `"enabled": true`.
 
@@ -79,6 +111,9 @@ gh api -X DELETE "repos/$REPO/rulesets/RULESET_ID"
 # Re-enable a workflow: release.yml, publish.yml or scorecard.yml
 gh api -X PUT "repos/$REPO/actions/workflows/scorecard.yml/enable"
 
+# Allow every action again, without requiring a full commit SHA
+gh api -X PUT "repos/$REPO/actions/permissions" -F enabled=true -f allowed_actions=all -F sha_pinning_required=false
+
 # Turn off CodeQL (use /enable to turn it back on)
 gh api -X PUT "repos/$REPO/actions/workflows/codeql.yml/disable"
 
@@ -88,5 +123,7 @@ gh api -X DELETE "repos/$REPO/automated-security-fixes"
 # Turn off Dependabot alerts; security updates depend on them
 gh api -X DELETE "repos/$REPO/vulnerability-alerts"
 ```
+
+The pinned build tools are ordinary file changes: revert the pull request that introduced them.
 
 Read [RELEASING.md](../RELEASING.md) before re-enabling `release.yml` or `publish.yml`: once active, `release.yml` runs on every push to `main`.

@@ -27,8 +27,12 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39  # v3.2.4
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          # Bump the two together: the checksum is the SHA-256 of that release's
+          # uv-x86_64-unknown-linux-gnu.tar.gz, the archive this runner downloads.
+          version: "0.14.0"
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
           enable-cache: true
 
       - name: Set up Python
@@ -37,7 +41,9 @@ jobs:
         run: uv python install "$PYVER"
 
       - name: Install project
-        run: uv sync --all-extras --dev
+        # --locked: test exactly the versions recorded in uv.lock, and fail if
+        # the lockfile no longer matches pyproject.toml.
+        run: uv sync --locked --all-extras --dev
 
       - name: Run tests + coverage
         # AppleScript-dependent tests (test_applescript.py) auto-skip on
@@ -45,7 +51,7 @@ jobs:
         # tests run on every Python version. Coverage is gated by a regression
         # floor (fail_under in pyproject); the live TEST_API/TEST_UI gates and
         # macOS-only branches aren't exercised here, so this is a floor, not 100%.
-        run: uv run pytest tests/ -q --tb=short --cov=applemusic_mcp --cov-report=term-missing
+        run: uv run --locked pytest tests/ -q --tb=short --cov=applemusic_mcp --cov-report=term-missing
 
   fresh-install:
     name: fresh pip install (unpinned resolution)

@@ -1,0 +1,6 @@
+# Build backend used for release builds. build-constraints.txt is generated from
+# this file; the command is in its header.
+#
+# To update: change the version here, run that command with --upgrade, and review
+# the diff of build-constraints.txt.
+hatchling==1.33.0
