@@ -282,24 +282,21 @@ class TestAddToPlaylist:
     """Tests for add_to_playlist function."""
 
     @responses.activate
-    def test_adds_tracks_successfully(self, mock_config_dir, mock_developer_token, mock_user_token):
+    def test_adds_tracks_successfully(
+        self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
+    ):
         """Should add tracks and return confirmation."""
         # Setup tokens
         sign_in(mock_developer_token, mock_user_token)
+        # Only macOS adds over the official API, so say so on every platform. The web
+        # player route has no mock here: a request to it would fail the test.
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
 
-        # macOS native posts to api.music.apple.com; non-mac (api engine) posts to
-        # amp-api. Mock both so the test passes on every platform.
         responses.add(
             responses.POST,
             "https://api.music.apple.com/v1/me/library/playlists/p.test123/tracks",
             status=204,
         )
-        responses.add(
-            responses.POST,
-            "https://amp-api.music.apple.com/v1/me/library/playlists/p.test123/tracks",
-            status=204,
-        )
-        _empty_amp_playlist_reads()  # the api engine reads the playlist before adding
         responses.add(
             responses.GET,
             "https://api.music.apple.com/v1/me/library/playlists/p.test123/tracks",
@@ -312,6 +309,26 @@ class TestAddToPlaylist:
 
         assert "Added" in result
         assert "3 track" in result
+
+    @responses.activate
+    def test_off_macos_an_add_is_refused_before_any_request(
+        self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
+    ):
+        """Elsewhere the add needs the web player route, which this version doesn't use."""
+        sign_in(mock_developer_token, mock_user_token)
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+        # Answered on purpose: a route opened by mistake would succeed, not fail by luck.
+        _empty_amp_playlist_reads()
+        responses.add(
+            responses.POST,
+            "https://amp-api.music.apple.com/v1/me/library/playlists/p.test123/tracks",
+            status=204,
+        )
+
+        with pytest.raises(server.amp_api.WebRouteUnavailable, match="Nothing was sent"):
+            server.playlist(action="add", playlist="p.test123", track="i.song1")
+
+        assert len(responses.calls) == 0
 
     def test_handles_empty_track(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Should return error for empty track."""

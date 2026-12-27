@@ -229,6 +229,18 @@ def test_a_tool_call_that_raises_forgets_its_token(stored, token, monkeypatch):
 
 # --- unexpected errors ------------------------------------------------------
 
+try:
+    from mcp.server.mcpserver.exceptions import UnexpectedToolError  # noqa: F401
+except ImportError:
+    _SDK_HIDES_ERRORS = False  # mcp 1.x sends the text of the error to the client
+else:
+    _SDK_HIDES_ERRORS = True  # mcp 2.x sends the tool's name only, and logs the error
+
+# What the client reads when ``_breaks`` or its copy over stdio stops ``library``.
+_CLIENT_READS = "Error executing tool library" + (
+    "" if _SDK_HIDES_ERRORS else ": outer [REDACTED] end"
+)
+
 
 def _breaks(*args, **kwargs):
     """Fail as a library might: the error and its cause quote the token, unlabelled."""
@@ -266,10 +278,11 @@ def test_an_unexpected_tool_error_reaches_the_client_redacted(stored, token, log
     with pytest.raises(Exception) as caught:
         asyncio.run(server.mcp.call_tool("library", {"action": "recently_played"}))
     text = _all_text(caught.value)
-    assert "outer [REDACTED] end" in str(caught.value)
+    assert str(caught.value) == _CLIENT_READS
     assert token not in text + log.getvalue() and "inner" not in text
     failed = caught.value.__cause__
-    assert isinstance(failed, server.ToolFailed)
+    # The package's own error, whatever the SDK then shows of it.
+    assert isinstance(failed, server.ToolFailed) and str(failed) == "outer [REDACTED] end"
     assert failed.__cause__ is None and failed.__context__ is None
     assert not _kept(token)
 
@@ -324,12 +337,16 @@ def _over_stdio(
     history, a read that every level has. The fixtures don't reach that process, so there the
     real keychain ends the server at the first use, and the test fails. So does another
     program or a question about permissions, which ``permissions`` answers instead.
+
+    The history needs macOS. The server is told that it has it, so the same path runs on
+    every platform; ``replacement`` can say otherwise.
     """
     script = f"""{_NO_REAL_MAC}
 from applemusic_mcp import auth, credential_store, redaction, server
 
 credential_store._macos_backend = lambda: os._exit(9)
 {permissions}
+server.APPLESCRIPT_AVAILABLE = True
 {textwrap.dedent(replacement)}
 server._library_history = replaced
 server.main()
@@ -371,6 +388,18 @@ def test_a_server_that_asks_macos_is_stopped(tmp_path):
         _over_stdio("replaced = None", [("playlist", {"action": "list"})], tmp_path, "")
 
 
+def test_without_macos_the_history_is_refused_over_stdio(tmp_path):
+    """The platform check answers, and the code behind it does not run."""
+    elsewhere = """
+        server.APPLESCRIPT_AVAILABLE = False
+
+        def replaced(*args, **kwargs):
+            real("the history")  # ends the server
+        """
+    answers, _ = _over_stdio(elsewhere, [HISTORY], tmp_path)
+    assert answers[0].content[0].text == "Error: snapshot action requires macOS"
+
+
 def test_an_unexpected_tool_error_over_stdio(tmp_path):
     """What the client receives, and stderr."""
     broken = """
@@ -385,7 +414,9 @@ def test_an_unexpected_tool_error_over_stdio(tmp_path):
         """
     answers, written = _over_stdio(broken, [HISTORY], tmp_path)
     answer = answers[0].model_dump_json()
-    assert "outer [REDACTED] end" in answer
+    assert answers[0].content[0].text == _CLIENT_READS
+    if _SDK_HIDES_ERRORS:  # then the reason must be in the server's log
+        assert "outer [REDACTED] end" in written
     assert '"isError":true' in answer or '"is_error":true' in answer
     assert "MadeUp" not in answer + written and "inner" not in answer + written
 
