@@ -24,6 +24,10 @@ _SCRIPT = re.compile(r"\btell\b|\bend (?:tell|try|repeat|if)\b|\bset \w+ to\b|\n
 # Reviewed lines that match and delete nothing in Apple Music.
 HARMLESS = {("musickit_js.py", "delete q.__shuffle")}  # JavaScript: a property of an object
 
+# The one deletion of a credential. The store refuses it to a client (test_destructive.py
+# proves that), and the command line, which may delete, has no guard to begin with.
+CREDENTIALS = {("cli.py", "get_store().delete")}
+
 _TRY = (ast.Try, *([ast.TryStar] if sys.version_info >= (3, 11) else []))
 _BROAD = {"Exception", "BaseException", "RuntimeError", "DestructiveOperationDenied"}
 
@@ -50,7 +54,8 @@ def _begins_with_guard(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool
 def _deletes(node: ast.AST, file: str) -> bool:
     """Whether this one node is a delete command or the means to send one."""
     if isinstance(node, ast.Attribute):
-        return node.attr == "delete"  # requests.delete, session.delete, called or not
+        # requests.delete, session.delete, called or not
+        return node.attr == "delete" and (file, ast.unparse(node)) not in CREDENTIALS
     if isinstance(node, ast.Call):
         name = ast.unparse(node.func).rpartition(".")[2]
         words = [_text(a) for a in (*node.args, *(k.value for k in node.keywords))]
@@ -186,6 +191,19 @@ def remove(name):
 )
 def test_the_scan_accepts(source: str) -> None:
     assert scan(source) == []
+
+
+@pytest.mark.parametrize(
+    "file,call,accepted",
+    [
+        ("cli.py", "get_store().delete(kind)", True),
+        ("server.py", "get_store().delete(kind)", False),
+        ("cli.py", "requests.delete(kind)", False),
+        ("cli.py", "store.delete(kind)", False),
+    ],
+)
+def test_the_scan_excepts_one_deletion_in_one_file(file: str, call: str, accepted: bool) -> None:
+    assert (scan(f"def f(kind):\n    {call}\n", file) == []) is accepted
 
 
 @pytest.mark.parametrize(

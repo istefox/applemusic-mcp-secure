@@ -4,7 +4,7 @@ folders, move, ratings).
 WHY THIS FILE EXISTS
 --------------------
 GitHub CI cannot validate these flows: they require a real Apple Music account
-(active subscription) with a developer token (generated OR harvested) and a
+(active subscription) with an imported MusicKit key and a
 captured media-user-token. That gap is exactly how #28/#37 shipped breakage —
 a change that "passes CI" can still be broken against the live account. These
 tests are the local gate that runs on a real, signed-in account BEFORE a
@@ -47,34 +47,25 @@ _PREFIX = "_UI_TEST_"
 
 pytestmark = [pytest.mark.ui]
 
-# Captured before conftest's autouse harvest stub, so the live gate can harvest a
-# REAL web token from Apple (amp-api rejects the stub).
-_REAL_HARVEST = auth.harvest_developer_token
-
 
 def _env_skip_reason() -> str:
     """Non-empty reason to skip, or '' when the live API environment is ready.
     Skips are CLEAN (env not ready) — never spurious failures."""
     if not os.environ.get("TEST_API"):
         return "live API gate is opt-in; run with TEST_API=1"
-    if not auth.has_any_developer_token():
-        return "no developer token (login --dev or a harvestable one) — can't reach the API"
+    if not auth.has_developer_token():
+        return "no private key — run `applemusic-mcp import-key`"
     try:
         auth.get_user_token()
     except Exception:
-        return "no media-user-token — run `applemusic-mcp signin` (or `authorize`)"
+        return "no media-user-token — run `applemusic-mcp login`"
     return ""
 
 
 @pytest.fixture(autouse=True)
-def _real_token_storage(monkeypatch):
-    """This gate runs against the user's REAL token storage (the OS keychain when
-    available), NOT conftest's file-mode guard — otherwise a user whose tokens
-    live in the keychain gets spurious 401s. Done with monkeypatch (per-test,
-    auto-restored) so it NEVER leaks into the rest of the session. The skip check
-    runs here, after the env is cleared, so it sees the real tokens."""
-    monkeypatch.delenv("APPLEMUSIC_NO_KEYRING", raising=False)
-    monkeypatch.setattr(auth, "harvest_developer_token", _REAL_HARVEST)  # real web token
+def _real_credentials():
+    """This gate uses the user's own credentials: conftest leaves the real store in
+    place for its markers. The skip check runs here, so it sees them."""
     reason = _env_skip_reason()
     if reason:
         pytest.skip(reason)

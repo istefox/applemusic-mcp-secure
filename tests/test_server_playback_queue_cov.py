@@ -20,6 +20,8 @@ import responses
 from applemusic_mcp import safari_player, server
 from applemusic_mcp.server import InputType, ResolvedInput, ResolvedPlaylist
 
+from .fake_keychain import sign_in
+
 
 @pytest.fixture(autouse=True)
 def _reset_active_playback():
@@ -703,8 +705,8 @@ class TestCatalogMissPlay:
         )
         assert server.macperms.ui_permission() in out and ("web" in out.lower() or "engine=" in out.lower())
 
-    def test_no_user_token_signin_message(self, monkeypatch):
-        """Line 7210: no user token -> 'signin' in message."""
+    def test_no_user_token_message(self, monkeypatch):
+        """No user token: what the user can do by hand, not a sign-in that would not help."""
         monkeypatch.setattr(
             server.asc, "open_catalog_and_play", lambda url, track_name="": (False, "UI fail")
         )
@@ -713,7 +715,7 @@ class TestCatalogMissPlay:
         out = server._catalog_miss_play(
             "Strobe", "deadmau5", "https://music.apple.com/...", reveal=False
         )
-        assert "login" in out.lower()
+        assert "open its link in a browser" in out and "login" not in out.lower()
 
 
 # ===========================================================================
@@ -917,7 +919,7 @@ class TestPlaybackPlay:
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = {"results": {"albums": {"data": []}}}
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         out = server.playback(action="play", album="Abbey Road", artist="Beatles")
         assert "not found" in out.lower() or "Album not found" in out
 
@@ -944,7 +946,7 @@ class TestPlaybackPlay:
                 }
             }
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         monkeypatch.setattr(
             server, "_catalog_miss_play", lambda n, a, u, r: f"[Catalog] {n} by {a}"
         )
@@ -974,7 +976,7 @@ class TestPlaybackPlay:
                 }
             }
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         out = server.playback(action="play", album="Abbey Road", artist="Rolling Stones")
         assert "not found" in out.lower() or "Album not found" in out
 
@@ -986,7 +988,7 @@ class TestPlaybackPlay:
         import requests as _req
 
         monkeypatch.setattr(
-            server.requests,
+            server.apple_api,
             "get",
             lambda *a, **k: (_ for _ in ()).throw(_req.exceptions.RequestException("network fail")),
         )
@@ -1009,7 +1011,7 @@ class TestPlaybackPlay:
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = {"results": {"albums": {"data": []}}}
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         out = server.playback(action="play", album="Nonexistent Album 99999")
         assert "not found" in out.lower() or "Album not found" in out
 
@@ -1047,7 +1049,7 @@ class TestPlaybackPlay:
                 }
             }
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         monkeypatch.setattr(server.asc, "search_library", mock_search_library)
         monkeypatch.setattr(server.asc, "play_track", lambda n, a: (True, "Playing"))
         out = server.playback(action="play", album="Abbey Road", add_to_library=True)
@@ -1080,7 +1082,7 @@ class TestPlaybackPlay:
                 }
             }
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         out = server.playback(action="play", album="Abbey Road", add_to_library=True)
         assert "sync pending" in out.lower() or "Abbey Road" in out
 
@@ -1108,7 +1110,7 @@ class TestPlaybackPlay:
                 }
             }
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         out = server.playback(action="play", album="Abbey Road", add_to_library=True)
         assert "Failed to add" in out or "Error" in out
 
@@ -1145,7 +1147,7 @@ class TestPlaybackPlay:
                 {"attributes": {"name": "Strobe", "artistName": "deadmau5", "url": "https://..."}}
             ]
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         monkeypatch.setattr(
             server, "_try_ui_catalog_play", lambda n, a, **k: (True, "[UI Catalog] Playing")
         )
@@ -1164,7 +1166,7 @@ class TestPlaybackPlay:
                 {"attributes": {"name": "Strobe", "artistName": "deadmau5", "url": "https://url"}}
             ]
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         monkeypatch.setattr(server, "_try_ui_catalog_play", lambda n, a, **k: (False, None))
         monkeypatch.setattr(server, "_catalog_miss_play", lambda n, a, u, r: f"[Miss] {n}")
         out = server.playback(action="play", track="1234567890")
@@ -1181,7 +1183,7 @@ class TestPlaybackPlay:
                 {"attributes": {"name": "Strobe", "artistName": "deadmau5", "url": "https://..."}}
             ]
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         monkeypatch.setattr(server, "_add_songs_to_library", lambda ids: (True, "Added"))
         monkeypatch.setattr(time_module, "sleep", lambda s: None)
         monkeypatch.setattr(server, "PLAY_TRACK_MAX_ATTEMPTS", 1)
@@ -1200,7 +1202,7 @@ class TestPlaybackPlay:
                 {"attributes": {"name": "Strobe", "artistName": "deadmau5", "url": "https://..."}}
             ]
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         monkeypatch.setattr(server, "_add_songs_to_library", lambda ids: (False, "add failed"))
         out = server.playback(action="play", track="1234567890", add_to_library=True)
         assert "Failed to add" in out
@@ -1216,7 +1218,7 @@ class TestPlaybackPlay:
                 {"attributes": {"name": "Strobe", "artistName": "deadmau5", "url": "https://..."}}
             ]
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         monkeypatch.setattr(server, "_add_songs_to_library", lambda ids: (True, "Added"))
         monkeypatch.setattr(time_module, "sleep", lambda s: None)
         monkeypatch.setattr(server, "PLAY_TRACK_MAX_ATTEMPTS", 1)
@@ -1230,7 +1232,7 @@ class TestPlaybackPlay:
         _mock_headers(monkeypatch)
         mock_resp = MagicMock()
         mock_resp.status_code = 404
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         out = server.playback(action="play", track="1234567890")
         assert "not found" in out.lower()
 
@@ -1488,7 +1490,7 @@ class TestPlaybackPlay:
                 {"attributes": {"name": "Strobe", "artistName": "deadmau5", "url": "https://..."}}
             ]
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         monkeypatch.setattr(server, "_add_songs_to_library", lambda ids: (True, "Added"))
         monkeypatch.setattr(time_module, "sleep", lambda s: None)
         monkeypatch.setattr(server, "PLAY_TRACK_MAX_ATTEMPTS", 1)
@@ -2458,11 +2460,12 @@ class TestRemainingCoverage:
             lambda q, t: (True, [{"name": "T", "album": "Wrong Album", "artist": "Beatles"}]),
         )
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = {"results": {"albums": {"data": []}}}
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         out = server.playback(action="play", album="Abbey Road", artist="Beatles")
         assert "not found" in out.lower() or "Album not found" in out
 
@@ -2475,11 +2478,12 @@ class TestRemainingCoverage:
             lambda q, t: (True, [{"name": "T", "album": "Abbey Road", "artist": "Rolling Stones"}]),
         )
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = {"results": {"albums": {"data": []}}}
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         out = server.playback(action="play", album="Abbey Road", artist="Beatles")
         assert "not found" in out.lower() or "Album not found" in out
 
@@ -2490,6 +2494,7 @@ class TestRemainingCoverage:
         self._native(monkeypatch)
         monkeypatch.setattr(server.asc, "search_library", lambda q, t: (True, []))
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -2509,7 +2514,7 @@ class TestRemainingCoverage:
                 }
             }
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         out = server.playback(action="play", album="Abbey Road")
         assert "not found" in out.lower() or "Album not found" in out
 
@@ -2522,6 +2527,7 @@ class TestRemainingCoverage:
         monkeypatch.setattr(time_module, "sleep", lambda s: None)
         monkeypatch.setattr(server, "PLAY_TRACK_MAX_ATTEMPTS", 2)
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
 
         call_count = [0]
@@ -2554,7 +2560,7 @@ class TestRemainingCoverage:
                 }
             }
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         out = server.playback(action="play", album="Abbey Road", add_to_library=True)
         # Falls through to "sync pending" after loop
         assert "sync pending" in out.lower() or "Abbey Road" in out
@@ -2566,6 +2572,7 @@ class TestRemainingCoverage:
         monkeypatch.setattr(time_module, "sleep", lambda s: None)
         monkeypatch.setattr(server, "PLAY_TRACK_MAX_ATTEMPTS", 1)
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
 
         call_count = [0]
@@ -2600,7 +2607,7 @@ class TestRemainingCoverage:
                 }
             }
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         out = server.playback(action="play", album="Abbey Road", add_to_library=True, shuffle=True)
         assert shuffle_set == [True]
         assert "shuffled" in out or "Abbey Road" in out
@@ -2611,6 +2618,7 @@ class TestRemainingCoverage:
         """Line 7412: retry loop has attempt>0 -> time.sleep called."""
         self._native(monkeypatch)
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -2619,7 +2627,7 @@ class TestRemainingCoverage:
                 {"attributes": {"name": "Strobe", "artistName": "deadmau5", "url": "https://..."}}
             ]
         }
-        monkeypatch.setattr(server.requests, "get", lambda *a, **k: mock_resp)
+        monkeypatch.setattr(server.apple_api, "get", lambda *a, **k: mock_resp)
         monkeypatch.setattr(server, "_add_songs_to_library", lambda ids: (True, "Added"))
         monkeypatch.setattr(time_module, "sleep", lambda s: None)
         monkeypatch.setattr(server, "PLAY_TRACK_MAX_ATTEMPTS", 2)

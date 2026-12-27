@@ -33,6 +33,7 @@ from applemusic_mcp import (
     server,
     track_cache,
 )
+from applemusic_mcp.credential_store import KINDS
 
 # The autouse fixture in conftest replaces it; this is the one users run.
 _real_audit_log_path = audit_log.get_audit_log_path
@@ -43,6 +44,18 @@ REFUSED = "Nothing was deleted"
 # Without a controlling terminal, Ctrl+C is only a character and interrupts nothing.
 TAKE_TERMINAL = "import fcntl, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0)"
 RUN = "from applemusic_mcp import cli; import sys; sys.argv = ['x', 'reset', *A]; cli.main()"
+# The fixtures of conftest do not reach another process. This goes first in every one: a
+# store that holds nothing, and an exit with a code of its own if the real one is built.
+REAL_KEYCHAIN = 97
+NO_KEYCHAIN = f"""
+import os
+from applemusic_mcp import credential_store as cs
+cs.MacSecurity = cs._macos_backend = lambda *a, **k: os._exit({REAL_KEYCHAIN})
+class Empty:
+    def delete(self, kind):
+        return False
+cs._store = Empty()
+"""
 
 
 def _digest(root: Path) -> dict[str, str]:
@@ -70,7 +83,6 @@ class Sandbox:
         self.env = {
             "PATH": os.environ["PATH"],
             "HOME": str(self.home),
-            "APPLEMUSIC_NO_KEYRING": "1",
             "PYTHONPATH": str(Path(cli.__file__).parents[1]),
             "PYTHONUTF8": "1",
             "TERM": "dumb",
@@ -120,7 +132,7 @@ class Sandbox:
             The exit code and everything it printed.
         """
         ours, theirs = pty.openpty()
-        script = f"{TAKE_TERMINAL}\nA = {list(arguments)!r}\n{code}\n{RUN}"
+        script = f"{TAKE_TERMINAL}\n{NO_KEYCHAIN}\nA = {list(arguments)!r}\n{code}\n{RUN}"
         process = subprocess.Popen(
             [sys.executable, "-c", script],
             env=self.env,
@@ -384,9 +396,10 @@ def test_one_bad_directory_stops_everything(
     sandbox.fill()
     damage(sandbox)
     before = _digest(sandbox.home)
-    result = sandbox.run()
+    result = sandbox.run(code=_trace_code())
     _assert_refused(result, reason)
     assert PROMPT not in result[1]  # nothing to confirm
+    assert _trace(result[1]) == []  # the keychain is not opened either
     assert _digest(sandbox.home) == before
 
 
@@ -452,13 +465,17 @@ def test_anything_but_the_phrase_deletes_nothing(sandbox: Sandbox, answer: str |
     assert _digest(sandbox.home) == before
 
 
+# What ``python -m applemusic_mcp.cli`` runs. The arguments are those of the process.
+AS_MODULE = "import runpy; runpy.run_module('applemusic_mcp.cli', run_name='__main__')"
+
+
 @pytest.mark.parametrize("terminal", ["none", "input only", "output only"])
 def test_a_script_cannot_confirm(sandbox: Sandbox, terminal: str) -> None:
     before = _digest(sandbox.fill().home)
     ours, theirs = pty.openpty()
     try:
         process = subprocess.Popen(
-            [sys.executable, "-m", "applemusic_mcp.cli", "reset", "--all", "--force"],
+            [sys.executable, "-c", NO_KEYCHAIN + AS_MODULE, "reset", "--all", "--force"],
             env=sandbox.env,
             cwd=sandbox.home,
             stdin=theirs if terminal == "input only" else subprocess.PIPE,
@@ -530,13 +547,20 @@ def test_a_directory_that_appears_during_the_question_stops_everything(sandbox: 
 
 _TRACE = """
 import os
-from applemusic_mcp import auth, browser
+from applemusic_mcp import browser, cli, credential_store as cs
 def say(text):
     os.write(1, ("\\n@" + text + "\\n").encode())
 browser._engine.shutdown = lambda *a, **k: say("engine")
 browser.clear_session = lambda: say("clear_session")
-auth.secret_delete = lambda key: say("secret_delete")
-auth.keychain_delete = lambda key: (say("keychain " + key), {result})[1]
+class Store:
+    def delete(self, kind):
+        say("keychain " + kind)
+        if kind in KEPT:
+            raise cs.StoreDeleteRefused("kept")
+        return True
+cs._store = Store()
+_get_store = cli.get_store
+cli.get_store = lambda: (say("open"), _get_store())[1]
 _rmdir = os.rmdir
 def rmdir(path, **k):
     say("rmdir " + os.path.basename(str(path)))
@@ -546,36 +570,64 @@ os.supports_dir_fd.add(rmdir)
 """
 
 
+def _trace_code(kept: tuple[str, ...] = ()) -> str:
+    """Return ``_TRACE`` for a keychain that does not let ``kept`` be deleted."""
+    return f"KEPT = {kept!r}\n{_TRACE}"
+
+
 def _trace(output: str) -> list[str]:
     return [line[1:].strip() for line in output.splitlines() if line.startswith("@")]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="the store stops before the keychain")
+def test_a_real_keychain_would_end_the_process(sandbox: Sandbox) -> None:
+    """Control: the guard of this file is in place and is not swallowed."""
+    # Building the store checks the platform and the environment first, then calls macOS.
+    code, output = sandbox.fill().run(code="cs._store = None")
+    assert code == REAL_KEYCHAIN, output
+
+
+KEY, TOKEN = KINDS
+ITEMS = ["open", f"keychain {KEY}", "open", f"keychain {TOKEN}"]
+
+
 def test_order_of_the_steps(sandbox: Sandbox) -> None:
-    code, output = sandbox.fill().run(code=_TRACE.format(result=True))
+    code, output = sandbox.fill().run(code=_trace_code())
     assert code == 0, output
     steps = _trace(output)
-    assert steps[:4] == ["engine", *(f"keychain {key}" for key in full_reset.SECRET_KEYS)]
-    assert steps[4] == "rmdir applemusic-mcp" and steps[-1] == "rmdir applemusic-mcp"
-    assert "clear_session" not in steps and "secret_delete" not in steps
+    assert steps[:5] == ["engine", *ITEMS]
+    assert steps[5] == "rmdir applemusic-mcp" and steps[-1] == "rmdir applemusic-mcp"
+    assert "clear_session" not in steps
+    assert "ONLY copy" in output.split(PROMPT)[0]  # said before the question
+    assert "To revoke" in output.split(PROMPT)[1]
 
 
 def test_no_step_begins_before_the_consent(sandbox: Sandbox) -> None:
-    _, output = sandbox.fill().run("no\n", code=_TRACE.format(result=True))
+    _, output = sandbox.fill().run("no\n", code=_trace_code())
     assert _trace(output) == []
 
 
 def test_the_keychain_is_kept_without_the_sign_in_directory(sandbox: Sandbox) -> None:
+    """It is not even opened, and the command that does delete the items is named."""
     paths.ensure_root(sandbox.cache, "cache")
-    code, output = sandbox.run(code=_TRACE.format(result=True))
+    code, output = sandbox.run(code=_trace_code())
     assert code == 0, output
-    assert not any(step.startswith("keychain") for step in _trace(output))
+    assert not any(step.startswith(("open", "keychain")) for step in _trace(output))
+    before, after = output.split(PROMPT)
+    for text in (before, after):  # before the consent, and again at the end
+        assert "keychain is not read or changed" in text and "`applemusic-mcp reset`" in text
+    assert "Full reset complete" not in output and "ONLY copy" not in output
 
 
-def test_a_keychain_that_keeps_a_secret_stops_the_reset(sandbox: Sandbox) -> None:
+@pytest.mark.parametrize("kept,tried", [(KEY, 1), (TOKEN, 2)])
+def test_a_keychain_that_keeps_a_secret_stops_the_reset(
+    sandbox: Sandbox, kept: str, tried: int
+) -> None:
     before = _digest(sandbox.fill().home)
-    code, output = sandbox.run(code=_TRACE.format(result=False))
+    code, output = sandbox.run(code=_trace_code((kept,)))
     assert code == 2 and "incomplete" in output and "Full reset complete" not in output
-    assert _trace(output) == ["engine", f"keychain {full_reset.SECRET_KEYS[0]}"]
+    assert _trace(output) == ["engine", *ITEMS[: 2 * tried]]
+    assert output.count(": deleted") == tried - 1 and output.count("NOT deleted") == 1
     assert _digest(sandbox.home) == before
 
 

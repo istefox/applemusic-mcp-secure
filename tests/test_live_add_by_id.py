@@ -20,7 +20,6 @@ from applemusic_mcp import applescript as asc
 pytestmark = [pytest.mark.ui_live]
 
 # Read at import, before conftest's fixtures replace them for the mocked suite.
-_REAL_HARVEST = auth.harvest_developer_token
 _REAL_WAITS = {n: getattr(server, n) for n in ("_VERIFY_DELAY_S", "_ROLLBACK_SETTLE_S")}
 # Elizabeth Cotten, each sold on more than one album: "Freight Train", with an 8 digit ID,
 # and "Shake Sugaree" for when that one is owned.
@@ -42,8 +41,6 @@ def muted(monkeypatch):
     monkeypatch.setattr(auth, "DEFAULT_CONFIG_DIR", paths.config_dir())
     for name, seconds in _REAL_WAITS.items():
         monkeypatch.setattr(server, name, seconds)
-    monkeypatch.delenv("APPLEMUSIC_NO_KEYRING", raising=False)
-    monkeypatch.setattr(auth, "harvest_developer_token", _REAL_HARVEST)
     if not server.APPLESCRIPT_AVAILABLE or not server._can_use_library_api():
         pytest.skip("needs macOS and a signed-in account")
     if _tell("get player state as text") == "playing":
@@ -59,7 +56,7 @@ def muted(monkeypatch):
 
 
 def _owned_song() -> server._CatalogSong:
-    page = server.requests.get(
+    page = server.apple_api.get(
         f"{server.BASE_URL}/me/library/songs",
         headers=server.get_headers(),
         params={"limit": 100},

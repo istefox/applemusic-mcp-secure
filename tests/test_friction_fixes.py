@@ -9,6 +9,7 @@ import responses
 
 from applemusic_mcp import applescript, safari_player, server
 
+from .fake_keychain import sign_in
 from .fake_music_app import track
 
 STORY = {"name": "Story", "artistName": "Ann", "albumName": "Right Album"}
@@ -32,6 +33,7 @@ class TestAddByIdWaitsForSync:
         )
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server.amp_api, "_headers", lambda: {})
@@ -204,6 +206,7 @@ class TestPlaylistAddChecksTheSongItFound:
         on_macos, playlist = request.param
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", on_macos)
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server, "_verify_track_in_playlist", lambda *a: True)

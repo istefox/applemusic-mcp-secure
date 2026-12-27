@@ -1,51 +1,36 @@
 """Coverage tests for config tool, snapshot subsystem, and auth actions.
 
 Target lines: 6066-6760 in server.py (config dispatcher, _config_auth_status,
-snapshot helpers, _clear_credentials, _auth_action).
+snapshot helpers, _auth_action).
 
 Existing tests already cover:
   - set-pref mode/playback valid/invalid (TestModePreference)
   - auth status basic (TestCheckAuthStatus)
-  - signin success/still-waiting, logout, reset basics (TestAuthTool)
+  - signin, logout and reset, refused (TestAuthTool)
   - unknown top-level action (TestAuthTool.test_unknown_action)
 
 This file fills the remaining gaps.
 """
 
 import json
-import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from applemusic_mcp import server
 
-
-@pytest.fixture(autouse=True)
-def _no_real_safari_signin(monkeypatch):
-    """signin now tries the Safari harvest first on macOS — stub it to 'no session'
-    so config signin tests deterministically exercise the Chrome path regardless of
-    the host's real Safari state (tests that want Safari success override this)."""
-    from applemusic_mcp import safari
-
-    monkeypatch.setattr(
-        safari, "media_user_token", lambda: (False, "no safari session"), raising=False
-    )
-    yield
-
+from .fake_keychain import sign_in
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
-def _write_tokens(d: Path, dev: str, user: str, expires_offset: float = 86400 * 60) -> None:
-    """Write developer + user token files into config dir d."""
-    (d / "developer_token.json").write_text(
-        json.dumps({"token": dev, "expires": time.time() + expires_offset})
-    )
-    (d / "music_user_token.json").write_text(json.dumps({"music_user_token": user}))
+def _write_tokens(d: Path, dev: str, user: str) -> None:
+    """Make both credentials available, without any file in ``d``."""
+    sign_in(dev, user)
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +115,7 @@ class TestListStorefronts:
         mock_resp.raise_for_status = lambda: None
         with (
             patch.object(server, "get_headers", return_value={}),
-            patch("requests.get", return_value=mock_resp),
+            patch.object(server.apple_api, "get", return_value=mock_resp),
         ):
             out = server.config(action="list-storefronts")
         assert "United States" in out
@@ -440,54 +425,20 @@ class TestConfigExceptionHandler:
 class TestConfigAuthStatusBranches:
     """Cover branches in _config_auth_status NOT already covered by TestCheckAuthStatus."""
 
-    def test_can_generate_token_branch(self, mock_config_dir, mock_developer_token):
-        """Branch: dev_info is not None AND can_generate_developer_token() is True."""
-        (mock_config_dir / "developer_token.json").write_text(
-            json.dumps({"token": mock_developer_token, "expires": time.time() + 86400 * 60})
-        )
-        with patch.object(server, "can_generate_developer_token", return_value=True):
+    def test_a_locked_keychain_is_named(self, signed_in):
+        """Not "missing": signing in again would not help."""
+        signed_in.is_unlocked = False
+        with patch.object(server.apple_api, "get", side_effect=AssertionError("sent")):
             out = server._config_auth_status()
-        assert "generated" in out.lower() and "auto-renews" in out.lower()
+        assert out.count("locked") >= 2
+        assert "API Connection" not in out
 
-    def test_expired_token(self, mock_config_dir, mock_developer_token):
-        """Branch: days_left < 0 → EXPIRED."""
-        (mock_config_dir / "developer_token.json").write_text(
-            json.dumps({"token": mock_developer_token, "expires": time.time() - 86400})
-        )
-        with patch.object(server, "can_generate_developer_token", return_value=False):
+    def test_values_are_never_shown(self, mock_config_dir, mock_developer_token, mock_user_token):
+        _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
+        with patch.object(server.apple_api, "get", return_value=MagicMock(status_code=200)):
             out = server._config_auth_status()
-        assert "EXPIRED" in out
-
-    def test_expires_in_7_days_or_fewer(self, mock_config_dir, mock_developer_token):
-        """Branch: 0 < days_left <= 7 → EXPIRES IN X DAY(S) warning."""
-        (mock_config_dir / "developer_token.json").write_text(
-            json.dumps({"token": mock_developer_token, "expires": time.time() + 86400 * 3})
-        )
-        with patch.object(server, "can_generate_developer_token", return_value=False):
-            out = server._config_auth_status()
-        assert "EXPIRES IN" in out
-
-    def test_error_reading_token(self, mock_config_dir):
-        """Branch: dev_info is not None but reading it raises → ERROR reading token."""
-        # Provide a token file so developer_token_info() returns something, then
-        # arrange for the 'expires' key to be missing/broken
-        (mock_config_dir / "developer_token.json").write_text(
-            json.dumps({"token": "tok", "expires": "not-a-number"})
-        )
-        with patch.object(server, "can_generate_developer_token", return_value=False):
-            out = server._config_auth_status()
-        # "not-a-number" - time.time() will throw TypeError
-        assert "ERROR reading token" in out
-
-    def test_web_player_only_branch(self, mock_config_dir):
-        """Branch: dev_info is None but has_any_developer_token() is True → web player."""
-        with (
-            patch.object(server, "developer_token_info", return_value=None),
-            patch.object(server, "has_any_developer_token", return_value=True),
-            patch.object(server, "has_user_token", return_value=False),
-        ):
-            out = server._config_auth_status()
-        assert "web player" in out.lower()
+        assert "MusicKit private key: OK" in out and "Music User Token: OK" in out
+        assert mock_developer_token not in out and mock_user_token not in out
 
     def test_api_connection_401(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Branch: API connection returns 401 → UNAUTHORIZED."""
@@ -496,7 +447,7 @@ class TestConfigAuthStatusBranches:
         mock_resp.status_code = 401
         with (
             patch.object(server, "get_headers", return_value={}),
-            patch("requests.get", return_value=mock_resp),
+            patch.object(server.apple_api, "get", return_value=mock_resp),
         ):
             out = server._config_auth_status()
         assert "UNAUTHORIZED" in out
@@ -508,7 +459,7 @@ class TestConfigAuthStatusBranches:
         mock_resp.status_code = 429
         with (
             patch.object(server, "get_headers", return_value={}),
-            patch("requests.get", return_value=mock_resp),
+            patch.object(server.apple_api, "get", return_value=mock_resp),
         ):
             out = server._config_auth_status()
         assert "RATE-LIMITED" in out
@@ -522,7 +473,7 @@ class TestConfigAuthStatusBranches:
         mock_resp.status_code = 503
         with (
             patch.object(server, "get_headers", return_value={}),
-            patch("requests.get", return_value=mock_resp),
+            patch.object(server.apple_api, "get", return_value=mock_resp),
         ):
             out = server._config_auth_status()
         assert "FAILED (503)" in out
@@ -532,7 +483,11 @@ class TestConfigAuthStatusBranches:
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         with (
             patch.object(server, "get_headers", return_value={}),
-            patch("requests.get", side_effect=ConnectionError("timed out")),
+            patch.object(
+                server.apple_api,
+                "get",
+                side_effect=requests.exceptions.ConnectionError("timed out"),
+            ),
         ):
             out = server._config_auth_status()
         assert "ERROR" in out and "timed out" in out
@@ -1009,127 +964,21 @@ class TestLibrarySnapshotDelete:
 
 
 # ---------------------------------------------------------------------------
-# _clear_credentials
-# ---------------------------------------------------------------------------
-
-
-class TestClearCredentials:
-    @pytest.mark.usefixtures("upstream_bodies")
-    def test_removes_present_key(self, mock_config_dir):
-        """Key is present and cleared → appears in 'removed' list."""
-        (mock_config_dir / "music_user_token.json").write_text('{"music_user_token":"tok"}')
-        removed, failed = server._clear_credentials("music_user_token")
-        assert "music_user_token" in removed
-        assert not failed
-
-    @pytest.mark.usefixtures("upstream_bodies")
-    def test_key_not_present(self, mock_config_dir):
-        """Key not present at all → neither removed nor failed."""
-        removed, failed = server._clear_credentials("music_user_token")
-        assert not removed
-        assert not failed
-
-    @pytest.mark.usefixtures("upstream_bodies")
-    def test_cleared_false_goes_to_failed(self, mock_config_dir):
-        """secret_delete returns False → key goes to failed, not removed."""
-        (mock_config_dir / "music_user_token.json").write_text('{"music_user_token":"tok"}')
-        with patch.object(server, "secret_delete", return_value=False):
-            removed, failed = server._clear_credentials("music_user_token")
-        assert "music_user_token" in failed
-        assert not removed
-
-
-# ---------------------------------------------------------------------------
 # _auth_action — gap branches
 # ---------------------------------------------------------------------------
 
 
 class TestAuthActionGaps:
-    def test_signin_exception_returns_error(self, monkeypatch):
-        """signin_interactive raises → 'Error: ...'."""
-        import applemusic_mcp.browser as browser
-
-        monkeypatch.setattr(
-            browser, "signin_interactive", lambda: (_ for _ in ()).throw(RuntimeError("no chrome"))
-        )
-        out = server._auth_action("signin")
-        assert "Error" in out and "no chrome" in out
-
-    def test_signin_generic_error_message(self, monkeypatch):
-        """signin_interactive returns (False, non-waiting msg) → browser error text.
-        Force the Chrome fallback: Safari harvest fails + Playwright present."""
-        import applemusic_mcp.browser as browser
-        from applemusic_mcp import safari
-
-        monkeypatch.setattr(safari, "media_user_token", lambda: (False, "no safari session"))
-        monkeypatch.setattr(browser, "is_available", lambda: True)
-        monkeypatch.setattr(browser, "signin_interactive", lambda: (False, "playwright not found"))
-        out = server._auth_action("signin")
-        assert "playwright not found" in out
-        assert "Google Chrome installed" in out and "downloads itself" in out
-
-    @pytest.mark.usefixtures("upstream_bodies")
-    def test_logout_failed_credentials(self, mock_config_dir, monkeypatch):
-        """_clear_credentials returns non-empty failed → ⚠️ Partly signed out."""
-        import applemusic_mcp.browser as browser
-
-        monkeypatch.setattr(browser, "clear_session", lambda: None)
-        with patch.object(server, "_clear_credentials", return_value=([], ["music_user_token"])):
-            out = server._auth_action("logout", confirm=True)
-        assert "Partly signed out" in out
-        assert "music_user_token" in out
-
-    @pytest.mark.usefixtures("upstream_bodies")
-    def test_reset_config_json_oserror(self, mock_config_dir, monkeypatch):
-        """config.json exists but unlink raises OSError → goes to failed."""
-        import applemusic_mcp.browser as browser
-
-        monkeypatch.setattr(browser, "clear_session", lambda: None)
-        (mock_config_dir / "config.json").write_text("{}")
-        with (
-            patch.object(server, "_clear_credentials", return_value=([], [])),
-            patch("os.unlink", side_effect=OSError("locked")),
-        ):
-            out = server._auth_action("reset", confirm=True)
-        # failed now contains "config.json" → ⚠️ Partial reset
-        assert "Partial reset" in out
-
-    @pytest.mark.usefixtures("upstream_bodies")
-    def test_reset_partial_failed(self, mock_config_dir, monkeypatch):
-        """_clear_credentials has failures → ⚠️ Partial reset."""
-        import applemusic_mcp.browser as browser
-
-        monkeypatch.setattr(browser, "clear_session", lambda: None)
-        with patch.object(server, "_clear_credentials", return_value=([], ["developer_token"])):
-            out = server._auth_action("reset", confirm=True)
-        assert "Partial reset" in out
-
     def test_unknown_auth_action(self):
         out = server._auth_action("teleport")
         assert "Unknown action" in out
         assert "teleport" in out
 
-    def test_login_alias(self, monkeypatch):
-        """'login' is an alias for 'signin'."""
-        import applemusic_mcp.browser as browser
-
-        monkeypatch.setattr(browser, "signin_interactive", lambda: (True, "Signed in"))
-        out = server._auth_action("login")
-        assert "✓" in out
-
-    def test_config_action_login_alias(self, monkeypatch):
-        """config(action='login') routes to signin."""
-        import applemusic_mcp.browser as browser
-
-        monkeypatch.setattr(browser, "signin_interactive", lambda: (True, "Signed in"))
-        out = server.config(action="login")
-        assert "✓" in out
-
     def test_config_action_auth_status_alias(self, mock_config_dir):
         """config(action='auth_status') is also handled."""
         out = server.config(action="auth_status")
         # Should return auth status, not "Unknown action"
-        assert "Developer Token" in out or "MISSING" in out
+        assert "MusicKit private key: CredentialMissing" in out
 
 
 # ---------------------------------------------------------------------------
@@ -1274,18 +1123,10 @@ class TestConfigInfoCacheSizes:
 
 
 class TestAuthStatusMissingBranch:
-    """Line 6416: Developer Token MISSING when no token at all and harvest disabled."""
-
-    def test_completely_missing_dev_token(self, mock_config_dir):
-        """Both developer_token_info=None and has_any_developer_token=False → MISSING."""
-        with (
-            patch.object(server, "developer_token_info", return_value=None),
-            patch.object(server, "has_any_developer_token", return_value=False),
-            patch.object(server, "has_user_token", return_value=False),
-        ):
-            out = server._config_auth_status()
-        assert "MISSING" in out
-        assert "Developer Token" in out
+    def test_nothing_set_up(self, keychain):
+        out = server._config_auth_status()
+        assert "import-key" in out and "applemusic-mcp login" in out
+        assert "API Connection" not in out
 
 
 class TestSnapshotListKbSize:

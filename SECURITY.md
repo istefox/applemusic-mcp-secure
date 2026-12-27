@@ -8,20 +8,27 @@ Please report security issues privately via [GitHub Security Advisories](https:/
 
 This is a **local** stdio MCP server. It talks to Apple Music on your behalf and holds the credentials needed to do so. Nothing is sent anywhere except Apple's own endpoints (`amp-api.music.apple.com`, `api.music.apple.com`, `music.apple.com`) and, for catalog resolution, the public iTunes Search API.
 
-- **Tokens** (the Apple Developer token, your `media-user-token`, and the harvested web-player token) are stored by default in **`0600` files** under `~/.config/applemusic-mcp/` — readable only by you, and reliable across the separate CLI and server processes. On Windows the **OS keychain** (Credential Locker) is used instead, chosen automatically by platform rather than by a setting; elsewhere the `0600` files are used, because the keychain's per-process access policy can prompt or fail when the CLI writes a token and the server reads it. Either way a secret lives in exactly one place at a time.
-- **Token files and the generated `auth.html`** are created `0600` atomically (no world-readable window). The config directory and the browser profile directory (`~/.applemusic-mcp/chrome`, which holds your signed-in session) are `0700`.
-- **Your `.p8` signing key** (Apple Developer path only) stays where you put it; it is never copied into the keychain. `reset` does **not** delete it.
+- **Credentials** are the MusicKit private key and the Music User Token. They are stored **only in the macOS login keychain**, as items of this project. There is no file, no setting and no fallback that puts them anywhere else. If the keychain is locked, refuses an item, or can't be checked, the operation stops and says so. On Windows and Linux no credential can be stored.
+- **One change at a time.** Saving and deleting take turns, also between processes, so a failed save can't undo another one. If a change can't get its turn within 10 seconds, it stops and nothing is changed. Changes made with other programs, such as Keychain Access, don't take part in this.
+- **Who can read them.** The items belong to the Python interpreter signed for this project. Another Python is refused before the keychain is asked.
+- **Developer tokens** are made from the private key when needed, live for up to one hour, and stay in memory.
+- **Only the command line** saves or deletes credentials. The MCP server reads them.
+- **Your `.p8` file** is read once by `import-key` and not changed. Delete it yourself afterwards, together with its copies in backups and synced folders.
+- **Files from earlier versions** (`developer_token.json`, `music_user_token.json` and similar) are not read and not deleted.
+- **The Chrome profile** (`~/.applemusic-mcp/chrome`, mode `0700`) can hold a session with music.apple.com, if an older version made it. It is never opened.
 - The **audit log** (`~/.cache/applemusic-mcp/audit_log.jsonl`) records actions (e.g. "deleted playlist X") and library content — never tokens, cookies, or headers.
 
-To clear the tokens and keep your `.p8`: `applemusic-mcp reset --force`, in a terminal. To delete everything: [deleting local data](docs/configuration.md#deleting-local-data).
+To delete the credentials and `config.json`: `applemusic-mcp reset`. It asks first, because the keychain may hold the only copy of your private key. The full uninstall, `reset --all --force`, deletes them too ([deleting local data](docs/configuration.md#deleting-local-data)), except when the config directory no longer exists: then it leaves the keychain alone and says so. Deleting is not revoking: the command also says how to revoke each credential with Apple, and a server that is already running can use its current developer token for up to one hour.
 
-## The web-player token path (unofficial)
+## Signing in
 
-Without an Apple Developer account, the server can use Apple's **public** `AMPWebPlay` developer token (the same token every browser receives when loading music.apple.com) plus a `media-user-token` you capture by signing in to a local Chrome window. This is an **unofficial** path — the same web-player API that established open-source Apple Music clients use — and it is the user's choice. A generated (paid) Apple Developer token is the sanctioned route and always takes precedence when present. No credentials are transmitted anywhere other than Apple.
+`applemusic-mcp login` is **not available in this version yet**. The page it will use is in the code, switched off, until it has been checked with Apple's real service. No option turns it on.
+
+Tokens are no longer taken from Apple's web player or from a signed-in browser.
 
 ## Hardening notes
 
-- Browser features (sign-in, playback, queue) drive a **local** Chrome via Playwright. The server never opens a network-listening port except the short-lived `localhost`-only callback used by the optional `authorize` flow, which is gated by an exact Host/Origin check (anti-DNS-rebinding).
+- Browser features (playback, queue) drive a **local** Chrome via Playwright. The server never opens a network-listening port.
 - User input routed into AppleScript is escaped. Values passed to the Chrome/Playwright engine are sent as `page.evaluate` arguments rather than interpolated into a script body. The Safari engine does interpolate JS into an AppleScript literal, where the value is `json.dumps`-encoded (with `ensure_ascii`, so line separators stay escaped) and then AppleScript-quoted.
 
 ## Supported versions

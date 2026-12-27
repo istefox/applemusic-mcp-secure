@@ -3,7 +3,6 @@
 import json
 import re
 import sys
-import time
 import types
 from unittest.mock import MagicMock, patch
 
@@ -14,6 +13,7 @@ from urllib3.exceptions import MaxRetryError, ProtocolError
 
 from applemusic_mcp import server
 
+from .fake_keychain import sign_in
 from .fake_music_app import FakeMusicApp, track
 
 
@@ -27,37 +27,6 @@ def _empty_amp_playlist_reads():
     )
 
 
-class TestGetTokenExpirationWarning:
-    """Tests for get_token_expiration_warning function."""
-
-    def test_returns_none_when_no_token_file(self, mock_config_dir):
-        """Should return None when token file doesn't exist."""
-        result = server.get_token_expiration_warning()
-        assert result is None
-
-    def test_returns_none_when_token_valid(self, mock_config_dir):
-        """Should return None when token has more than 30 days left."""
-        token_file = mock_config_dir / "developer_token.json"
-        token_data = {"expires": time.time() + 86400 * 60}  # 60 days
-        with open(token_file, "w") as f:
-            json.dump(token_data, f)
-
-        result = server.get_token_expiration_warning()
-        assert result is None
-
-    def test_returns_warning_when_expiring_soon(self, mock_config_dir):
-        """Should return warning when token expires within 30 days."""
-        token_file = mock_config_dir / "developer_token.json"
-        token_data = {"expires": time.time() + 86400 * 15}  # 15 days
-        with open(token_file, "w") as f:
-            json.dump(token_data, f)
-
-        result = server.get_token_expiration_warning()
-        assert result is not None
-        assert "days" in result  # Could be 14 or 15 depending on timing
-        assert "login --dev" in result
-
-
 class TestGetHeaders:
     """Tests for get_headers function."""
 
@@ -65,20 +34,14 @@ class TestGetHeaders:
         self, mock_config_dir, mock_developer_token, mock_user_token
     ):
         """Should return properly formatted headers."""
-        # Setup token files
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 30}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        # Setup credentials
+        sign_in(mock_developer_token, mock_user_token)
 
         result = server.get_headers()
 
         assert "Authorization" in result
         assert result["Authorization"].startswith("Bearer ")
-        assert "Music-User-Token" in result
+        assert "Music-User-Token" not in result  # only apple_api adds it, on /v1/me
         assert result["Content-Type"] == "application/json"
 
 
@@ -94,13 +57,7 @@ class TestGetLibraryPlaylists:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
 
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock API response
         responses.add(
@@ -132,13 +89,7 @@ class TestGetLibraryPlaylists:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
 
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.GET,
@@ -164,13 +115,7 @@ class TestCreatePlaylist:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
 
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # With a developer token, off-macOS create takes the SANCTIONED rail
         # (api.music.apple.com), not the grey amp-api host.
@@ -222,6 +167,7 @@ class TestRenamePlaylist:
         """Off macOS, rename routes to the web rail (no longer a macOS-only error)."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
+        monkeypatch.setattr(server.amp_api, "list_playlists", lambda: [])
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.r1")
         monkeypatch.setattr(server.amp_api, "rename_playlist", lambda pid, new: (True, "ok"))
 
@@ -339,13 +285,7 @@ class TestAddToPlaylist:
     def test_adds_tracks_successfully(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Should add tracks and return confirmation."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # macOS native posts to api.music.apple.com; non-mac (api engine) posts to
         # amp-api. Mock both so the test passes on every platform.
@@ -376,13 +316,7 @@ class TestAddToPlaylist:
     def test_handles_empty_track(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Should return error for empty track."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         result = server.playlist(action="add", playlist="p.test123", track="")
 
@@ -444,13 +378,7 @@ class TestSearchLibrary:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
 
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.GET,
@@ -490,12 +418,7 @@ class TestSearchLibrary:
         # into /me/library/search.
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
 
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Deliberately register NO /me/library/search mock: any call there would
         # raise ConnectionError and surface as "API Error", failing the assert.
@@ -512,13 +435,7 @@ class TestSearchCatalog:
     def test_returns_catalog_results(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Should return formatted catalog search results."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.GET,
@@ -552,71 +469,41 @@ class TestCheckAuthStatus:
         """Should report missing tokens."""
         result = server.config(action="auth-status")
 
-        assert "MISSING" in result
-        assert "Developer Token" in result
-        assert "Music User Token" in result
+        assert "MusicKit private key: CredentialMissing" in result
+        assert "Music User Token: CredentialMissing" in result
 
     def test_reports_valid_tokens(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Should report OK for valid tokens."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Don't actually test API connection
         with patch.object(server, "get_headers", return_value={}):
-            with patch("requests.get") as mock_get:
+            with patch.object(server.apple_api, "get") as mock_get:
                 mock_get.return_value.status_code = 200
                 result = server.config(action="auth-status")
 
-        assert "OK" in result
-        assert "Developer Token" in result
-
-    def test_reports_expiring_token(
-        self, mock_config_dir, mock_developer_token, mock_user_token, api_unreachable
-    ):
-        """Should warn about expiring token."""
-        # Setup expiring token
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 10}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
-
-        result = server.config(action="auth-status")
-
-        # Keyless generated token (no .p8 to auto-renew) → escalating nudge.
-        assert "expires in" in result.lower()
-        assert "login --dev" in result
+        assert "MusicKit private key: OK" in result
+        assert "Music User Token: OK" in result
+        assert "API Connection: OK" in result
 
 
 class TestAuthTool:
     """The conversational `auth` tool: status / signin / logout / reset."""
 
     def _tokens(self, d, dev, user):
-        (d / "developer_token.json").write_text(
-            json.dumps({"token": dev, "expires": time.time() + 86400 * 60})
-        )
-        (d / "music_user_token.json").write_text(json.dumps({"music_user_token": user}))
+        sign_in(dev, user)
 
     def test_status_ready(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
         self._tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        # The verdict now hinges on the real mutation path (amp-api), so control it.
-        monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
         with patch.object(server, "get_headers", return_value={}):
-            with patch("requests.get") as mg:
+            with patch.object(server.apple_api, "get") as mg:
                 mg.return_value.status_code = 200
                 out = server.config(action="status")
         assert "Mode:" in out and "Ready" in out
-        assert "Web fallback writes" in out and "OK" in out
+        assert "API Connection: OK" in out and "Web fallback writes" not in out
         assert "Writes:" in out  # resolved write rail is surfaced
 
     def test_status_flags_forced_tokenless(
@@ -639,99 +526,54 @@ class TestAuthTool:
     def test_status_tokens_present_but_mutations_unauthorized(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
-        # The exact trap on the WEB rail: tokens look fine, reads work, but the
-        # write path 401s. Status must NOT claim add works. Force the web rail
-        # (off macOS, no generated dev token) so the verdict hinges on the session.
+        # The credentials look fine, but Apple refuses them: the status must say so.
         self._tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
-        monkeypatch.setattr(server, "_has_developer_token", lambda: False)
-        monkeypatch.setattr(server.amp_api, "session_status", lambda: "expired")
         with patch.object(server, "get_headers", return_value={}):
-            with patch("requests.get") as mg:
-                mg.return_value.status_code = 200
+            with patch.object(server.apple_api, "get") as mg:
+                mg.return_value.status_code = 401
                 out = server.config(action="status")
         assert "Ready" not in out
-        assert "unauthorized" in out.lower() and "signin" in out.lower()
+        assert "unauthorized" in out.lower() and "login" in out.lower()
 
     def test_status_not_signed_in(self, mock_config_dir):
         out = server.config(action="status")
-        assert "signin" in out.lower()
+        assert "applemusic-mcp login" in out and "import-key" in out
 
-    def test_signin_success(self, monkeypatch):
-        import applemusic_mcp.browser as browser
-        from applemusic_mcp import safari
-
-        monkeypatch.setattr(safari, "media_user_token", lambda: (False, "no safari session"))
-        monkeypatch.setattr(browser, "is_available", lambda: True)
-        monkeypatch.setattr(
-            browser,
-            "signin_interactive",
-            lambda *a, **k: (True, "Signed in — session captured and saved."),
-        )
-        out = server.config(action="signin")
-        assert "✓" in out and "Signed in" in out
-
-    def test_signin_still_waiting(self, monkeypatch):
-        import applemusic_mcp.browser as browser
-        from applemusic_mcp import safari
-
-        # Force the Chrome path: Safari harvest fails + Playwright present (signin now
-        # tries Safari first on macOS).
-        monkeypatch.setattr(safari, "media_user_token", lambda: (False, "no safari session"))
-        monkeypatch.setattr(browser, "is_available", lambda: True)
-        monkeypatch.setattr(browser, "signin_interactive", lambda *a, **k: (False, "still-waiting"))
-        out = server.config(action="signin")
-        assert "finish signing in" in out.lower()
-
-    @pytest.mark.usefixtures("upstream_bodies")
-    def test_logout_requires_confirm(self, mock_config_dir, mock_developer_token, mock_user_token):
-        self._tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        out = server.config(action="logout")
-        assert "confirm=True" in out
-        # nothing deleted without confirm
-        assert (mock_config_dir / "music_user_token.json").exists()
-
-    @pytest.mark.usefixtures("upstream_bodies")
-    def test_logout_clears_user_session(
-        self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
+    @pytest.mark.parametrize(
+        "action,answer",
+        [
+            ("signin", "never available to an assistant"),
+            ("login", "never available to an assistant"),
+            ("logout", "excluded from this release"),
+            ("reset", "excluded from this release"),
+        ],
+    )
+    def test_credentials_change_only_in_the_terminal(
+        self, action, answer, signed_in, mock_config_dir, monkeypatch
     ):
-        self._tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        (mock_config_dir / "harvested_token.json").write_text("{}")
+        """The server refuses, and leaves credentials and files alone."""
         import applemusic_mcp.browser as browser
 
-        cleared = {}
-        monkeypatch.setattr(browser, "clear_session", lambda: cleared.update(done=True))
-        out = server.config(action="logout", confirm=True)
-        assert "Signed out" in out
-        assert not (mock_config_dir / "music_user_token.json").exists()
-        assert not (mock_config_dir / "harvested_token.json").exists()
-        # dev token is preserved on logout
-        assert (mock_config_dir / "developer_token.json").exists()
-        # The browser route is off: its profile is left alone, and the answer says so.
-        assert cleared == {}
-        assert "browser profile left by an older version is not touched" in out
-
-    @pytest.mark.usefixtures("upstream_bodies")
-    def test_reset_requires_confirm(self, mock_config_dir, mock_developer_token, mock_user_token):
-        self._tokens(mock_config_dir, mock_developer_token, mock_user_token)
-        out = server.config(action="reset")
-        assert "confirm=True" in out
-        assert (mock_config_dir / "developer_token.json").exists()
-
-    @pytest.mark.usefixtures("upstream_bodies")
-    def test_reset_wipes_everything(
-        self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
-    ):
-        self._tokens(mock_config_dir, mock_developer_token, mock_user_token)
+        monkeypatch.setattr(browser, "clear_session", lambda: pytest.fail("session removed"))
+        monkeypatch.setattr(browser, "signin_interactive", lambda: pytest.fail("window opened"))
         (mock_config_dir / "config.json").write_text("{}")
-        import applemusic_mcp.browser as browser
+        before = dict(signed_in.items)
+        signed_in.calls.clear()
 
-        monkeypatch.setattr(browser, "clear_session", lambda: None)
-        out = server.config(action="reset", confirm=True)
-        assert "Reset complete" in out
-        assert not (mock_config_dir / "developer_token.json").exists()
-        assert not (mock_config_dir / "config.json").exists()
-        assert not (mock_config_dir / "music_user_token.json").exists()
+        # As a client calls it: the refusal becomes an answer in the wrapper.
+        out = server._registered_tools["config"][0](action=action)
+
+        assert out.startswith("Error:") and answer in out
+        assert signed_in.items == before and signed_in.calls == []
+        assert (mock_config_dir / "config.json").exists()
+
+    @pytest.mark.parametrize("action", ["signin", "login"])
+    def test_sign_in_behind_the_policy_names_the_command(self, action, signed_in):
+        """The function itself, which the policy does not let a client reach."""
+        signed_in.calls.clear()
+        assert "`applemusic-mcp login`" in server.config(action=action)
+        assert signed_in.calls == []
 
     def test_unknown_action(self):
         assert "Unknown action" in server.config(action="bogus")
@@ -1056,13 +898,7 @@ class TestSearchCatalogSongsHelper:
     def test_returns_songs_on_success(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Should return list of song dicts on successful search."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.GET,
@@ -1090,13 +926,7 @@ class TestSearchCatalogSongsHelper:
     def test_raises_on_error(self, mock_config_dir, mock_developer_token, mock_user_token):
         """An API error raises with its status."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.GET,
@@ -1124,13 +954,7 @@ class TestAddSongsToLibraryHelper:
     ):
         """Should return success tuple on successful add."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.POST,
@@ -1148,13 +972,7 @@ class TestAddSongsToLibraryHelper:
     ):
         """Should return error tuple on API failure."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.POST,
@@ -1179,13 +997,7 @@ class TestAddToLibraryTool:
     def test_adds_songs_successfully(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Should add songs and return success message."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.POST,
@@ -1204,12 +1016,7 @@ class TestAddToLibraryTool:
         """Regression: album=<numeric catalog id> hit an undefined `use_ui_path`
         (NameError) left over from the UI-automation removal. It must route to
         the API instead."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(responses.POST, "https://api.music.apple.com/v1/me/library", status=202)
 
@@ -1307,13 +1114,7 @@ class TestPaginationWithFetchExplicit:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
 
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock AppleScript - SHOULD be called
         mock_applescript_called = False
@@ -1373,13 +1174,7 @@ class TestPaginationWithFetchExplicit:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
 
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock API: return 5 tracks (simulating a partial response)
         api_call_count = 0
@@ -1431,13 +1226,7 @@ class TestFindApiPlaylistByName:
     def test_finds_exact_match(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Should find playlist by exact name match."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock API response
         responses.add(
@@ -1459,13 +1248,7 @@ class TestFindApiPlaylistByName:
     @responses.activate
     def test_finds_partial_match(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Should find playlist by partial name match."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.GET,
@@ -1487,13 +1270,7 @@ class TestFindApiPlaylistByName:
         self, mock_config_dir, mock_developer_token, mock_user_token
     ):
         """Should prefer exact match over partial match."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Partial match comes first in the list, but exact match should win
         responses.add(
@@ -1517,13 +1294,7 @@ class TestFindApiPlaylistByName:
         self, mock_config_dir, mock_developer_token, mock_user_token
     ):
         """Should return None when playlist not found."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.GET,
@@ -1541,13 +1312,7 @@ class TestFindApiPlaylistByName:
         self, mock_config_dir, mock_developer_token, mock_user_token
     ):
         """Should return None on API error (graceful fallback)."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.GET,
@@ -1582,13 +1347,7 @@ class TestResolvePlaylistApiLookup:
     @responses.activate
     def test_looks_up_api_id_for_name(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Should look up API playlist ID when given a name."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.GET,
@@ -1617,13 +1376,7 @@ class TestResolvePlaylistApiLookup:
         # API miss → resolution tries native fuzzy match; an empty playlist list
         # means no match, so it falls back to the raw name (offline).
         monkeypatch.setattr(server.asc, "get_playlists", lambda: (True, []))
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.GET,
@@ -1755,13 +1508,7 @@ class TestFuzzyMatchingPlaylistResolution:
     ):
         """Should fuzzy match 'Alice and Bob' to 'Alice & Bob'."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock API response with playlist named "Alice & Bob"
         responses.add(
@@ -1793,13 +1540,7 @@ class TestFuzzyMatchingPlaylistResolution:
         self, mock_config_dir, mock_developer_token, mock_user_token
     ):
         """Should fuzzy match playlist names with emojis removed."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock API response with emoji playlist
         responses.add(
@@ -1827,13 +1568,7 @@ class TestFuzzyMatchingPlaylistResolution:
         self, mock_config_dir, mock_developer_token, mock_user_token
     ):
         """Should prefer exact match over fuzzy match."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock API response with both exact and fuzzy matches
         responses.add(
@@ -1867,13 +1602,7 @@ class TestFuzzyMatchingPlaylistResolution:
         This is the critical fix for the bug where remove_from_playlist("Alice and Bob", ...)
         would fail because fuzzy matching converted to API ID but function needs AppleScript name.
         """
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         responses.add(
             responses.GET,
@@ -1911,13 +1640,7 @@ class TestPlaylistResolutionPerformance:
         """
         import time as time_module
 
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock API with 50 playlists (realistic library size)
         playlists = [
@@ -2028,6 +1751,7 @@ class TestUserJourneyAPIOnly:
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
         """Getting started: search, list playlists, get tracks, add to playlist."""
+        monkeypatch.setattr(server.amp_api, "_headers", lambda: {})  # as if the web route worked
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         _empty_amp_playlist_reads()
         self._setup_tokens(mock_config_dir, mock_developer_token, mock_user_token)
@@ -2335,13 +2059,7 @@ class TestUserJourneyAPIOnly:
 
     def _setup_tokens(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Helper to setup authentication tokens."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
 
 class TestUserJourneyFuzzyMatching:
@@ -2352,6 +2070,7 @@ class TestUserJourneyFuzzyMatching:
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
         """User workflow with fuzzy-named playlist: get tracks, add, remove."""
+        monkeypatch.setattr(server.amp_api, "_headers", lambda: {})  # as if the web route worked
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         _empty_amp_playlist_reads()
         self._setup_tokens(mock_config_dir, mock_developer_token, mock_user_token)
@@ -2548,13 +2267,7 @@ class TestUserJourneyFuzzyMatching:
 
     def _setup_tokens(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Helper to setup authentication tokens."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
 
 class TestUserJourneyMacOSOnly:
@@ -2608,13 +2321,7 @@ class TestUserJourneyMacOSOnly:
 
     def _setup_tokens(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Helper to setup authentication tokens."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
 
 class TestApiModeReadRouting:
@@ -2623,12 +2330,7 @@ class TestApiModeReadRouting:
     account there) can stay fully API/browser."""
 
     def _setup_tokens(self, mock_config_dir, mock_developer_token, mock_user_token):
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
     @responses.activate
     def test_search_in_api_mode_skips_applescript(
@@ -2750,6 +2452,7 @@ class TestApiModeReadRouting:
     def test_remove_in_api_mode_deletes_via_api(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
+        monkeypatch.setattr(server.amp_api, "_headers", lambda: {})  # as if the web route worked
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
         self._setup_tokens(mock_config_dir, mock_developer_token, mock_user_token)
@@ -2790,6 +2493,7 @@ class TestApiModeReadRouting:
     ):
         """api mode: a p.xxx playlist id is used directly (no name lookup) and a
         library track id is added as type library-songs."""
+        monkeypatch.setattr(server.amp_api, "_headers", lambda: {})  # as if the web route worked
         # Off macOS + a web session → the add takes the web (amp-api) rail.
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         monkeypatch.setattr(server, "_has_developer_token", lambda: False)
@@ -2823,6 +2527,7 @@ class TestApiModeReadRouting:
     ):
         """Data-loss guard: a short/common term that substring-matches many
         library songs must delete EXACTLY ONE (exact title preferred), not all."""
+        monkeypatch.setattr(server.amp_api, "_headers", lambda: {})  # as if the web route worked
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
         self._setup_tokens(mock_config_dir, mock_developer_token, mock_user_token)
@@ -3051,13 +2756,7 @@ class TestAlbumDisambiguation:
 
     def _setup_tokens(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Helper to setup authentication tokens."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
 
 class TestUserJourneyCombinedMode:
@@ -3134,13 +2833,7 @@ class TestUserJourneyCombinedMode:
 
     def _setup_tokens(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Helper to setup authentication tokens."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
 
 class TestUserJourneyPowerUser:
@@ -3305,13 +2998,7 @@ class TestUserJourneyPowerUser:
 
     def _setup_tokens(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Helper to setup authentication tokens."""
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
 
 class TestCatalogAlbumDetails:
@@ -3321,13 +3008,7 @@ class TestCatalogAlbumDetails:
     def test_album_details_by_id(self, mock_config_dir, mock_developer_token, mock_user_token):
         """Should fetch album metadata and tracks by catalog ID."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock album metadata response
         responses.add(
@@ -3384,13 +3065,7 @@ class TestCatalogAlbumDetails:
     ):
         """Should find album by name using fuzzy matching."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock search response
         responses.add(
@@ -3461,13 +3136,7 @@ class TestCatalogAlbumDetails:
     ):
         """Should return error when album not found."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock search with no results
         responses.add(
@@ -3491,13 +3160,7 @@ class TestDiscoverStorefrontParameter:
     ):
         """Should query Italian charts without changing default storefront."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock Italy charts response
         responses.add(
@@ -3537,13 +3200,7 @@ class TestDiscoverStorefrontParameter:
     ):
         """Should query artist top songs in specific storefront."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock search in JP storefront
         responses.add(
@@ -3590,13 +3247,7 @@ class TestDiscoverRecommendationsLimit:
     ):
         """Should only return requested number of recommendations."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock recommendations response with many items
         responses.add(
@@ -3642,13 +3293,7 @@ class TestDiscoverRecommendationsLimit:
     ):
         """Should return all recommendations when limit=0."""
         # Setup tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         # Mock recommendations response
         responses.add(
@@ -3691,27 +3336,19 @@ class TestDiscoverRecommendationsLimit:
 class TestHasDeveloperToken:
     """Tests for _has_developer_token feature-detection helper."""
 
-    def test_returns_false_when_token_missing(self, monkeypatch):
-        """No token configured → False, no exception leaked."""
-
-        def raise_missing():
-            raise FileNotFoundError("Developer token not found")
-
-        monkeypatch.setattr(server, "get_developer_token", raise_missing)
+    def test_returns_false_without_a_key(self):
+        """No key configured → False, no exception leaked."""
         assert server._has_developer_token() is False
 
-    def test_returns_false_when_token_expired(self, monkeypatch):
-        """Expired token → False (caller should fall back, not crash)."""
-
-        def raise_expired():
-            raise ValueError("Developer token expired or expiring soon")
-
-        monkeypatch.setattr(server, "get_developer_token", raise_expired)
+    def test_returns_false_when_the_keychain_is_locked(self, keychain):
+        """Key saved but unreadable → False (caller should fall back, not crash)."""
+        sign_in()
+        keychain.is_unlocked = False
         assert server._has_developer_token() is False
 
     def test_returns_true_when_token_valid(self, monkeypatch):
         """Token present and valid → True."""
-        monkeypatch.setattr(server, "get_developer_token", lambda: "fake_token")
+        sign_in()
         assert server._has_developer_token() is True
 
 
@@ -4121,12 +3758,7 @@ class TestLibrarySearchSurfacesAppleScriptError:
         import responses as resp_lib
 
         # Configure tokens so the API path actually runs (no FileNotFoundError)
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 30}, f)
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
 
@@ -4714,10 +4346,10 @@ class TestPlaylistAddIdsRequireToken:
         assert "Developer token not found" not in result
 
     @responses.activate
-    def test_id_adds_with_only_the_web_sign_in(self, mock_config_dir, monkeypatch):
+    def test_id_adds_with_a_key_and_the_sign_in(self, mock_config_dir, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server.time, "sleep", lambda _: None)
-        monkeypatch.setattr(server, "get_user_token", lambda: "USER_TOKEN")
+        sign_in()
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
 
         mock_asc = MagicMock()
@@ -4746,6 +4378,20 @@ class TestPlaylistAddIdsRequireToken:
 
         assert "Track IDs require" not in result
         assert "Song - Artist" in result
+
+    @responses.activate
+    def test_id_adds_need_the_key_too(self, mock_config_dir, monkeypatch):
+        """The sign-in alone is not enough: without the key nothing is sent."""
+        sign_in(developer_token=None)
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        mock_asc = MagicMock()
+        mock_asc.get_playlist_names.return_value = (True, ["Test"])
+        monkeypatch.setattr(server, "asc", mock_asc)
+
+        result = server._playlist_add(playlist="Test", track="6776384588", auto_add=True)
+
+        assert "Track IDs require" in result
+        assert len(responses.calls) == 0
 
     @pytest.mark.parametrize("track, album", [("6776384588", ""), ("", "1440783617")])
     def test_music_level_refuses_ids_and_albums_by_permission(
@@ -4789,6 +4435,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server.time, "sleep", lambda _: None)
         monkeypatch.setattr(server, "get_headers", lambda: {})
+        sign_in()
         monkeypatch.setattr(server, "get_storefront", lambda: "us")
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
         monkeypatch.setattr(server.amp_api, "_headers", lambda: {})
@@ -6094,12 +5741,7 @@ class TestLibrarySearchEmptyDoesNotLeakToken:
         import responses as resp_lib
 
         # Configure tokens
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 30}, f)
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
 
@@ -6246,12 +5888,7 @@ class TestLibraryBrowsePagination:
     """
 
     def _setup_tokens(self, mock_config_dir, mock_developer_token, mock_user_token):
-        dev_token_file = mock_config_dir / "developer_token.json"
-        with open(dev_token_file, "w") as f:
-            json.dump({"token": mock_developer_token, "expires": time.time() + 86400 * 60}, f)
-        user_token_file = mock_config_dir / "music_user_token.json"
-        with open(user_token_file, "w") as f:
-            json.dump({"music_user_token": mock_user_token}, f)
+        sign_in(mock_developer_token, mock_user_token)
 
     def _make_api_song(self, i):
         return {

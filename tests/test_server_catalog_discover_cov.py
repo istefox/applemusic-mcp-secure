@@ -20,13 +20,14 @@ Covers (exclusive to this file):
 """
 
 import json
-import time
 from unittest.mock import MagicMock, patch
 
 import pytest
 import responses as resp_lib
 
 from applemusic_mcp import server
+
+from .fake_keychain import sign_in
 
 BASE = "https://api.music.apple.com/v1"
 
@@ -35,10 +36,8 @@ BASE = "https://api.music.apple.com/v1"
 
 
 def _write_tokens(config_dir, dev_token, user_token):
-    (config_dir / "developer_token.json").write_text(
-        json.dumps({"token": dev_token, "expires": time.time() + 86400 * 60})
-    )
-    (config_dir / "music_user_token.json").write_text(json.dumps({"music_user_token": user_token}))
+    """Make both credentials available, without any file in ``config_dir``."""
+    sign_in(dev_token, user_token)
 
 
 def _song(
@@ -1835,7 +1834,7 @@ class TestFileNotFoundPaths:
     def test_catalog_search_no_token(self, mock_config_dir):
         """No user token → FileNotFoundError → returned as string."""
         result = server._catalog_search(query="Test", types="songs")
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _catalog_album_tracks 4798-4799 (inner except Exception) ──────────
 
@@ -1869,7 +1868,7 @@ class TestFileNotFoundPaths:
     def test_catalog_album_tracks_no_token_catalog_id(self, mock_config_dir):
         """CATALOG_ID path reaches outer get_headers(), which raises FileNotFoundError."""
         result = server._catalog_album_tracks(album="123456789")
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _catalog_album_details 4888 (ALBUM_ID path → l. prefix) ──────────
 
@@ -1897,7 +1896,7 @@ class TestFileNotFoundPaths:
     def test_catalog_album_details_no_token(self, mock_config_dir):
         """CATALOG_ID path with no token triggers outer FileNotFoundError handler."""
         result = server._catalog_album_details(album="123456789")
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _discover_recommendations 5256-5257 ───────────────────────────────
 
@@ -1905,67 +1904,67 @@ class TestFileNotFoundPaths:
         result = server._discover_recommendations(
             limit=10, format="text", export="none", full=False
         )
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _discover_heavy_rotation 5301-5302 ────────────────────────────────
 
     def test_discover_heavy_rotation_no_token(self, mock_config_dir):
         result = server._discover_heavy_rotation(format="text", export="none", full=False)
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _discover_personal_station 5398-5399 ──────────────────────────────
 
     def test_discover_personal_station_no_token(self, mock_config_dir):
         result = server._discover_personal_station()
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _discover_top_songs 5515-5516 ─────────────────────────────────────
 
     def test_discover_top_songs_no_token(self, mock_config_dir):
         result = server._discover_top_songs(artist="Test Artist", storefront="us")
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _discover_similar_artists 5583-5584 ───────────────────────────────
 
     def test_discover_similar_artists_no_token(self, mock_config_dir):
         result = server._discover_similar_artists(artist="Test Artist", storefront="us")
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _discover_song_station 5614-5615 ──────────────────────────────────
 
     def test_discover_song_station_no_token(self, mock_config_dir):
         result = server._discover_song_station(song_id="1234567890", storefront="us")
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _catalog_song_details 5815-5816 ───────────────────────────────────
 
     def test_catalog_song_details_no_token(self, mock_config_dir):
         result = server._catalog_song_details(song_id="1234567890")
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _catalog_artist_details 5891-5892 ─────────────────────────────────
 
     def test_catalog_artist_details_no_token(self, mock_config_dir):
         result = server._catalog_artist_details(artist="Test Artist")
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _discover_charts 5930-5931 ────────────────────────────────────────
 
     def test_discover_charts_no_token(self, mock_config_dir):
         result = server._discover_charts(chart_type="songs", storefront="us")
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _catalog_genres 5958-5959 ─────────────────────────────────────────
 
     def test_catalog_genres_no_token(self, mock_config_dir):
         result = server._catalog_genres()
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
     # ── _catalog_suggestions 5987-5988 ────────────────────────────────────
 
     def test_catalog_suggestions_no_token(self, mock_config_dir):
         result = server._catalog_suggestions(term="test")
-        assert "Music user token" in result or "not found" in result.lower()
+        assert "CredentialMissing" in result and "import-key" in result
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

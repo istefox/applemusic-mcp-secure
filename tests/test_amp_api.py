@@ -13,20 +13,22 @@ import responses
 
 from applemusic_mcp import amp_api
 
+_REAL_HEADERS = amp_api._headers  # before the fixture below replaces it
+
 
 @pytest.fixture(autouse=True)
 def _fake_auth(monkeypatch):
-    monkeypatch.setattr(amp_api.auth, "resolve_developer_token", lambda: "DEV")
-    monkeypatch.setattr(amp_api.auth, "resolve_web_token", lambda: "DEV")
-    monkeypatch.setattr(amp_api.auth, "get_user_token", lambda: "USER")
+    """The request shapes are kept for AM-007; the headers never exist for real."""
+    monkeypatch.setattr(amp_api, "_headers", lambda: {})
     monkeypatch.setattr(amp_api.auth, "get_user_preferences", lambda: {"storefront": "us"})
 
 
-def test_headers_include_origin_and_tokens():
-    h = amp_api._headers()
-    assert h["Authorization"] == "Bearer DEV"
-    assert h["Music-User-Token"] == "USER"
-    assert h["Origin"] == "https://music.apple.com"
+def test_there_are_no_headers_for_this_route(signed_in):
+    """Also when both credentials exist: they belong to the official API."""
+    signed_in.calls.clear()
+    with pytest.raises(amp_api.WebRouteUnavailable, match="Nothing was sent"):
+        _REAL_HEADERS()
+    assert signed_in.calls == []
 
 
 @responses.activate
@@ -39,7 +41,7 @@ def test_create_playlist():
     )
     ok, pid = amp_api.create_playlist("My List")
     assert ok and pid == "p.NEW"
-    assert responses.calls[0].request.headers["Origin"] == "https://music.apple.com"
+    assert b'"My List"' in responses.calls[0].request.body
 
 
 @responses.activate

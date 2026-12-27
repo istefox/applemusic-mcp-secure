@@ -6,6 +6,8 @@ from unittest.mock import MagicMock
 
 from applemusic_mcp import server
 
+from .fake_keychain import sign_in
+
 
 def _reply(rows_by_term, calls):
     def get(url, headers=None, params=None, timeout=None):
@@ -27,7 +29,8 @@ def test_title_and_artist_finds_the_song(monkeypatch):
     rows = {"Idol": [_song("i.X", "Idol", "YOASOBI"), _song("i.Z", "Idol", "Someone")]}
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
     monkeypatch.setattr(server, "get_headers", lambda: {})
-    monkeypatch.setattr(server.requests, "get", _reply(rows, calls))
+    sign_in()
+    monkeypatch.setattr(server.apple_api, "get", _reply(rows, calls))
     out = server._library_search("Idol YOASOBI")
     assert "YOASOBI" in out and "Someone" not in out
     assert calls == ["Idol YOASOBI", "YOASOBI", "Idol"]
@@ -37,7 +40,8 @@ def test_single_word_has_no_retry(monkeypatch):
     calls = []
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
     monkeypatch.setattr(server, "get_headers", lambda: {})
-    monkeypatch.setattr(server.requests, "get", _reply({}, calls))
+    sign_in()
+    monkeypatch.setattr(server.apple_api, "get", _reply({}, calls))
     out = server._library_search("Nothing")
     assert "No songs found" in out
     assert calls == ["Nothing"]

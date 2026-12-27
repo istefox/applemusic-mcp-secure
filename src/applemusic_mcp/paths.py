@@ -1,7 +1,7 @@
 """Where this server keeps its files, and the only way it opens them (REQ-06).
 
 Three roots, matching the three things the tool stores:
-  - config  (~/.config/applemusic-mcp)    : credentials, config.json, the .p8 key
+  - config  (~/.config/applemusic-mcp)    : config.json (credentials: login keychain)
   - data    (~/.applemusic-mcp)            : the profile of the disabled browser player
   - cache   (~/.cache/applemusic-mcp)      : track cache, exports, snapshots, audit log
 
@@ -173,7 +173,7 @@ def _check_shape(path: Path) -> None:
 
 
 def config_dir() -> Path:
-    """Credentials + config.json + .p8 key."""
+    """config.json. Credentials are in the login keychain, see ``credential_store``."""
     return _pinned[0] if _pinned else _resolve_root("APPLEMUSIC_CONFIG_DIR", ".config", _NAME)
 
 

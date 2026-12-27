@@ -29,10 +29,12 @@ import requests
 
 from applemusic_mcp import (
     amp_api,
+    apple_api,
     applescript,
     audit_log,
     auth,
     browser,
+    credential_store,
     destructive,
     full_reset,
     paths,
@@ -41,6 +43,8 @@ from applemusic_mcp import (
     track_cache,
     transport,
 )
+
+from .fake_keychain import FakeKeychain
 
 PACKAGE = Path(server.__file__).parent
 REPLY = "Error: This operation is excluded from this release. Perform it manually in Music.app."
@@ -82,11 +86,11 @@ ALWAYS: dict[Any, tuple[str, ...]] = {
         "remove_track",
         "rename_playlist",
     ),
+    apple_api: ("delete",),
     audit_log: ("clear_audit_log",),
     transport: ("delete",),
     track_cache.TrackCache: ("clear", "clear_albums", "clear_tracks"),
     server: (
-        "_clear_credentials",
         "_folder_delete_api",
         "_gc_exports",
         "_library_remove",
@@ -119,7 +123,6 @@ SOMETIMES: list[tuple[Any, str, dict[str, Any]]] = [
     (server, "_library_rate", {"action": "love", "track": "", "artist": SECRET}),
     *((server, "_rate_artist", {"action": a}) for a in ("love", "clear")),
     *((server, "_auth_action", {"action": a}) for a in ("logout", " Reset ", "reset")),
-    (server, "_auth_action", {"action": "reset", "confirm": True}),
 ]
 
 # Functions whose guard depends on files or on who is calling; each has a test below.
@@ -127,8 +130,7 @@ BY_STATE = {
     (server, "_save_baseline"),
     (server, "_save_diff"),
     (server, "_library_snapshot_new"),
-    (auth, "secret_delete"),
-    (auth, "keychain_delete"),
+    (credential_store.CredentialStore, "delete"),
     (browser, "clear_session"),
 }
 DISPATCHERS = {(server, "playlist"), (server, "library"), (server, "config")}
@@ -173,8 +175,8 @@ REQUESTS: list[tuple[str, dict[str, Any]]] = [
     ("config", {"action": "clear-exports", "days_old": 7}),
     ("config", {"action": "clear-audit-log"}),
     ("config", {"action": "logout"}),
-    ("config", {"action": "logout", "confirm": True}),
-    ("config", {"action": "reset", "confirm": True}),
+    ("config", {"action": " Reset "}),
+    ("config", {"action": "reset"}),
 ]
 
 
@@ -628,60 +630,33 @@ def test_concurrent_baseline_during_the_library_read_stops_the_new_one(
     assert other.read_text() == '{"track_count": 1}'
 
 
-class _Keychain:
-    """A keychain in memory that counts what is asked of it."""
-
-    def __init__(self) -> None:
-        self.values: dict[str, str] = {}
-
-    def get_password(self, service: str, key: str) -> str | None:
-        return self.values.get(key)
-
-    def set_password(self, service: str, key: str, value: str) -> None:
-        self.values[key] = value
-
-    def delete_password(self, service: str, key: str) -> None:
-        del self.values[key]
-
-
-@pytest.fixture
-def keychain(monkeypatch: pytest.MonkeyPatch, mock_config_dir: Path) -> _Keychain:
-    fake = _Keychain()
-    monkeypatch.setattr(auth, "_keyring", fake)
-    monkeypatch.setattr(auth, "_keyring_ok", lambda: True)
-    monkeypatch.setenv("APPLEMUSIC_NO_KEYRING", "0")
-    return fake
-
-
 def test_inventory_a_read_moves_no_secret(
-    keychain: _Keychain, mock_config_dir: Path, warnings: list[Any]
+    signed_in: FakeKeychain, mock_user_token: str, mock_config_dir: Path, warnings: list[Any]
 ) -> None:
+    """Neither the keychain nor a token file of an earlier version changes."""
     file = mock_config_dir / "music_user_token.json"
     file.write_text('{"token": "a"}')
+    before = dict(signed_in.items)
+    signed_in.calls.clear()
     with policy.read_only_call():
-        assert auth.secret_get("music_user_token") == '{"token": "a"}'
-        assert file.exists() and keychain.values == {}
-        # A token renewed during a read goes where the old one is.
-        auth.secret_set("music_user_token", '{"token": "b"}')
-        assert json.loads(file.read_text()) == {"token": "b"} and keychain.values == {}
-    # Outside a client's call it moves, as before.
-    assert auth.secret_get("music_user_token") == '{"token": "b"}'
-    assert not file.exists() and keychain.values == {"music_user_token": '{"token": "b"}'}
+        assert auth.get_user_token() == mock_user_token
+        assert auth.get_developer_token()
+    assert signed_in.items == before and set(signed_in.calls) == {"get"}
+    assert file.read_text() == '{"token": "a"}'
     assert warnings == []
 
 
 def test_inventory_sign_out_helpers_are_for_the_command_line(
-    keychain: _Keychain,
-    mock_config_dir: Path,
-    warnings: list[Any],
-    monkeypatch: pytest.MonkeyPatch,
+    signed_in: FakeKeychain, warnings: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    keychain.values["harvested_token"] = "{}"
+    store = credential_store.get_store()
+    before = dict(signed_in.items)
+    signed_in.calls.clear()
     browser.PROFILE_DIR.mkdir(parents=True)
     monkeypatch.setattr(browser._engine, "shutdown", lambda: None)
     helpers = (
-        lambda: auth.secret_delete("harvested_token"),
-        lambda: auth.keychain_delete("harvested_token"),
+        lambda: store.delete(credential_store.PRIVATE_KEY),
+        lambda: store.delete(credential_store.USER_TOKEN),
         browser.clear_session,
     )
     for helper in helpers:
@@ -689,25 +664,25 @@ def test_inventory_sign_out_helpers_are_for_the_command_line(
         with policy.read_only_call(), pytest.raises(destructive.DestructiveOperationDenied):
             helper()
         assert warnings == ONE_WARNING
-    assert "harvested_token" in keychain.values and browser.PROFILE_DIR.exists()
+    assert signed_in.items == before and signed_in.calls == []  # not even looked up
+    assert browser.PROFILE_DIR.exists()
 
     warnings.clear()
-    assert auth.keychain_delete("harvested_token") is True
-    assert auth.keychain_delete("harvested_token") is True  # already gone
-    assert auth.secret_delete("harvested_token") is True
+    for kind in credential_store.KINDS:
+        assert store.delete(kind) is True
+        assert store.delete(kind) is False  # already gone
     browser.clear_session()
-    assert keychain.values == {} and not browser.PROFILE_DIR.exists()
+    assert signed_in.items == {} and not browser.PROFILE_DIR.exists()
     assert warnings == []
 
 
-def test_inventory_a_locked_keychain_is_not_an_empty_one(
-    keychain: _Keychain, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def locked(*args: Any) -> None:
-        raise RuntimeError("locked")
-
-    monkeypatch.setattr(keychain, "get_password", locked)
-    assert auth.keychain_delete("harvested_token") is False
+def test_inventory_a_locked_keychain_is_not_an_empty_one(signed_in: FakeKeychain) -> None:
+    before = dict(signed_in.items)
+    signed_in.is_unlocked = False
+    for kind in credential_store.KINDS:
+        with pytest.raises(credential_store.StoreLocked):
+            credential_store.get_store().delete(kind)
+    assert signed_in.items == before
 
 
 # -- independent --------------------------------------------------------------
@@ -816,7 +791,7 @@ def test_isolation_no_argument_opens_it() -> None:
     for tool in ("playlist", "library", "config"):
         parameters = inspect.signature(getattr(server, tool)).parameters
         assert not {"force", "write_mode", "allow_destructive", "override"} & set(parameters)
-    with pytest.raises(TypeError):
+    with pytest.raises(server.ToolFailed, match="unexpected keyword argument"):
         _served("playlist", {"action": "delete", "name": "x", "allow_destructive": True})
 
 

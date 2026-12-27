@@ -8,6 +8,7 @@ import pytest
 from applemusic_mcp import server
 
 from .adding import add_over_the_web
+from .fake_keychain import sign_in
 
 
 @pytest.fixture
@@ -21,7 +22,8 @@ def two_mixes(monkeypatch):
         ]
     }
     monkeypatch.setattr(server, "get_headers", lambda: {})
-    monkeypatch.setattr(server.requests, "get", MagicMock(return_value=page))
+    sign_in()
+    monkeypatch.setattr(server.apple_api, "get", MagicMock(return_value=page))
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
 
 
@@ -37,7 +39,7 @@ def test_unique_name_still_resolves(two_mixes):
 
 def test_api_add_refuses(two_mixes, monkeypatch):
     post = MagicMock()
-    monkeypatch.setattr(server.requests, "post", post)
+    monkeypatch.setattr(server.apple_api, "post", post)
     out = add_over_the_web("Mix", track="Song")
     assert "p.AAA" in out and "p.BBB" in out
     post.assert_not_called()

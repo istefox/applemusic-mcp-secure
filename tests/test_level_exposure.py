@@ -109,7 +109,7 @@ def test_no_level_saves_a_mode_over_the_wire(level, mode, tmp_path):
     assert not _config_file(tmp_path).exists()
 
 
-@pytest.mark.parametrize("level", ["music", "api", "web"])
+@pytest.mark.parametrize("level", ["music", "api", "web", "full"])
 def test_assistant_signin_refused_at_every_level(level, tmp_path):
     out = _run(["--level", level], tmp_path, lambda s: _call(s, "config", {"action": "signin"}))
     assert "config action 'signin'" in out and "never available to an assistant" in out

@@ -8,8 +8,7 @@ Chrome entirely. Paired with the tokenless developer-token harvest
 (``auth.harvest_developer_token``) and native Music.app playback, a Mac user needs
 no Chrome, no Playwright, and no fresh sign-in.
 
-This is an **opt-in** fast path (``applemusic-mcp login --safari``); Chrome remains
-the default onboarding for users who want web playback or aren't on macOS.
+No command uses it at the moment: the token is not taken from a browser any more.
 
 Prereq (one-time, user-enabled — it's a security setting, we never flip it for
 them): Safari → Settings → Advanced → "Show features for web developers" →

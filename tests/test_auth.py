@@ -1,18 +1,16 @@
 """Tests for auth module."""
 
 import json
-import os
 import time
 from pathlib import Path
-from unittest.mock import MagicMock
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from applemusic_mcp import auth
-
-# Captured before conftest's autouse stub replaces it, so these tests can
-# exercise the REAL resolve_web_token logic.
-_REAL_RESOLVE_WEB = auth.resolve_web_token
+from applemusic_mcp import credential_store as cs
 
 
 class TestGetConfigDir:
@@ -68,390 +66,216 @@ class TestLoadConfig:
             auth.load_config()
 
 
-class TestGetPrivateKeyPath:
-    """Tests for get_private_key_path function."""
+class TestDeveloperToken:
+    """Made from the stored key, kept in memory for at most one hour."""
 
-    def test_resolves_path_with_tilde(self, mock_config_dir, tmp_path, monkeypatch):
-        """Should expand ~ in path."""
-        monkeypatch.setenv("HOME", str(tmp_path))
-        (mock_config_dir / "key.p8").write_text("not a key")
-        config = {"private_key_path": "~/.config/applemusic-mcp/key.p8"}
+    def _claims(self, token):
+        return jwt.decode(token, options={"verify_signature": False})
 
-        result = auth.get_private_key_path(config)
-
-        assert "~" not in str(result)
-        assert result.is_absolute()
-        assert result == mock_config_dir / "key.p8"
-
-    def test_a_key_outside_the_config_folder_is_not_opened(self, mock_config_dir, tmp_path):
-        """The server reads nothing outside its own folders, a key included."""
-        outside = tmp_path / "key.p8"
-        outside.write_text("not a key")
-
-        with pytest.raises(FileNotFoundError, match="outside the applemusic-mcp config folder"):
-            auth.get_private_key_path({"private_key_path": str(outside)})
-
-    def test_raises_when_key_missing(self, mock_config_dir):
-        """Should raise FileNotFoundError when key doesn't exist."""
-        config = {"private_key_path": str(mock_config_dir / "nonexistent.p8")}
-
-        with pytest.raises(FileNotFoundError) as exc_info:
-            auth.get_private_key_path(config)
-
-        assert "Private key not found" in str(exc_info.value)
-
-
-class TestGetDeveloperToken:
-    """Tests for get_developer_token function."""
-
-    def test_returns_valid_token(self, mock_config_dir, mock_developer_token):
-        """Should return token when valid and not expired."""
-        token_file = mock_config_dir / "developer_token.json"
-        token_data = {
-            "token": mock_developer_token,
-            "expires": time.time() + 86400 * 30,  # 30 days from now
+    def test_signs_a_one_hour_token(self, with_key):
+        token = auth.get_developer_token()
+        assert jwt.get_unverified_header(token) == {
+            "alg": "ES256",
+            "typ": "JWT",
+            "kid": "KEY1234567",
         }
-        with open(token_file, "w") as f:
-            json.dump(token_data, f)
+        claims = self._claims(token)
+        assert claims["iss"] == "TEAM123456"
+        assert claims["exp"] - claims["iat"] == 3600
 
-        result = auth.get_developer_token()
+    def test_is_reused_without_reading_the_key_again(self, with_key):
+        first = auth.get_developer_token()
+        with_key.calls.clear()
+        assert auth.get_developer_token() == first
+        assert with_key.calls == []
 
-        assert result == mock_developer_token
+    def test_is_made_again_before_it_expires(self, with_key, monkeypatch):
+        now = time.time()
+        first = auth.get_developer_token()
+        monkeypatch.setattr(auth.time, "time", lambda: now + 3600 - 4 * 60)
+        second = auth.get_developer_token()
+        assert second != first
+        assert self._claims(second)["exp"] > now + 3600
 
-    def test_raises_when_token_missing(self, mock_config_dir):
-        """Should raise FileNotFoundError when token file doesn't exist."""
-        with pytest.raises(FileNotFoundError) as exc_info:
+    def test_no_key_is_a_missing_file_for_callers(self, keychain):
+        """The callers that treat "not set up" as normal catch FileNotFoundError."""
+        with pytest.raises(FileNotFoundError, match="import-key"):
             auth.get_developer_token()
+        assert auth.has_developer_token() is False
 
-        assert "Developer token not found" in str(exc_info.value)
-
-    def test_raises_when_token_expired(self, mock_config_dir, mock_developer_token):
-        """Should raise ValueError when token is expired."""
-        token_file = mock_config_dir / "developer_token.json"
-        token_data = {
-            "token": mock_developer_token,
-            "expires": time.time() - 86400,  # Expired yesterday
-        }
-        with open(token_file, "w") as f:
-            json.dump(token_data, f)
-
-        with pytest.raises(ValueError) as exc_info:
+    def test_a_failure_leaves_no_old_token(self, with_key, monkeypatch):
+        now = time.time()
+        auth.get_developer_token()
+        monkeypatch.setattr(auth.time, "time", lambda: now + 7200)
+        with_key.is_unlocked = False
+        with pytest.raises(cs.StoreLocked):
             auth.get_developer_token()
+        assert auth._developer_token.get()._token is None
 
-        assert "expired" in str(exc_info.value).lower()
+    def test_nothing_is_written_to_disk(self, signed_in, mock_config_dir):
+        auth.get_developer_token()
+        assert list(mock_config_dir.iterdir()) == []
 
-    def test_raises_when_token_expiring_soon(self, mock_config_dir, mock_developer_token):
-        """Should raise ValueError when token expires within 1 day."""
-        token_file = mock_config_dir / "developer_token.json"
-        token_data = {
-            "token": mock_developer_token,
-            "expires": time.time() + 3600,  # 1 hour from now
-        }
-        with open(token_file, "w") as f:
-            json.dump(token_data, f)
+    def test_old_files_and_key_path_are_not_read(self, mock_config_dir, sample_config, signing_key):
+        """Credentials left by the upstream project give no access."""
+        (mock_config_dir / "key.p8").write_text(signing_key)
+        config = {**sample_config, "private_key_path": str(mock_config_dir / "key.p8")}
+        (mock_config_dir / "config.json").write_text(json.dumps(config))
+        far = time.time() + 90 * 86400
+        for name in ("developer_token", "harvested_token"):
+            text = json.dumps({"token": "t", "expires": far})
+            (mock_config_dir / f"{name}.json").write_text(text)
+        (mock_config_dir / "music_user_token.json").write_text('{"music_user_token": "t"}')
 
-        with pytest.raises(ValueError) as exc_info:
+        with pytest.raises(cs.CredentialMissing):
             auth.get_developer_token()
-
-        assert "expired" in str(exc_info.value).lower()
-
-
-def _write_signing_config(config_dir):
-    """Write a real ES256 .p8 + config.json so generate_developer_token works."""
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
-
-    key = ec.generate_private_key(ec.SECP256R1())
-    pem = key.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    ).decode()
-    key_path = config_dir / "AuthKey_TEST.p8"
-    key_path.write_text(pem)
-    (config_dir / "config.json").write_text(
-        json.dumps(
-            {"team_id": "TEAM123456", "key_id": "KEY1234567", "private_key_path": str(key_path)}
-        )
-    )
-
-
-class TestDeveloperTokenAutoRenew:
-    """The generated token self-renews when within 30 days AND the .p8 is present."""
-
-    def test_can_generate_true_with_key(self, mock_config_dir):
-        _write_signing_config(mock_config_dir)
-        assert auth.can_generate_developer_token() is True
-
-    def test_can_generate_false_without_key(self, mock_config_dir):
-        assert auth.can_generate_developer_token() is False
-
-    def test_auto_renews_when_within_30_days(self, mock_config_dir):
-        _write_signing_config(mock_config_dir)
-        token_file = mock_config_dir / "developer_token.json"
-        token_file.write_text(
-            json.dumps({"token": "old.stale.token", "expires": time.time() + 86400 * 10})
-        )
-
-        result = auth.get_developer_token()
-
-        assert result != "old.stale.token"  # minted fresh
-        data = json.loads(token_file.read_text())
-        assert (data["expires"] - time.time()) / 86400 > 150  # ~180-day token
-
-    def test_keeps_token_when_far_from_expiry(self, mock_config_dir):
-        _write_signing_config(mock_config_dir)
-        token_file = mock_config_dir / "developer_token.json"
-        token_file.write_text(
-            json.dumps({"token": "still.good.token", "expires": time.time() + 86400 * 90})
-        )
-
-        assert auth.get_developer_token() == "still.good.token"  # no needless renew
-
-    def test_generates_when_no_token_file_but_key_present(self, mock_config_dir):
-        _write_signing_config(mock_config_dir)
-        assert auth.get_developer_token()  # mints one instead of raising
-
-
-class _FakeKeyring:
-    """Minimal in-memory stand-in for the keyring module."""
-
-    def __init__(self):
-        self.d = {}
-
-    def get_keyring(self):
-        class _Backend:  # name isn't fail/null → treated as usable
-            pass
-
-        return _Backend()
-
-    def set_password(self, service, key, value):
-        self.d[(service, key)] = value
-
-    def get_password(self, service, key):
-        return self.d.get((service, key))
-
-    def delete_password(self, service, key):
-        self.d.pop((service, key), None)
-
-
-class TestSecretStoreKeychain:
-    """The keychain path of the secret store (file path is covered everywhere else)."""
-
-    def _enable(self, monkeypatch):
-        # Keychain is auto-selected on Windows only (0600 file bits are a no-op
-        # there). Simulate Windows + a working backend.
-        monkeypatch.delenv("APPLEMUSIC_NO_KEYRING", raising=False)
-        monkeypatch.setattr(auth.sys, "platform", "win32")
-        fake = _FakeKeyring()
-        monkeypatch.setattr(auth, "_keyring", fake)
-        return fake
-
-    def test_keychain_off_on_posix_even_with_backend(self, mock_config_dir, monkeypatch):
-        """On macOS/Linux a working backend is still NOT used (per-process ACL is
-        unreliable): the token must be written to a FILE, not the keychain."""
-        monkeypatch.delenv("APPLEMUSIC_NO_KEYRING", raising=False)
-        monkeypatch.setattr(auth.sys, "platform", "darwin")
-        fake = _FakeKeyring()
-        monkeypatch.setattr(auth, "_keyring", fake)
-        auth.secret_set("music_user_token", '{"music_user_token": "x"}')
-        assert auth._secret_file("music_user_token").exists()
-        assert ("applemusic-mcp", "music_user_token") not in fake.d
-
-    def test_round_trip_uses_keychain_not_file(self, mock_config_dir, monkeypatch):
-        fake = self._enable(monkeypatch)
-        auth.secret_set("music_user_token", '{"music_user_token": "tok"}')
-        assert ("applemusic-mcp", "music_user_token") in fake.d
-        # no plaintext file written when the keychain holds it
-        assert not auth._secret_file("music_user_token").exists()
-        assert auth.get_user_token() == "tok"
-        auth.secret_delete("music_user_token")
-        assert auth.secret_get("music_user_token") is None
-
-    def test_migrates_existing_file_into_keychain(self, mock_config_dir, monkeypatch):
-        # Pre-existing plaintext file (an upgrade from the old file-based storage).
-        auth._write_private(auth._secret_file("harvested_token"), '{"token": "h", "expires": 0}')
-        self._enable(monkeypatch)
-        # First read migrates it off disk and into the keychain.
-        assert auth.secret_get("harvested_token") is not None
-        assert not auth._secret_file("harvested_token").exists()
-
-    def test_disabled_by_env_uses_file(self, mock_config_dir, monkeypatch):
-        monkeypatch.setenv("APPLEMUSIC_NO_KEYRING", "1")
-        auth.secret_set("music_user_token", '{"music_user_token": "f"}')
-        assert auth._secret_file("music_user_token").exists()
-        assert auth.get_user_token() == "f"
-
-    def test_file_wins_over_stale_keychain(self, mock_config_dir, monkeypatch):
-        """The token-loss bug: keychain holds an OLD value (A) and a newer FILE
-        value (B) exists from a keychain-unavailable write. A file's existence
-        means it was the most recent write, so secret_get must return B, not A —
-        and migrate B back into the keychain."""
-        fake = self._enable(monkeypatch)
-        fake.d[("applemusic-mcp", "k")] = "A-stale"
-        auth._write_private(auth._secret_file("k"), "B-newer")
-        assert auth.secret_get("k") == "B-newer"
-        # B was migrated into the keychain and the file removed (single copy).
-        assert fake.d[("applemusic-mcp", "k")] == "B-newer"
-        assert not auth._secret_file("k").exists()
-
-    def test_secret_delete_reports_failure_when_backend_errors(self, mock_config_dir, monkeypatch):
-        """A locked keychain that can't delete must NOT report success."""
-
-        class _StuckKeyring(_FakeKeyring):
-            def delete_password(self, service, key):
-                pass  # pretend it succeeded but the value stays
-
-            def get_password(self, service, key):
-                return self.d.get((service, key))
-
-        monkeypatch.delenv("APPLEMUSIC_NO_KEYRING", raising=False)
-        monkeypatch.setattr(auth.sys, "platform", "win32")  # keychain path (Windows)
-        stuck = _StuckKeyring()
-        stuck.d[("applemusic-mcp", "k")] = "stuck"
-        monkeypatch.setattr(auth, "_keyring", stuck)
-        assert auth.secret_delete("k") is False  # still present → reports failure
-
-
-class TestResolveWebToken:
-    """amp-api needs the harvested web token, never the generated one (which it
-    401s). resolve_web_token must return harvested even when a generated token
-    exists."""
-
-    def test_returns_cached_harvested(self, mock_config_dir, monkeypatch):
-        monkeypatch.setattr(auth, "resolve_web_token", _REAL_RESOLVE_WEB)
-        auth._save_harvested_token("h.token")  # plenty of life left
-        monkeypatch.setattr(
-            auth, "harvest_developer_token", lambda: pytest.fail("should not harvest")
-        )
-        assert auth.resolve_web_token() == "h.token"
-
-    def test_harvests_when_no_cache(self, mock_config_dir, monkeypatch):
-        monkeypatch.setattr(auth, "resolve_web_token", _REAL_RESOLVE_WEB)
-        monkeypatch.setattr(auth, "harvest_developer_token", lambda: "fresh.harvest")
-        assert auth.resolve_web_token() == "fresh.harvest"
-
-
-class TestGetUserToken:
-    """Tests for get_user_token function."""
-
-    def test_returns_valid_token(self, mock_config_dir, mock_user_token):
-        """Should return user token when present."""
-        token_file = mock_config_dir / "music_user_token.json"
-        token_data = {"music_user_token": mock_user_token}
-        with open(token_file, "w") as f:
-            json.dump(token_data, f)
-
-        result = auth.get_user_token()
-
-        assert result == mock_user_token
-
-    def test_raises_when_token_missing(self, mock_config_dir):
-        """Should raise FileNotFoundError when token doesn't exist."""
-        with pytest.raises(FileNotFoundError) as exc_info:
+        with pytest.raises(cs.CredentialMissing):
             auth.get_user_token()
 
-        assert "Music user token not found" in str(exc_info.value)
+    def test_a_key_that_cannot_sign_is_not_quoted(self, keychain):
+        cs.get_store().save(cs.PRIVATE_KEY, "FAKE-broken-key", team_id="T", key_id="K")
+        with pytest.raises(ValueError, match="does not work") as caught:
+            auth.get_developer_token()
+        assert "FAKE" not in str(caught.value)
+        assert caught.value.__context__ is None and caught.value.__cause__ is None
 
-    @pytest.mark.parametrize("source", ["env", "saved"])
+    def test_sign_in_token_is_separate_and_shorter(self, with_key):
+        token = auth.make_sign_in_token("http://127.0.0.1:1")
+        claims = self._claims(token)
+        assert claims["exp"] - claims["iat"] == 20 * 60
+        assert auth._developer_token.get()._token is None
+
+
+class TestReplaceRefusedToken:
+    def test_makes_a_new_one(self, with_key, monkeypatch):
+        first = auth.get_developer_token()
+        now = time.time()
+        monkeypatch.setattr(auth.time, "time", lambda: now + 10)
+        second = auth.replace_refused_developer_token(first)
+        assert second and second != first
+        assert auth.get_developer_token() == second
+
+    def test_another_thread_was_faster(self, with_key):
+        current = auth.get_developer_token()
+        with_key.calls.clear()
+        assert auth.replace_refused_developer_token("the-one-before") == current
+        assert with_key.calls == []
+
+    @pytest.mark.parametrize("refused", ["", "not-ours"])
+    def test_a_token_not_made_here_is_not_replaced(self, with_key, refused):
+        assert auth.replace_refused_developer_token(refused) is None
+        assert auth._developer_token.get()._token is None
+
+
+class TestImportPrivateKey:
+    def test_saves_the_key_with_its_ids(self, keychain, signing_key):
+        auth.import_private_key(signing_key, " TEAM123456 ", "KEY1234567\n")
+        saved = cs.get_store().read(cs.PRIVATE_KEY)
+        assert (saved.value, saved.team_id, saved.key_id) == (
+            signing_key,
+            "TEAM123456",
+            "KEY1234567",
+        )
+
+    def test_drops_the_token_of_the_old_key(self, with_key, signing_key):
+        old = auth.get_developer_token()
+        auth.import_private_key(signing_key, "TEAM123456", "KEY7654321")
+        new = auth.get_developer_token()
+        assert new != old and jwt.get_unverified_header(new)["kid"] == "KEY7654321"
+
+    @pytest.mark.parametrize("ids", [("", "K"), ("T", "  ")])
+    def test_needs_both_ids(self, keychain, signing_key, ids):
+        with pytest.raises(ValueError, match="both required"):
+            auth.import_private_key(signing_key, *ids)
+        assert keychain.calls == []
+
+    def test_refuses_what_is_not_a_musickit_key(self, keychain):
+        def pem(key, encryption=serialization.NoEncryption()):
+            pkcs8 = serialization.PrivateFormat.PKCS8
+            return key.private_bytes(serialization.Encoding.PEM, pkcs8, encryption).decode()
+
+        other_curve = pem(ec.generate_private_key(ec.SECP384R1()))
+        with_password = pem(
+            ec.generate_private_key(ec.SECP256R1()), serialization.BestAvailableEncryption(b"x")
+        )
+        for text in ("FAKE-not-a-key", "", other_curve, with_password):
+            with pytest.raises(ValueError, match="not a MusicKit private key") as caught:
+                auth.import_private_key(text, "T", "K")
+            assert caught.value.__context__ is None
+        assert keychain.calls == []
+
+
+class TestUserToken:
+    """Tests for get_user_token, save_user_token and has_user_token."""
+
+    def test_returns_saved_token(self, keychain, mock_user_token):
+        auth.save_user_token(mock_user_token)
+        assert auth.get_user_token() == mock_user_token
+        assert auth.has_user_token() is True
+
+    def test_is_saved_only_in_the_keychain(self, keychain, mock_config_dir, mock_user_token):
+        auth.save_user_token(mock_user_token)
+        assert list(keychain.items) == [cs.USER_TOKEN]
+        assert list(mock_config_dir.iterdir()) == []
+
+    def test_raises_when_token_missing(self, keychain):
+        with pytest.raises(FileNotFoundError, match="applemusic-mcp login"):
+            auth.get_user_token()
+        assert auth.has_user_token() is False
+
     @pytest.mark.parametrize("damaged", ["FAKETOKEN\r\n", " FAKE\nTOKEN"])
-    def test_whitespace_in_the_token_is_dropped(
-        self, mock_config_dir, monkeypatch, source, damaged
-    ):
+    def test_whitespace_in_the_token_is_dropped(self, keychain, damaged):
         """requests refuses a header with a line break, and quotes the token in the error."""
-        if source == "env":
-            monkeypatch.setenv("APPLEMUSIC_USER_TOKEN", damaged)
-        else:
-            monkeypatch.delenv("APPLEMUSIC_USER_TOKEN", raising=False)
-            auth.save_user_token(damaged)
-
+        auth.save_user_token(damaged)
         assert auth.get_user_token() == "FAKETOKEN"
 
-    def test_a_blank_env_token_counts_as_unset(self, mock_config_dir, monkeypatch):
-        monkeypatch.setenv("APPLEMUSIC_USER_TOKEN", "\n")
-        assert not auth.has_user_token()
+    def test_environment_token_is_ignored_and_not_quoted(self, keychain, monkeypatch, caplog):
+        monkeypatch.setenv("APPLEMUSIC_USER_TOKEN", "FAKE-from-env")
+        assert auth.has_user_token() is False
+        with pytest.raises(cs.CredentialMissing):
+            auth.get_user_token()
+        assert "FAKE" not in caplog.text
 
+    def test_a_blank_env_token_gives_no_warning(self, keychain, monkeypatch, caplog):
+        monkeypatch.setenv("APPLEMUSIC_USER_TOKEN", "")
         auth.save_user_token("FAKETOKEN")
         assert auth.get_user_token() == "FAKETOKEN"
+        assert caplog.text == ""
 
 
-class TestSaveUserToken:
-    """Tests for save_user_token function."""
+class TestCredentialProblem:
+    def test_none_when_usable(self, signed_in):
+        assert [auth.credential_problem(kind) for kind in cs.KINDS] == [None, None]
 
-    def test_saves_token_to_file(self, mock_config_dir, mock_user_token):
-        """Should save token to JSON file."""
-        auth.save_user_token(mock_user_token)
+    def test_a_locked_keychain_is_not_reported_as_missing(self, signed_in, caplog):
+        signed_in.is_unlocked = False
+        assert isinstance(auth.credential_problem(cs.USER_TOKEN), cs.StoreLocked)
+        assert auth.has_user_token() is False
+        assert "locked" in caplog.text
 
-        token_file = mock_config_dir / "music_user_token.json"
-        assert token_file.exists()
+    def test_missing_is_normal_and_not_logged(self, keychain, caplog):
+        assert isinstance(auth.credential_problem(cs.USER_TOKEN), cs.CredentialMissing)
+        assert auth.has_user_token() is False and auth.has_developer_token() is False
+        assert caplog.text == ""
 
-        with open(token_file) as f:
-            data = json.load(f)
+    def test_a_failed_check_at_start_is_returned(self, monkeypatch):
+        def refused():
+            raise cs.StoreBackendRejected("why")
 
-        assert data["music_user_token"] == mock_user_token
-        assert "created" in data
+        monkeypatch.setattr(auth, "get_store", refused)
+        assert isinstance(auth.credential_problem(cs.PRIVATE_KEY), cs.StoreBackendRejected)
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes only")
-    def test_token_file_is_owner_only_readable(self, mock_config_dir, mock_user_token):
-        """The Music User Token file must be chmod 600 — on a multi-user box other
-        users could otherwise read the token (security issue #32)."""
-        auth.save_user_token(mock_user_token)
-        token_file = mock_config_dir / "music_user_token.json"
-        mode = token_file.stat().st_mode & 0o777
-        assert mode == 0o600, f"expected 0o600, got {oct(mode)}"
-
-
-class TestIsTrustedLocalRequest:
-    """Server-side Host/Origin gate for the local auth server (issue #32).
-
-    The CORS response header alone cannot stop a cross-origin form POST from
-    being processed (simple requests skip preflight) — this server-side check
-    is what actually blocks forged-token injection and DNS rebinding."""
-
-    PORT = 8765
-
-    def _headers(self, host=None, origin=None):
-        h = {}
-        if host is not None:
-            h["Host"] = host
-        if origin is not None:
-            h["Origin"] = origin
-        return h
-
-    def test_same_origin_post_allowed(self):
-        h = self._headers(host="localhost:8765", origin="http://localhost:8765")
-        assert auth._is_trusted_local_request(h, self.PORT) is True
-
-    def test_same_origin_navigation_without_origin_allowed(self):
-        # Same-origin GET navigations omit the Origin header.
-        h = self._headers(host="localhost:8765")
-        assert auth._is_trusted_local_request(h, self.PORT) is True
-
-    def test_loopback_ip_variant_allowed(self):
-        h = self._headers(host="127.0.0.1:8765", origin="http://127.0.0.1:8765")
-        assert auth._is_trusted_local_request(h, self.PORT) is True
-
-    def test_cross_origin_post_rejected(self):
-        # A malicious page POSTing a forged token: browser sends its Origin.
-        h = self._headers(host="localhost:8765", origin="https://evil.example")
-        assert auth._is_trusted_local_request(h, self.PORT) is False
-
-    def test_dns_rebinding_rejected(self):
-        # evil.example resolving to 127.0.0.1 — browser sends the FOREIGN host.
-        h = self._headers(host="evil.example:8765", origin=None)
-        assert auth._is_trusted_local_request(h, self.PORT) is False
-
-    def test_missing_host_rejected(self):
-        assert auth._is_trusted_local_request(self._headers(), self.PORT) is False
-
-    def test_wrong_port_rejected(self):
-        h = self._headers(host="localhost:9999", origin="http://localhost:9999")
-        assert auth._is_trusted_local_request(h, self.PORT) is False
-
-    def test_null_origin_rejected(self):
-        # Sandboxed iframes / data: URLs send the literal string "null".
-        h = self._headers(host="localhost:8765", origin="null")
-        assert auth._is_trusted_local_request(h, self.PORT) is False
+    def test_another_default_keychain_gives_no_access(self, signed_in):
+        """Only the login keychain is used, and nothing is read from another one."""
+        signed_in.is_login = False
+        signed_in.calls.clear()
+        for use in (auth.get_user_token, auth.get_developer_token):
+            with pytest.raises(cs.StoreStateUnknown) as caught:
+                use()
+            assert "login" in str(caught.value)
+        with pytest.raises(cs.StoreStateUnknown):
+            auth.save_user_token("FAKE-new")
+        assert signed_in.calls == []
 
 
 class TestConfigExample:
@@ -464,29 +288,6 @@ class TestConfigExample:
         assert data.get("preferences", {}).get("auto_add") is False, (
             "config.example.json must ship auto_add=false to match the safe " "code default"
         )
-
-
-class TestCreateAuthHtml:
-    """Tests for create_auth_html function."""
-
-    def test_contains_developer_token(self, mock_developer_token):
-        """Should embed developer token in HTML."""
-        html = auth.create_auth_html(mock_developer_token, 8765)
-
-        assert mock_developer_token in html
-
-    def test_contains_port(self):
-        """Should embed port number in HTML."""
-        html = auth.create_auth_html("test_token", 9999)
-
-        assert "9999" in html
-
-    def test_contains_musickit_script(self, mock_developer_token):
-        """Should include MusicKit JS library."""
-        html = auth.create_auth_html(mock_developer_token, 8765)
-
-        assert "musickit" in html.lower()
-        assert "js-cdn.music.apple.com" in html
 
 
 class TestGetUserPreferences:
