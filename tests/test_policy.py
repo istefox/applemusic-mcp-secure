@@ -949,14 +949,27 @@ def test_reads_answer_as_they_do_without_the_check(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(server.asc, "run_applescript", lambda *a, **k: (True, ""))
     monkeypatch.setattr(requests.Session, "request", lambda *a, **k: _json_response())
     monkeypatch.setattr(server, "get_headers", lambda: {})
+    withheld = 0
     for tool, arguments in _reads():
         if tool in ("playback", "queue"):
             continue  # covered above: these have a passive variant
         if arguments["action"] in ("info", "auth-status", "auth_status", "status"):
             continue  # covered above: these describe the read-only server
         direct = _outcome(lambda: getattr(server, tool)(**arguments))
+        if arguments["action"] == "personal_station":
+            # The one read that no level has: the check ends it before any request.
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    requests.Session, "request", lambda *a, **k: pytest.fail("sent a request")
+                )
+                checked = _serve(tool, **arguments)
+            assert checked.startswith("Error: discover action 'personal_station' was not run")
+            assert "never sends that token there" in checked and checked != direct
+            withheld += 1
+            continue
         checked = _outcome(lambda: _serve(tool, **arguments))
         assert checked == direct, (tool, arguments)
+    assert withheld == 1
 
 
 def _outcome(call: Callable[[], str]) -> str:

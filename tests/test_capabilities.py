@@ -167,9 +167,10 @@ FastMCP = server.FastMCP  # mcp 1.x FastMCP or 2.x MCPServer, per server's impor
     "level,hidden,hidden_off_macos",
     [
         ("music", {"catalog", "discover"}, {"catalog", "discover", "playlist"}),
-        ("api", set(), set()),
-        ("web", set(), set()),
-        ("full", set(), set()),
+        # Off macOS a playlist is account data, which no level turns on.
+        ("api", set(), {"playlist"}),
+        ("web", set(), {"playlist"}),
+        ("full", set(), {"playlist"}),
         (None, {"catalog", "discover"}, {"catalog", "discover", "playlist"}),
     ],
 )

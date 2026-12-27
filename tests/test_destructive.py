@@ -718,6 +718,7 @@ def test_independent_of_the_policy(
 ) -> None:
     """A policy that allows everything changes nothing."""
     monkeypatch.setattr(policy, "authorize", lambda tool, arguments: dict(arguments))
+    monkeypatch.setattr(policy, "check_routes", lambda *args, **kwargs: ())
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     for tool, arguments in REQUESTS:
         warnings.clear()

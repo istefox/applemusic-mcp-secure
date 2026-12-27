@@ -161,7 +161,8 @@ def _login_dev(args):
         if not (team_id and key_id and key_path):
             print("Error: team ID, key ID, and .p8 path are all required.")
             return 1
-        folder = paths.Folder(config_dir)
+        # Created here if it is missing, so that a full reset recognizes it as ours.
+        folder = paths.Folder(paths.ensure_root(config_dir, "config"))
         settings = {"team_id": team_id, "key_id": key_id, "private_key_path": key_path}
         folder.write(config_file.name, json.dumps(settings, indent=2))
         print(f"Wrote {config_file}")

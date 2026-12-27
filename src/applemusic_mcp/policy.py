@@ -461,6 +461,7 @@ class Route(Enum):
     USER = "Apple Music account data"  # network, account data on, tier 2 of ADR 0001
     WITHHELD = "account data outside /v1/me"  # refused whatever is stored
     WEB = "web player"  # disabled
+    NO_PLAYER = "engine without a player"  # refused whatever the level
 
 
 # The tier that a route needs, for the routes that need a credential.
@@ -549,6 +550,8 @@ def routes(tool: str, action: str, arguments: Mapping[str, Any]) -> tuple[Route,
         if not (songs and arguments.get("query")):
             return (Route.DEVELOPER,)
     if (tool, canonical) == ("playback", "now_playing"):
+        if _text(arguments.get("engine")) == "api":
+            return (Route.NO_PLAYER,)  # never another player in its place
         if _text(arguments.get("engine")) in ("safari", "chrome", "browser", "web"):
             return (Route.WEB,)
     return found
@@ -570,6 +573,11 @@ def _missing(route: Route, level: Level, music_app: bool) -> Optional[tuple[str,
         return "account", (
             "the personal station is served from a catalog address that needs the Music "
             "User Token, and this server never sends that token there"
+        )
+    if route is Route.NO_PLAYER:
+        return "playback", (
+            "engine 'api' has no player, and no other one is read in its place; "
+            "Music.app is read with engine='native'"
         )
     return None
 

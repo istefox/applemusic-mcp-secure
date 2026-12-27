@@ -33,6 +33,7 @@ from applemusic_mcp import (
     access_report,
     applescript,
     auth,
+    browser,
     capabilities,
     cli,
     destructive,
@@ -41,6 +42,7 @@ from applemusic_mcp import (
     paths,
     policy,
     processes,
+    safari_player,
     server,
     track_cache,
     transport,
@@ -457,6 +459,32 @@ def test_ac2_old_preferences_and_the_sandbox_switch_change_nothing(
 
 # ----------------------------------------------------------------------- AC3
 
+# Changes that this release excludes whatever the level (AM-006): their own fixed answer
+# comes first. Written out here, so that one dropped from the policy fails the tests.
+EXCLUDED = [
+    ("playlist", {"action": "copy"}),
+    ("playlist", {"action": "remove"}),
+    ("playlist", {"action": "delete"}),
+    ("playlist", {"action": "rename"}),
+    ("playlist", {"action": "move"}),
+    ("library", {"action": "remove"}),
+    ("library", {"action": "rate", "track": "Strobe", "rate_action": "love"}),
+    ("library", {"action": "rate", "track": "Strobe", "rate_action": "dislike"}),
+    ("library", {"action": "rate", "track": "Strobe", "rate_action": "set"}),
+    ("library", {"action": "rate", "track": "Strobe", "rate_action": "clear"}),
+    ("library", {"action": "snapshot", "query": "delete"}),
+    ("config", {"action": "clear-tracks"}),
+    ("config", {"action": "clear-exports"}),
+    ("config", {"action": "clear-audit-log"}),
+    ("config", {"action": "logout"}),
+    ("config", {"action": "reset"}),
+]
+
+
+def test_ac3_every_excluded_change_is_among_the_changes() -> None:
+    assert len(EXCLUDED) == 16
+    assert [call for call in EXCLUDED if call not in CHANGES] == []
+
 
 @pytest.mark.parametrize("level", [None, "api"])
 @pytest.mark.parametrize("tool,arguments", CHANGES, ids=str)
@@ -473,14 +501,46 @@ def test_ac3_every_change_is_refused_before_any_effect(
     production_level(level)
     before = _snapshot(home)
     answer = _serve(tool, **arguments)
-    assert answer.startswith("Error: ")
-    assert "capability" in answer
-    assert "read-only" in answer or "never available to an assistant" in answer
+    if (tool, arguments) in EXCLUDED:
+        assert answer == f"Error: {destructive.MESSAGE}"
+    else:
+        _assert_names_the_capability(answer)
     for hint in ("--level", "--allow-ui", "applemusic-mcp login"):
         assert hint not in answer
     assert music.launches == []
     assert wire.sent == []
     assert _snapshot(home) == before
+
+
+@pytest.mark.usefixtures("upstream_bodies")
+@pytest.mark.parametrize("level", [None, "api"])
+@pytest.mark.parametrize("tool,arguments", EXCLUDED, ids=str)
+def test_ac3_an_excluded_change_is_also_refused_by_its_capability(
+    home: Path,
+    production_level: Callable[..., capabilities.Level],
+    music: Music,
+    wire: Wire,
+    level: Optional[str],
+    tool: str,
+    arguments: dict[str, Any],
+) -> None:
+    """Without the fixed answer the capability stops the call: neither needs the other."""
+    _store(home, 2)
+    production_level(level)
+    before = _snapshot(home)
+    answer = _serve(tool, **arguments)
+    _assert_names_the_capability(answer)
+    for hint in ("--level", "--allow-ui", "applemusic-mcp login"):
+        assert hint not in answer
+    assert music.launches == []
+    assert wire.sent == []
+    assert _snapshot(home) == before
+
+
+def _assert_names_the_capability(answer: str) -> None:
+    assert answer.startswith("Error: ")
+    assert "capability" in answer
+    assert "read-only" in answer or "never available to an assistant" in answer
 
 
 def _snapshot(root: Path) -> dict[str, bytes]:
@@ -501,6 +561,53 @@ def test_ac3_a_disabled_player_is_refused_without_another_one(
     assert music.launches == []
     # The same read on the route that is on still works.
     assert "Strobe" in _serve("playback", action="now_playing")
+    assert wire.sent == []
+
+
+@pytest.fixture
+def player_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record every function that can look at a player, and let it run."""
+    seen: list[str] = []
+
+    def record(module: Any, name: str) -> None:
+        real = getattr(module, name)
+        label = f"{module.__name__.rpartition('.')[2]}.{name}"
+        monkeypatch.setattr(module, name, lambda *a, **k: seen.append(label) or real(*a, **k))
+
+    record(server.asc, "get_current_track")
+    for module in (server.asc, safari_player, browser):
+        record(module, "now_playing_if_running")
+    return seen
+
+
+@pytest.mark.parametrize("engine", ["api", " API "])
+@pytest.mark.parametrize("level", [None, "music", "api"])
+def test_ac3_an_engine_without_a_player_reads_no_other_one(
+    home: Path,
+    production_level: Callable[..., capabilities.Level],
+    monkeypatch: pytest.MonkeyPatch,
+    player_reads: list[str],
+    music: Music,
+    wire: Wire,
+    level: Optional[str],
+    engine: str,
+) -> None:
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    production_level(level)
+    answer = _serve("playback", action="now_playing", engine=engine)
+    assert answer.startswith("Error: playback action 'now_playing' was not run")
+    assert "(playback capability): engine 'api' has no player" in answer
+    # The function behind the tool stops too, without the table in front of it.
+    with policy.read_only_call():
+        assert "No player is selected" in server.playback(action="now_playing", engine=engine)
+    assert player_reads == []
+    assert music.launches == []
+    assert wire.sent == []
+
+    # The same probes and the same data, on the player that is on.
+    assert "Strobe" in _serve("playback", action="now_playing", engine="native")
+    assert player_reads == ["applescript.get_current_track"]
+    assert len(music.launches) == 1
     assert wire.sent == []
 
 

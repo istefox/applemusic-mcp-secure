@@ -707,7 +707,9 @@ class TestAuthTool:
         assert not (mock_config_dir / "harvested_token.json").exists()
         # dev token is preserved on logout
         assert (mock_config_dir / "developer_token.json").exists()
-        assert cleared.get("done") is True
+        # The browser route is off: its profile is left alone, and the answer says so.
+        assert cleared == {}
+        assert "browser profile left by an older version is not touched" in out
 
     @pytest.mark.usefixtures("upstream_bodies")
     def test_reset_requires_confirm(self, mock_config_dir, mock_developer_token, mock_user_token):
@@ -4087,11 +4089,28 @@ class TestLibrarySearchSurfacesAppleScriptError:
             raise FileNotFoundError("Developer token not found. Run: applemusic-mcp login --dev")
 
         monkeypatch.setattr(server, "get_headers", fake_get_headers)
+        # The account's library is a second source only where its data can be read.
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
 
         result = server._library_search("test query")
         assert "Developer token not found" in result
         assert "AppleScript also failed" in result
         assert "AppleScript exited with code 1" in result
+
+    def test_without_account_data_only_the_applescript_failure_is_told(self, monkeypatch):
+        """No second source: nothing else is tried, and no token is asked for."""
+        monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+        monkeypatch.setattr(
+            server.asc,
+            "search_library_page",
+            lambda *a, **k: (False, [], 0, "AppleScript exited with code 1"),
+        )
+        monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
+        monkeypatch.setattr(server, "get_headers", lambda: pytest.fail("tried the web API"))
+
+        result = server._library_search("test query")
+        assert result.startswith("Error: ") and "AppleScript exited with code 1" in result
+        assert "token" not in result.lower()
 
     @pytest.mark.usefixtures("mock_config_dir")
     def test_no_songs_found_includes_applescript_failure(
@@ -4749,7 +4768,8 @@ class TestPlaylistAddIdsRequireToken:
             playlist="Test", track=track, album=album, artist="", auto_add=False
         )
 
-        assert "isn't allowed at this server's permission level (music)" in result
+        assert "is not available (network capability)" in result
+        assert "network access is off at level 'music'" in result
         assert "API token" not in result
 
 

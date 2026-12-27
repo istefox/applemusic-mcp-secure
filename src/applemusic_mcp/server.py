@@ -11274,7 +11274,8 @@ def playback(
             if not capabilities.current().web:
                 return None  # below web, never touch Safari or Chrome, even to read
             if key == "safari":
-                return safari_player.now_playing_if_running()
+                # Safari is on macOS only, like Music.app above.
+                return safari_player.now_playing_if_running() if APPLESCRIPT_AVAILABLE else None
             if key == "chrome" and not read_only:
                 return browser.now_playing_if_running()
             return None
@@ -11314,6 +11315,8 @@ def playback(
         for key in ["native", "safari", "chrome"]:
             if key == eng:
                 continue
+            if read_only and eng == "none":
+                break  # a read that found no player doesn't try another one
             np = _peek(key)
             if np and np.get("name"):
                 others.append(f"  also on {_compact(_ENGINE_LABELS[key], np)}")

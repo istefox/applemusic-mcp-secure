@@ -1388,6 +1388,7 @@ class TestConfigLevel:
         assert "needs macOS" in _info(tmp_path)
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_other_files_in_the_cache_folder_are_not_exports(tmp_path):
     """Only names this server writes are listed or cleared."""
     other = tmp_path / "notes.csv"

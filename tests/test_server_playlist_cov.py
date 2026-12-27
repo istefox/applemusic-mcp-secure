@@ -77,7 +77,10 @@ class TestResolveFailureMsg:
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "expired")
         result = server._resolve_failure_msg("playlist X not found")
         assert "expired" in result.lower()
-        assert "applemusic-mcp login" in result  # real re-auth command (no signin/authorize)
+        assert "can't renew it" in result and "not found" not in result
+        # No command signs in again in this version, so none is suggested.
+        for hint in ("login", "signin", "authorize"):
+            assert hint not in result
 
     def test_throttled(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "throttled")
