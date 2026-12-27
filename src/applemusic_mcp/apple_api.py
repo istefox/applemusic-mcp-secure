@@ -110,9 +110,9 @@ _STATUS_TEXT = {
     200: "OK",
     401: "UNAUTHORIZED (401). Apple refused the developer token, or nobody with an Apple Music "
     "subscription is signed in. Check that the MusicKit key is not revoked, then re-run "
-    "`applemusic-mcp login`.",
+    "`applemusic-mcp-secure login`.",
     403: "UNAUTHORIZED (403). Apple refused the Music User Token, or its privacy terms are not "
-    "accepted. Re-run `applemusic-mcp login`.",
+    "accepted. Re-run `applemusic-mcp-secure login`.",
     429: "RATE-LIMITED (429). Wait up to an hour: retrying makes it longer.",
 }
 

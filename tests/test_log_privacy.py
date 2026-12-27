@@ -789,7 +789,7 @@ def test_assistant_signin_never_reaches_a_browser(engine, library_api, monkeypat
     monkeypatch.setattr(browser, "is_available", lambda: False)
     monkeypatch.setattr(browser, "signin_interactive", _raise(RuntimeError(FAILURE)))
     text = server.config(action="signin")
-    assert "`applemusic-mcp login`" in text and "Nothing was changed" in text
+    assert "`applemusic-mcp-secure login`" in text and "Nothing was changed" in text
     assert "refused, sent" not in text
 
 

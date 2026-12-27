@@ -1,11 +1,11 @@
 """Command-line interface for the Apple Music MCP server.
 
-    applemusic-mcp serve              run the MCP server (your client calls this)
-    applemusic-mcp import-key FILE    store your MusicKit private key in the keychain
-    applemusic-mcp login              sign in, for your own library (not available yet)
-    applemusic-mcp logout             remove the sign-in (switch accounts)
-    applemusic-mcp status             show what the server may reach
-    applemusic-mcp reset              remove every stored credential and config.json
+    applemusic-mcp-secure serve              run the MCP server (your client calls this)
+    applemusic-mcp-secure import-key FILE    store your MusicKit private key in the keychain
+    applemusic-mcp-secure login              sign in, for your own library (not available yet)
+    applemusic-mcp-secure logout             remove the sign-in (switch accounts)
+    applemusic-mcp-secure status             show what the server may reach
+    applemusic-mcp-secure reset              remove every stored credential and config.json
 
 Only this command line saves or deletes credentials. The server just reads them.
 """
@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Optional, TextIO
 
-from . import access_report, auth, capabilities, paths, redaction, sign_in
+from . import access_report, auth, capabilities, paths, provenance, redaction, sign_in
 from .auth import get_config_dir
 from .credential_store import KINDS, PRIVATE_KEY, USER_TOKEN, StoreError, get_store
 
@@ -80,7 +80,7 @@ def cmd_import_key(args: argparse.Namespace) -> int:
     print("Use a key made only for this tool, with only the media service enabled.")
     print("If it replaces another key, revoke the old one in your Apple Developer account.")
     if sign_in.AVAILABLE:
-        print("Next, for your own library: applemusic-mcp login")
+        print("Next, for your own library: applemusic-mcp-secure login")
     return 0
 
 
@@ -88,9 +88,9 @@ def cmd_import_key(args: argparse.Namespace) -> int:
 def cmd_login(args: argparse.Namespace) -> int:
     """Sign in through a page served by this process, and store the user token."""
     for name, instead in (
-        ("safari", "`applemusic-mcp login`"),
-        ("chrome", "`applemusic-mcp login`"),
-        ("dev", "`applemusic-mcp import-key`, then `applemusic-mcp login`"),
+        ("safari", "`applemusic-mcp-secure login`"),
+        ("chrome", "`applemusic-mcp-secure login`"),
+        ("dev", "`applemusic-mcp-secure import-key`, then `applemusic-mcp-secure login`"),
     ):
         if getattr(args, name, False):
             print(f"Error: --{name} is not available in this version. It is replaced by {instead}.")
@@ -166,12 +166,12 @@ def _confirmed(args: argparse.Namespace) -> bool:
 
 
 # Typed in full: a "y" out of habit must not delete a signing key.
-_FULL_RESET_PHRASE = "delete all applemusic-mcp data"
+_FULL_RESET_PHRASE = "delete all applemusic-mcp-secure data"
 
 
 _KEYCHAIN_KEPT = (
     "The configuration directory does not exist, so the keychain is not read or changed. A\n"
-    "private key or a sign-in stored there stays. To delete them: `applemusic-mcp reset`,\n"
+    "private key or a sign-in stored there stays. To delete them: `applemusic-mcp-secure reset`,\n"
     "which asks first."
 )
 
@@ -268,7 +268,7 @@ def _full_reset() -> int:
         return 2
 
     if with_keychain:
-        print("\nFull reset complete: all applemusic-mcp state is removed.")
+        print("\nFull reset complete: all applemusic-mcp-secure state is removed.")
     else:
         print("The directories are deleted. The reset did not include the keychain.")
         print(_KEYCHAIN_KEPT)
@@ -291,8 +291,8 @@ def cmd_reset(args: argparse.Namespace) -> int:
     if full and args.force:
         return _full_reset()
     if full:
-        print("--all is a FULL UNINSTALL: it deletes every applemusic-mcp directory, with any .p8")
-        print("key in there, and the credentials in the keychain:")
+        print("--all is a FULL UNINSTALL: it deletes every applemusic-mcp-secure directory, with")
+        print("any .p8 key in there, and the credentials in the keychain:")
         for d in paths.all_state_dirs():
             print(f"  {d}")
         print("If one of them was not created by this version, or holds anything else, nothing is")
@@ -325,6 +325,9 @@ def cmd_status(args):
     no request, no app, no prompt."""
     print("Apple Music MCP status")
     print("=" * 40)
+    running = provenance.current()
+    print(f"Version: {running.version}")
+    print(f"Commit: {running.commit or 'unknown (not an installed copy)'}")
     print(f"Config: {redaction.display_path(paths.config_dir())}")
     try:
         print(access_report.report(capabilities.current(), "your terminal"))
@@ -347,7 +350,7 @@ def cmd_serve(args):
             getattr(args, "level", None), allow_ui=bool(getattr(args, "allow_ui", False))
         )
     except ValueError as e:
-        print(f"applemusic-mcp: {e}", file=sys.stderr)
+        print(f"applemusic-mcp-secure: {e}", file=sys.stderr)
         sys.exit(2)
     from .server import main
 
@@ -380,7 +383,9 @@ def _run(command: Callable[[argparse.Namespace], int], args: argparse.Namespace)
 
 def main():
     """CLI entry point."""
-    parser = argparse.ArgumentParser(description="MCP server for Apple Music")
+    parser = argparse.ArgumentParser(
+        prog="applemusic-mcp-secure", description="MCP server for Apple Music"
+    )
     sub = parser.add_subparsers(dest="command", help="Commands")
 
     serve = sub.add_parser("serve", help="Run the MCP server (your client calls this)")
@@ -425,18 +430,27 @@ def main():
 
     args = parser.parse_args()
 
+    try:
+        # Before anything that could touch a credential: an update may be moving them.
+        provenance.hold()
+    except provenance.InstallationError as e:
+        print(f"applemusic-mcp-secure: {e}", file=sys.stderr)
+        sys.exit(2)
+
     if args.command == "reset" and args.all and args.force:
         # Before ``pin``, which makes a folder private: the full reset must see the
         # folders as they are. It reads their paths once and checks them itself.
         sys.exit(_run(cmd_reset, args))
 
     try:
+        if args.command == "reset" and not args.all:
+            paths.refuse_upstream_config()  # before ``pin``, which can change its mode
         paths.pin()  # one answer to "which folders" for the whole run
     except paths.PathRefused as e:
         if args.command == "status":  # it exists to explain a problem like this one
             print(f"Storage folders: invalid ({e})\nA server with these settings does not start.")
             sys.exit(0)
-        print(f"applemusic-mcp: {e}", file=sys.stderr)
+        print(f"applemusic-mcp-secure: {e}", file=sys.stderr)
         sys.exit(2)
 
     if args.command == "import-key":

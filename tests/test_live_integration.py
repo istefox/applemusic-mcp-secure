@@ -54,11 +54,11 @@ def _env_skip_reason() -> str:
     if not os.environ.get("TEST_API"):
         return "live API gate is opt-in; run with TEST_API=1"
     if not auth.has_developer_token():
-        return "no private key — run `applemusic-mcp import-key`"
+        return "no private key — run `applemusic-mcp-secure import-key`"
     try:
         auth.get_user_token()
     except Exception:
-        return "no media-user-token — run `applemusic-mcp login`"
+        return "no media-user-token — run `applemusic-mcp-secure login`"
     return ""
 
 

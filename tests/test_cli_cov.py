@@ -11,7 +11,7 @@ import types
 
 import pytest
 
-from applemusic_mcp import auth, browser, cli
+from applemusic_mcp import auth, browser, cli, paths
 from applemusic_mcp import credential_store as cs
 from applemusic_mcp.sign_in import SignInIncomplete
 
@@ -20,7 +20,7 @@ from .fake_keychain import DELETE_DENIED
 
 def run(monkeypatch, *argv):
     """Run a command as the user would, and return its exit code."""
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", *argv])
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", *argv])
     with pytest.raises(SystemExit) as stop:
         cli.main()
     return stop.value.code
@@ -72,7 +72,7 @@ def test_import_key_names_the_sign_in_only_if_it_works(
 ):
     monkeypatch.setattr(cli.sign_in, "AVAILABLE", available)
     assert run(monkeypatch, "import-key", str(key_file), *IDS) == 0
-    assert ("applemusic-mcp login" in capsys.readouterr().out) is available
+    assert ("applemusic-mcp-secure login" in capsys.readouterr().out) is available
 
 
 def test_import_key_asks_for_missing_ids(monkeypatch, keychain, key_file):
@@ -182,7 +182,7 @@ def test_removed_ways_to_sign_in_say_what_to_use(monkeypatch, capsys, keychain, 
     monkeypatch.setattr(cli.sign_in, "run", lambda: pytest.fail("page started"))
     assert run(monkeypatch, "login", option) == 1
     out = capsys.readouterr().out
-    assert "not available" in out and "applemusic-mcp login" in out
+    assert "not available" in out and "applemusic-mcp-secure login" in out
     assert ("import-key" in out) == (option == "--dev")
     assert keychain.calls == []
 
@@ -268,6 +268,120 @@ def test_reset_deletes_the_settings_after_the_items(
     assert "deletes config.json" in capsys.readouterr().out
 
 
+UPSTREAM_MARKER = "applemusic-mcp-owner"
+
+
+def _state(folder):
+    """Every file with its content, and the mode of the folder."""
+    files = {p.name: p.read_bytes() for p in folder.iterdir()}
+    return files, folder.stat().st_mode
+
+
+def _started_with(monkeypatch, folder):
+    """``auth`` reads the variables once, at import: give it what a new process has."""
+    assert paths.config_dir() == folder
+    monkeypatch.setattr(auth, "DEFAULT_CONFIG_DIR", folder)
+
+
+def _own_folder(tmp_path):
+    folder = tmp_path / "home" / ".config" / "applemusic-mcp-secure"
+    paths.ensure_root(folder, "config")
+    return folder
+
+
+@pytest.mark.parametrize(
+    "case", ["old marker", "both markers", "default", "default, other HOME", "link", "missing"]
+)
+def test_reset_refuses_the_config_folder_of_the_original_project(
+    monkeypatch, capsys, signed_in, cleared, tmp_path, case
+):
+    """Before the question, the keychain and any change to the folder."""
+    home = tmp_path / "home"
+    theirs = home / ".config" / "applemusic-mcp"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("APPLEMUSIC_MCP_HOME", raising=False)
+    chosen = theirs
+    if case in ("old marker", "both markers"):
+        chosen = tmp_path / "moved" / "music"
+        # What the original project writes: right for this role and this very folder.
+        paths.ensure_root(chosen, "config")
+        (chosen / paths.MARKER_NAME).rename(chosen / UPSTREAM_MARKER)
+        if case == "both markers":
+            (chosen / paths.MARKER_NAME).write_text("{}")
+    elif case == "link":
+        theirs.mkdir(parents=True)
+        chosen = tmp_path / "alias"
+        chosen.symlink_to(theirs)
+    elif case != "missing":
+        theirs.mkdir(parents=True)
+    if case == "default, other HOME":  # the account still has its own home folder
+        account = types.SimpleNamespace(pw_dir=str(home))
+        monkeypatch.setattr("pwd.getpwuid", lambda uid: account)
+        monkeypatch.setenv("HOME", str(tmp_path))
+    if case != "missing":
+        (chosen / "config.json").write_text("{}")
+        chosen.chmod(0o755)
+    monkeypatch.setenv("APPLEMUSIC_CONFIG_DIR", str(chosen))
+    _started_with(monkeypatch, chosen)
+    before = _state(chosen) if case != "missing" else None
+    items = dict(signed_in.items)
+    signed_in.calls.clear()
+
+    assert run(monkeypatch, "reset", "--force") == 2
+
+    said = capsys.readouterr()
+    assert "project" in said.err and str(tmp_path) not in said.err and said.out == ""
+    assert signed_in.items == items and signed_in.calls == []
+    assert (_state(chosen) if case != "missing" else None) == before
+    assert chosen.exists() is (case != "missing")
+
+
+def test_reset_refuses_two_ownership_files_in_the_default_folder(
+    monkeypatch, capsys, signed_in, tmp_path
+):
+    """Not even this project's own file makes such a folder clear."""
+    monkeypatch.delenv("APPLEMUSIC_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path / "home"))
+    folder = _own_folder(tmp_path)
+    _started_with(monkeypatch, folder)
+    (folder / UPSTREAM_MARKER).write_text("{}")
+    (folder / "config.json").write_text("{}")
+    before = _state(folder)
+    signed_in.calls.clear()
+    assert run(monkeypatch, "reset", "--force") == 2
+    assert "two projects" in capsys.readouterr().err
+    assert _state(folder) == before and signed_in.calls == [] and len(signed_in.items) == 2
+
+
+@pytest.mark.parametrize("case", ["own", "custom without a marker"])
+def test_reset_still_works_on_other_folders(monkeypatch, signed_in, cleared, tmp_path, case):
+    if case == "own":
+        monkeypatch.delenv("APPLEMUSIC_CONFIG_DIR", raising=False)
+        monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path / "home"))
+        folder = _own_folder(tmp_path)
+    else:
+        folder = tmp_path / "my music settings"
+        folder.mkdir()
+        monkeypatch.setenv("APPLEMUSIC_CONFIG_DIR", str(folder))
+    _started_with(monkeypatch, folder)
+    # The original project's folder may be there as well. It stays as it is.
+    theirs = tmp_path / "home" / ".config" / "applemusic-mcp"
+    theirs.mkdir(parents=True)
+    (theirs / "config.json").write_text("theirs")
+    kept = _state(theirs)
+    (folder / "config.json").write_text("{}")
+    assert run(monkeypatch, "reset", "--force") == 0
+    assert signed_in.items == {} and not (folder / "config.json").exists()
+    assert _state(theirs) == kept
+
+
+def test_the_guard_leaves_an_unusable_home_to_the_check_of_the_folders(monkeypatch, signed_in):
+    monkeypatch.setenv("APPLEMUSIC_CONFIG_DIR", "~nobody-has-this-name/x")
+    signed_in.calls.clear()
+    assert run(monkeypatch, "reset", "--force") == 2
+    assert signed_in.calls == []
+
+
 @pytest.fixture
 def full_reset_here(tmp_path, monkeypatch):
     """Let ``reset --all --force`` run in this process, with the phrase typed."""
@@ -293,7 +407,7 @@ def test_reset_all_wipes_all_state_dirs(monkeypatch, capsys, signed_in, full_res
     assert signed_in.items == {}
     out = capsys.readouterr().out
     assert "ONLY copy" in out and "Keys, select the key, Revoke" in out
-    assert "Full reset complete" in out and "applemusic-mcp login" not in out
+    assert "Full reset complete" in out and "applemusic-mcp-secure login" not in out
 
 
 def test_reset_all_without_the_config_directory_leaves_the_keychain_alone(
@@ -309,7 +423,7 @@ def test_reset_all_without_the_config_directory_leaves_the_keychain_alone(
     assert signed_in.items == before and signed_in.calls == []
     assert not paths.cache_dir().exists()
     out = capsys.readouterr().out
-    assert "`applemusic-mcp reset`" in out and "is not read or changed" in out
+    assert "`applemusic-mcp-secure reset`" in out and "is not read or changed" in out
     assert "Full reset complete" not in out
 
     stdin(monkeypatch, tty=True)
@@ -330,7 +444,7 @@ def test_reset_all_without_any_directory_still_names_the_plain_reset(
     assert run(monkeypatch, "reset", "--all", "--force") == 1
     assert signed_in.items == before and signed_in.calls == []
     out = capsys.readouterr().out
-    assert "Nothing was deleted" in out and "`applemusic-mcp reset`" in out
+    assert "Nothing was deleted" in out and "`applemusic-mcp-secure reset`" in out
 
 
 def test_reset_all_stops_at_an_item_that_stays(monkeypatch, capsys, signed_in, full_reset_here):
@@ -404,7 +518,7 @@ def test_status_ignores_the_files_of_an_older_version(
     out = capsys.readouterr().out
     assert "Credentials: no usable Apple developer credential" in out
     assert "Safari, Chrome and web sign-in: disabled (" in out
-    assert "applemusic-mcp login" not in out and "SECRET" not in out
+    assert "applemusic-mcp-secure login" not in out and "SECRET" not in out
 
 
 def test_status_names_a_locked_keychain(monkeypatch, capsys, production_level, signed_in):
@@ -462,7 +576,7 @@ def test_serve(monkeypatch):
     ],
 )
 def test_main_dispatch_exits(monkeypatch, argv, fn):
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp"] + argv)
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure"] + argv)
     monkeypatch.setattr(cli, fn, lambda args: 0)
     with pytest.raises(SystemExit) as e:
         cli.main()
@@ -470,7 +584,7 @@ def test_main_dispatch_exits(monkeypatch, argv, fn):
 
 
 def test_main_serve_no_exit(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "serve"])
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", "serve"])
     ran = {}
     monkeypatch.setattr(cli, "cmd_serve", lambda args: ran.setdefault("y", True))
     cli.main()  # serve does not sys.exit
@@ -478,7 +592,7 @@ def test_main_serve_no_exit(monkeypatch):
 
 
 def test_main_no_command_prints_help(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp"])
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure"])
     with pytest.raises(SystemExit) as e:
         cli.main()
     assert e.value.code == 0
@@ -486,7 +600,7 @@ def test_main_no_command_prints_help(monkeypatch, capsys):
 
 
 def test_dunder_main_entrypoint(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "status"])
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", "status"])
     monkeypatch.setattr(cli, "cmd_status", lambda args: 0)
     with pytest.raises(SystemExit):
         runpy.run_module("applemusic_mcp.cli", run_name="__main__")
@@ -542,7 +656,7 @@ def _serve(monkeypatch, *options):
 
     seen = []
     _fake_server(monkeypatch, lambda: seen.append(capabilities._frozen))
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "serve", *options])
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", "serve", *options])
     cli.main()
     return seen[0]
 
@@ -561,7 +675,7 @@ def test_serve_without_level_is_music(monkeypatch, production_level):
 
 def test_serve_allow_ui_exits_2(monkeypatch, capsys, production_level):
     _fake_server(monkeypatch, lambda: pytest.fail("server started"))
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "serve", "--level", "api", "--allow-ui"])
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", "serve", "--level", "api", "--allow-ui"])
     with pytest.raises(SystemExit) as e:
         cli.main()
     assert e.value.code == 2
@@ -572,7 +686,7 @@ def test_serve_allow_ui_exits_2(monkeypatch, capsys, production_level):
 
 def test_serve_bad_level_exits_2(monkeypatch, capsys, production_level):
     _fake_server(monkeypatch, lambda: pytest.fail("server started"))
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "serve", "--level", "apis"])
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", "serve", "--level", "apis"])
     with pytest.raises(SystemExit) as e:
         cli.main()
     assert e.value.code == 2

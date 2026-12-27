@@ -1,5 +1,8 @@
 """Picking playlists by Music.app persistent ID, and the 0.23.0 playlist minors."""
 
+import re
+from pathlib import Path
+
 import pytest
 
 from applemusic_mcp import applescript as asc
@@ -263,19 +266,12 @@ def test_web_add_message_does_not_claim_a_library_add():
     assert "(in your library and the playlist, via the Apple Music API)" in src
 
 
-def test_chrome_hints_give_a_uvx_command_that_runs():
-    import inspect
-
-    from applemusic_mcp import browser, cli
-
-    assert "uvx --with 'applemusic-mcp[browser]' applemusic-mcp" in inspect.getsource(browser)
-    for mod in (browser, cli, server):
-        src = inspect.getsource(mod)
-        # Every uvx form runs a subcommand: serve or login.
-        for line in src.splitlines():
-            if "uvx --with 'applemusic-mcp[browser]' applemusic-mcp" in line:
-                tail = line.split("applemusic-mcp[browser]' applemusic-mcp", 1)[1]
-                assert tail.lstrip(" `\"").startswith(("serve", "login")), line
+def test_no_hint_fetches_this_project_from_a_package_index():
+    """The name is not registered there, so whoever registers it would be installed."""
+    root = Path(server.__file__).parent
+    fetch = re.compile(r"\b(uvx|uv run|uv tool|pipx|pip install)\b[^\n]*applemusic-mcp")
+    found = [p.name for p in root.glob("*.py") if fetch.search(p.read_text(encoding="utf-8"))]
+    assert found == []
 
 
 @pytest.mark.usefixtures("upstream_bodies")

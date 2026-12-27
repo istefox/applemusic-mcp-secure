@@ -38,7 +38,7 @@ from applemusic_mcp.credential_store import KINDS
 # The autouse fixture in conftest replaces it; this is the one users run.
 _real_audit_log_path = audit_log.get_audit_log_path
 
-PHRASE = "delete all applemusic-mcp data"
+PHRASE = "delete all applemusic-mcp-secure data"
 PROMPT = "to go on: "
 REFUSED = "Nothing was deleted"
 # Without a controlling terminal, Ctrl+C is only a character and interrupts nothing.
@@ -88,9 +88,9 @@ class Sandbox:
             "TERM": "dumb",
         }
         base = self.home
-        self.config = base / ".config" / "applemusic-mcp"
-        self.data = base / ".applemusic-mcp"
-        self.cache = base / ".cache" / "applemusic-mcp"
+        self.config = base / ".config" / "applemusic-mcp-secure"
+        self.data = base / ".applemusic-mcp-secure"
+        self.cache = base / ".cache" / "applemusic-mcp-secure"
 
     @property
     def roots(self) -> tuple[Path, Path, Path]:
@@ -203,9 +203,9 @@ def test_reset_deletes_its_directories_and_nothing_else(sandbox: Sandbox) -> Non
 def test_reset_with_the_base_moved(sandbox: Sandbox) -> None:
     base = sandbox.home / "elsewhere"
     sandbox.env["APPLEMUSIC_MCP_HOME"] = str(base)
-    sandbox.config = base / ".config" / "applemusic-mcp"
-    sandbox.data = base / ".applemusic-mcp"
-    sandbox.cache = base / ".cache" / "applemusic-mcp"
+    sandbox.config = base / ".config" / "applemusic-mcp-secure"
+    sandbox.data = base / ".applemusic-mcp-secure"
+    sandbox.cache = base / ".cache" / "applemusic-mcp-secure"
     sandbox.fill()
     code, output = sandbox.run()
     assert code == 0, output
@@ -275,6 +275,27 @@ def test_a_directory_that_was_there_is_never_marked(tmp_path: Path) -> None:
     (tmp_path / "file").write_text("x")
     with pytest.raises(FileExistsError):
         paths.ensure_root(tmp_path / "file", "cache")
+
+
+def test_a_directory_of_the_upstream_project_is_never_proven(sandbox: Sandbox) -> None:
+    """A variable can point here at what the original project owns, marker included."""
+    upstream = sandbox.home / ".cache" / "applemusic-mcp"
+    paths.ensure_root(upstream, "cache")
+    # The marker is right for this role and this very folder, but has the name that the
+    # original project gives to its own.
+    (upstream / paths.MARKER_NAME).rename(upstream / "applemusic-mcp-owner")
+    (upstream / "track_cache.json").write_text("x")
+    sandbox.fill()
+    sandbox.env["APPLEMUSIC_CACHE_DIR"] = str(upstream)
+    before = _digest(sandbox.home)
+    _assert_refused(sandbox.run(), NO_PROOF)
+    assert _digest(sandbox.home) == before
+    # Without the variable, reset deletes the folders of this project and only those.
+    del sandbox.env["APPLEMUSIC_CACHE_DIR"]
+    kept = _digest(upstream)
+    code, _ = sandbox.run()
+    assert code == 0 and not any(root.exists() for root in sandbox.roots)
+    assert _digest(upstream) == kept
 
 
 def test_a_marker_that_cannot_be_written_does_not_stop_the_application(
@@ -414,8 +435,8 @@ def test_one_bad_directory_stops_everything(
         ("APPLEMUSIC_CACHE_DIR", "{home}/..", "contains '..'"),
         ("APPLEMUSIC_CACHE_DIR", "{home}/Documents", NO_PROOF),
         ("APPLEMUSIC_CACHE_DIR", "{home}/Documents/thesis.txt", "not a directory"),
-        ("APPLEMUSIC_CACHE_DIR", "{home}/.config/applemusic-mcp", "the same one"),
-        ("APPLEMUSIC_CACHE_DIR", "{home}/.applemusic-mcp/chrome", "is inside"),
+        ("APPLEMUSIC_CACHE_DIR", "{home}/.config/applemusic-mcp-secure", "the same one"),
+        ("APPLEMUSIC_CACHE_DIR", "{home}/.applemusic-mcp-secure/chrome", "is inside"),
         ("APPLEMUSIC_CACHE_DIR", "{home}/.config", "is inside"),
         ("APPLEMUSIC_CACHE_DIR", "~nobody-7f3a/cache", ""),
     ],
@@ -596,7 +617,7 @@ def test_order_of_the_steps(sandbox: Sandbox) -> None:
     assert code == 0, output
     steps = _trace(output)
     assert steps[:5] == ["engine", *ITEMS]
-    assert steps[5] == "rmdir applemusic-mcp" and steps[-1] == "rmdir applemusic-mcp"
+    assert steps[5] == "rmdir applemusic-mcp-secure" and steps[-1] == "rmdir applemusic-mcp-secure"
     assert "clear_session" not in steps
     assert "ONLY copy" in output.split(PROMPT)[0]  # said before the question
     assert "To revoke" in output.split(PROMPT)[1]
@@ -615,7 +636,7 @@ def test_the_keychain_is_kept_without_the_sign_in_directory(sandbox: Sandbox) ->
     assert not any(step.startswith(("open", "keychain")) for step in _trace(output))
     before, after = output.split(PROMPT)
     for text in (before, after):  # before the consent, and again at the end
-        assert "keychain is not read or changed" in text and "`applemusic-mcp reset`" in text
+        assert "keychain is not read or changed" in text and "`applemusic-mcp-secure reset`" in text
     assert "Full reset complete" not in output and "ONLY copy" not in output
 
 

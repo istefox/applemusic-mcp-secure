@@ -3,8 +3,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "applemusic-mcp"
-version = "0.25.1"
+name = "applemusic-mcp-secure"
+version = "0.25.2"
 description = "MCP server for Apple Music — cross-platform library, playlists, and playback; no Apple Developer account required"
 readme = "README.md"
 license = "MIT"
@@ -57,9 +57,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# macOS users who want the Chrome web player (instead of Safari sign-in + native
-# Music.app playback) install this: `pip install 'applemusic-mcp[browser]'`.
-# Off macOS, Playwright is a hard dependency (above) and this extra is redundant.
+# Kept for the tests of the dormant browser code. The local installation does not
+# include it (docs/local-install.md). Off macOS, Playwright is a dependency (above).
 browser = ["playwright>=1.44.0"]
 dev = [
     "pytest>=7.0.0",
@@ -71,13 +70,13 @@ dev = [
     "ruff>=0.1.0",
 ]
 
-[project.scripts]
-applemusic-mcp = "applemusic_mcp.cli:main"
+# No [project.scripts]: a console script would start on whatever Python installed it.
+# The only launcher is scripts/launch-local.sh, on the signed private interpreter.
 
 [project.urls]
-Homepage = "https://github.com/epheterson/applemusic-mcp"
-Repository = "https://github.com/epheterson/applemusic-mcp"
-Issues = "https://github.com/epheterson/applemusic-mcp/issues"
+Homepage = "https://github.com/istefox/applemusic-mcp-secure"
+Repository = "https://github.com/istefox/applemusic-mcp-secure"
+Upstream = "https://github.com/epheterson/applemusic-mcp"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/applemusic_mcp"]

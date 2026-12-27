@@ -37,7 +37,7 @@ Just talk to your assistant:
 | Folders | `move`, into a folder or out of one, and `create` with both a name and a folder | Use Music.app |
 | Library | Remove songs | Use Music.app |
 | Ratings | Love, dislike, set and clear, for songs and artists. `rate_action="get"` still reads | Use Music.app |
-| Local data | `clear-tracks`, `clear-exports`, `clear-audit-log`, `snapshot delete`, `logout`, `reset` | `applemusic-mcp logout` or `applemusic-mcp reset` in a terminal, see [Deleting local data](configuration.md#deleting-local-data) |
+| Local data | `clear-tracks`, `clear-exports`, `clear-audit-log`, `snapshot delete`, `logout`, `reset` | `applemusic-mcp-secure logout` or `applemusic-mcp-secure reset` in a terminal, see [Deleting local data](configuration.md#deleting-local-data) |
 
 Preview options such as `dry_run` don't change the answer. Old exports are no longer deleted when a new one is written, so that folder can grow: delete the files you don't need by hand. Likewise, a library baseline is never replaced, and an old change record is never dropped to make room for a new one.
 

@@ -219,7 +219,7 @@ class TestUserToken:
         assert list(mock_config_dir.iterdir()) == []
 
     def test_raises_when_token_missing(self, keychain):
-        with pytest.raises(FileNotFoundError, match="applemusic-mcp login"):
+        with pytest.raises(FileNotFoundError, match="applemusic-mcp-secure login"):
             auth.get_user_token()
         assert auth.has_user_token() is False
 

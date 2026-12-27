@@ -20,7 +20,7 @@ coverage:
 	$(PY) -m pytest -q --cov=applemusic_mcp --cov-report=term-missing
 
 # Everything, including the live API mutation tests. Requires a developer token
-# (generate-token or harvested) + a media-user-token (`applemusic-mcp signin`)
+# (generate-token or harvested) + a media-user-token (`applemusic-mcp-secure signin`)
 # for an account with an active subscription.
 test-all:
 	TEST_API=1 $(PY) -m pytest -o addopts="" -v

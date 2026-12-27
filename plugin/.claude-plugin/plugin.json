@@ -1,14 +1,14 @@
 {
-  "name": "applemusic-mcp",
+  "name": "applemusic-mcp-secure",
   "displayName": "Apple Music (unofficial)",
-  "version": "0.25.1",
-  "description": "Manage your Apple Music library, playlists, catalog search, playback and Up Next from Claude. Uses Music.app on a Mac and Apple's music APIs on any OS. Not affiliated with Apple.",
+  "version": "0.25.2",
+  "description": "Skill for the read-only Apple Music server of this fork. It starts no server: install that locally, see docs/local-install.md. Not affiliated with Apple.",
   "author": {
     "name": "Eric Pheterson",
     "url": "https://github.com/epheterson"
   },
-  "homepage": "https://github.com/epheterson/applemusic-mcp",
-  "repository": "https://github.com/epheterson/applemusic-mcp",
+  "homepage": "https://github.com/istefox/applemusic-mcp-secure",
+  "repository": "https://github.com/istefox/applemusic-mcp-secure",
   "license": "MIT",
   "keywords": [
     "apple-music",
@@ -16,14 +16,5 @@
     "playlists",
     "itunes",
     "mcp"
-  ],
-  "mcpServers": {
-    "applemusic": {
-      "command": "uvx",
-      "args": [
-        "applemusic-mcp==0.25.1",
-        "serve"
-      ]
-    }
-  }
+  ]
 }

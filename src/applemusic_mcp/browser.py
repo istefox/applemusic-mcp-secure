@@ -17,7 +17,7 @@ thread and block for the result.
 
 Persistence
 -----------
-The context uses a dedicated on-disk profile (``~/.applemusic-mcp/chrome/``), so
+The context uses a dedicated on-disk profile (``~/.applemusic-mcp-secure/chrome/``), so
 the user signs into Apple Music **once** and the session survives restarts. It is
 a separate Chrome instance from the user's daily browser — isolated cookies, no
 hijacking of their main profile.
@@ -176,11 +176,8 @@ class _BrowserEngine:
 
             if _sys.platform == "darwin":
                 msg = (
-                    "The Chrome web player needs Playwright, which macOS doesn't install "
-                    "by default. Start the server with  uvx --with 'applemusic-mcp[browser]' applemusic-mcp serve  "
-                    "in your MCP client "
-                    "(or  pip install 'applemusic-mcp[browser]')  "
-                    "— or skip Chrome entirely and use Safari/Music.app for playback."
+                    "The Chrome web player needs Playwright, which this installation does "
+                    "not include. Use Music.app for playback."
                 )
             else:
                 msg = (

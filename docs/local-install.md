@@ -1,0 +1,129 @@
+# Local installation
+
+This is how to install this fork's own code on a Mac. It is published nowhere: no package index, registry or plugin has it. You choose one commit, review it, and install exactly that.
+
+**Requirements:** an Apple silicon Mac with macOS 27 or later, `git`, any `python3` from version 3.9, and about 2 GB of free space. Run everything as the user who will use the server, without `sudo`.
+
+## 1. Choose a commit
+
+```bash
+git clone https://github.com/istefox/applemusic-mcp-secure.git
+cd applemusic-mcp-secure
+git switch --detach COMMIT_SHA
+```
+
+Replace `COMMIT_SHA` with the full 40-character hash of the commit you reviewed, here and below. A branch, a tag or a short hash is refused, because it can change or be ambiguous. Checking the commit out matters only for the script itself: it refuses to run if it isn't the one of that commit. Everything it installs is read from Git, so local changes and extra files don't get in.
+
+## 2. Get the pinned files
+
+```bash
+python3 -I scripts/install_local.py stage --commit COMMIT_SHA --output ~/applemusic-staged
+```
+
+This is the only step that uses the network. It downloads uv, Python and the packages from the addresses in `scripts/local-install.json`, and keeps a file only if its SHA-256 is the one written there. Run it again to complete an interrupted download.
+
+## 3. Install
+
+```bash
+python3 -I scripts/install_local.py install --offline --commit COMMIT_SHA --input ~/applemusic-staged
+python3 -I scripts/install_local.py verify --commit COMMIT_SHA
+```
+
+`install` checks every file again, builds the new version in a folder of its own, starts it once, and only then makes it the active one. If a step fails, the version from before stays active. `verify` compares the installed files, the signature and the launcher with the commit, and prints the version and the commit.
+
+Everything is in `~/Library/Application Support/applemusic-mcp-secure`, readable only by you. Afterwards you can delete the downloaded files.
+
+## 4. Set up your client
+
+The client needs the full path of the launcher. Replace `YOU` with your user name:
+
+```json
+{
+  "mcpServers": {
+    "Apple Music": {
+      "command": "/Users/YOU/Library/Application Support/applemusic-mcp-secure/applemusic-mcp-secure",
+      "args": ["serve", "--level", "music"]
+    }
+  }
+}
+```
+
+In Claude Code:
+
+```bash
+claude mcp add "Apple Music" -- "$HOME/Library/Application Support/applemusic-mcp-secure/applemusic-mcp-secure" serve --level music
+```
+
+Remove any server entry or plugin of the original project (`applemusic-mcp`) from the client, or it keeps running next to this one. The path stays the same after an update.
+
+In a terminal, commands such as `status` and `import-key` are run with the same launcher:
+
+```bash
+"$HOME/Library/Application Support/applemusic-mcp-secure/applemusic-mcp-secure" status
+```
+
+The rest of the documentation writes `applemusic-mcp-secure` for that path. The installer doesn't change `PATH`.
+
+## Go to another version
+
+Quit every client that uses the server first. If one is still running, nothing is changed.
+
+Check out the other commit, run `stage` for it, then `update` in place of `install`:
+
+```bash
+python3 -I scripts/install_local.py update --offline --commit COMMIT_SHA --input ~/applemusic-staged
+```
+
+Going back to an earlier commit works in the same way. The version from before stays on disk until the next update.
+
+If the pinned Python is the same, only the application changes and the keychain isn't opened. If it is another one, `update` also moves the stored credentials, because macOS ties them to the Python that saved them. Before that:
+
+- Make sure that you still have the `.p8` file, or that you can make a new key at Apple. A power cut in that short moment can lose the stored one.
+- Unlock the login keychain, and don't turn the Mac off.
+
+If the credentials can't be moved, they are put back and the old version stays active.
+
+## If an update stops halfway
+
+The credentials could not all be put back, or the Mac lost power in the middle. The file `recovery-required.json` in the installation folder says so. Until it is gone, the server and its commands don't start, and nothing can be installed. No credential is written in it.
+
+1. Quit every client that uses the server.
+2. Delete `recovery-required.json` by hand.
+3. Run `applemusic-mcp-secure reset`. It deletes both credentials and `config.json`, and asks first. If it can't delete an item, delete the items called `applemusic-mcp-secure` in the Keychain Access app.
+4. Run `applemusic-mcp-secure import-key AuthKey_ABC123.p8` with your key file. If you don't have it any more, [make a new key](sign-in.md#import-the-private-key) and revoke the old one at Apple.
+5. Run `update` again if you still want the other version.
+
+To start over instead, [remove the installation](#remove-it) and install again.
+
+## Errors
+
+| Message | What to do |
+|---|---|
+| Exit code 3, "these old folders are still there" | The new version is active. Delete the listed folders by hand |
+| "The server is running, or another install is" | Quit the clients, then try again |
+| "is not the pinned file" | Delete that file from the staging folder and run `stage` again. If it happens again, don't install: the download isn't what was reviewed |
+| "The installation is damaged" | Run `verify` to see what differs. Then move the installation folder away and install again |
+
+## Folders of the original project
+
+This fork uses `~/.config/applemusic-mcp-secure`, `~/.cache/applemusic-mcp-secure` and `~/.applemusic-mcp-secure`. Those of the original project, or of an earlier version of this fork, end in `applemusic-mcp`. They are not read, moved or deleted. To keep your preferences, copy `config.json` by hand. If you don't use the original project any more, look inside the old folders and delete them yourself: they may contain tokens and a private key.
+
+## Remove it
+
+1. Remove the server from your clients and quit them.
+2. Run `applemusic-mcp-secure reset --all --force` to delete the credentials and the local data, see [deleting local data](configuration.md#deleting-local-data). Do it before the next step: without the installed Python the credentials can only be deleted in Keychain Access.
+3. Delete `~/Library/Application Support/applemusic-mcp-secure`.
+
+## What this does and doesn't protect against
+
+- It protects against installing something else than the reviewed commit and the pinned files: another package with the same name, a moved branch, a changed download, local changes.
+- It doesn't replace the review. The commit decides what is installed, the pins included.
+- The signature is made on your Mac and has no developer certificate. It lets the keychain tell this Python apart from others. It doesn't protect against a program that already runs as your user.
+
+## Check an archive
+
+`build` writes the application's files as one archive, with a list of their hashes. Two builds of the same commit are equal, byte by byte, so two people can compare them. The installer doesn't need it.
+
+```bash
+python3 -I scripts/install_local.py build --commit COMMIT_SHA --output ~/applemusic-build
+```

@@ -1149,7 +1149,7 @@ class TestPlaylistMoveSubscription:
     def _says_where_to_move_it(out):
         """No sign-in helps, so the answer must not ask for one."""
         assert out.startswith("Error: 'Replay 2018' is an Apple Music playlist")
-        assert out.endswith("app instead.") and "applemusic-mcp login" not in out
+        assert out.endswith("app instead.") and "applemusic-mcp-secure login" not in out
 
     def test_without_sign_in_says_where_to_move_it(self, native, monkeypatch):
         monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
