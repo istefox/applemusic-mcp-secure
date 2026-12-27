@@ -13,13 +13,15 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-LIBRARY = {"config", "library", "playback", "playlist"}
-ALL = LIBRARY | {"catalog", "discover", "queue"}
+# What is playing and Up Next are read from Music.app and Safari: only on macOS.
+_MACOS = sys.platform == "darwin"
+LIBRARY = {"config", "library", "playlist"} | ({"playback"} if _MACOS else set())
+ALL = LIBRARY | {"catalog", "discover"} | ({"queue"} if _MACOS else set())
 
 # (serve args) -> tools a client is offered
 EXPOSURE = [
     (["--level", "music"], LIBRARY),
-    (["--level", "music", "--allow-ui"], LIBRARY | {"catalog"}),
+    (["--level", "music", "--allow-ui"], LIBRARY),
     (["--level", "api"], LIBRARY | {"catalog", "discover"}),
     (["--level", "api", "--allow-ui"], LIBRARY | {"catalog", "discover"}),
     (["--level", "web"], ALL),
@@ -67,16 +69,9 @@ def test_tools_offered_per_level(args, expected, tmp_path):
     assert _run(args, tmp_path, _tools) == expected
 
 
-@pytest.mark.parametrize(
-    "level,mode,needs",
-    [
-        ("music", "api", "--level api"),
-        ("music", "safari", "--level web"),
-        ("api", "safari", "--level web"),
-        ("api", "chrome", "--level web"),
-    ],
-)
-def test_mode_above_level_refused_over_the_wire(level, mode, needs, tmp_path):
+@pytest.mark.parametrize("level", ["music", "api", "web"])
+@pytest.mark.parametrize("mode", ["api", "safari", "chrome"])
+def test_no_level_saves_a_mode_over_the_wire(level, mode, tmp_path):
     out = _run(
         ["--level", level],
         tmp_path,
@@ -84,27 +79,14 @@ def test_mode_above_level_refused_over_the_wire(level, mode, needs, tmp_path):
             s, "config", {"action": "set-pref", "preference": "mode", "string_value": mode}
         ),
     )
-    assert needs in out and "client config" in out
+    assert out.startswith("Error: ") and "config action 'set-pref'" in out
     assert not _config_file(tmp_path).exists()
 
 
-def test_mode_within_level_is_saved_over_the_wire(tmp_path):
-    # Positive control: the same call at web writes the file the refusals must not.
-    out = _run(
-        ["--level", "web"],
-        tmp_path,
-        lambda s: _call(
-            s, "config", {"action": "set-pref", "preference": "mode", "string_value": "safari"}
-        ),
-    )
-    assert "Updated: mode = safari" in out
-    assert '"mode": "safari"' in _config_file(tmp_path).read_text()
-
-
-@pytest.mark.parametrize("level", ["music", "api"])
-def test_assistant_signin_refused_below_web(level, tmp_path):
+@pytest.mark.parametrize("level", ["music", "api", "web"])
+def test_assistant_signin_refused_at_every_level(level, tmp_path):
     out = _run(["--level", level], tmp_path, lambda s: _call(s, "config", {"action": "signin"}))
-    assert "--level web" in out and "applemusic-mcp login" in out
+    assert "config action 'signin'" in out and "never available to an assistant" in out
 
 
 @pytest.mark.parametrize(
@@ -113,7 +95,7 @@ def test_assistant_signin_refused_below_web(level, tmp_path):
         (["--level", "music"], "Permission level: music"),
         (["--level", "api", "--allow-ui"], "Permission level: api + UI scripting"),
         (["--level", "full"], "Permission level: full"),
-        ([], "Permission level: unrestricted"),
+        ([], "Permission level: not set"),
     ],
     ids=["music", "api+ui", "full", "unset"],
 )
@@ -134,9 +116,9 @@ async def _call_result(s, tool, arguments):
     "args,tool,arguments",
     [
         (["--level", "music"], "library", {"action": "browse", "item_type": "albums"}),
-        (["--level", "music", "--allow-ui"], "catalog", {"action": "song_details", "song_id": "1440857781"}),
+        (["--level", "music", "--allow-ui"], "library", {"action": "browse", "item_type": "albums"}),
     ],
-    ids=["music-library-browse-albums", "music+ui-catalog-song-details"],
+    ids=["music-library-browse-albums", "music+ui-library-browse-albums"],
 )
 def test_api_only_action_at_music_returns_refusal_text(args, tool, arguments, tmp_path):
     # Visible tools whose specific action needs the network must answer with the

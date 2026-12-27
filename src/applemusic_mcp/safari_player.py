@@ -116,12 +116,19 @@ def _build_kick(js_fn: str, arg, sentinel: str) -> str:
     )
 
 
+# AppleScript test: is tab ``t`` on the Apple Music origin? The host must end there
+# or at a "/", since a bare prefix would also accept a longer host name. Same rule
+# as the sign-in scripts in safari.py.
+_IS_MUSIC_TAB = (
+    '(URL of t) is "https://music.apple.com" or (URL of t) starts with "https://music.apple.com/"'
+)
+
 # Locate a signed-in music.apple.com tab without disturbing it (no navigation) —
 # shared by the kick/poll runner and reveal. Sets `theTab` (or `missing value`).
-_FIND_MUSIC_TAB = """    set theTab to missing value
+_FIND_MUSIC_TAB = f"""    set theTab to missing value
     repeat with w in windows
         repeat with t in tabs of w
-            if (URL of t) starts with "https://music.apple.com" then
+            if {_IS_MUSIC_TAB} then
                 set theTab to t
                 exit repeat
             end if
@@ -130,17 +137,40 @@ _FIND_MUSIC_TAB = """    set theTab to missing value
     end repeat"""
 
 
+# What a script returns when it was told not to open anything and found no tab.
+_NO_TAB = "no-tab"
+_NO_TAB_MSG = "Apple Music isn't open in Safari, so there is nothing to read."
+
+
+def _unless_running(result: str) -> str:
+    """AppleScript line that returns ``result`` when Safari is closed. A plain
+    ``tell`` would start it; asking whether it is running doesn't."""
+    return f'if application "Safari" is not running then return "{result}"\n'
+
+
 def _applescript(
-    kick: str, sentinel: str, ready_attempts: int, poll_attempts: int, delay: float
+    kick: str,
+    sentinel: str,
+    ready_attempts: int,
+    poll_attempts: int,
+    delay: float,
+    open_tab: bool = True,
 ) -> str:
     """Find (or open) a music.apple.com Safari tab, WAIT for MusicKit to load (no
-    blind fixed delay), kick the JS, then poll the per-call sentinel for the result."""
+    blind fixed delay), kick the JS, then poll the per-call sentinel for the result.
+    With ``open_tab=False`` it opens neither Safari nor a tab and returns ``_NO_TAB``."""
+    if open_tab:
+        guard = ""
+        no_tab = """make new document with properties {URL:"https://music.apple.com"}
+        set theTab to front document"""
+    else:
+        guard = _unless_running(_NO_TAB)
+        no_tab = f'return "{_NO_TAB}"'
     js_expr = " & linefeed & ".join(_as_applescript_string(ln) for ln in kick.split("\n"))
-    return f"""tell application "Safari"
+    return f"""{guard}tell application "Safari"
 {_FIND_MUSIC_TAB}
     if theTab is missing value then
-        make new document with properties {{URL:"https://music.apple.com"}}
-        set theTab to front document
+        {no_tab}
     end if
     repeat {ready_attempts} times
         try
@@ -164,13 +194,19 @@ end tell"""
 
 
 def _run_musickit(
-    js_fn: str, arg=None, poll_attempts: int = 30, delay: float = 0.4, ready_attempts: int = 12
+    js_fn: str,
+    arg=None,
+    poll_attempts: int = 30,
+    delay: float = 0.4,
+    ready_attempts: int = 12,
+    open_tab: bool = True,
 ):
     """Run a MusicKit command in Safari; return (ok, value) or (False, message).
+    ``open_tab=False`` only uses a tab that is already there.
     ``poll_attempts``×``delay`` bounds the op (bump it for slow ops like queue set)."""
     sentinel = f"__amR_{next(_COUNTER)}"
     script = _applescript(
-        _build_kick(js_fn, arg, sentinel), sentinel, ready_attempts, poll_attempts, delay
+        _build_kick(js_fn, arg, sentinel), sentinel, ready_attempts, poll_attempts, delay, open_tab
     )
     with _LOCK:
         ok, out = run_applescript(script)
@@ -179,6 +215,8 @@ def _run_musickit(
             return False, safari._SETTING_OFF_MSG
         return False, f"Safari player error: {safe_text(out)}"
     out = (out or "").strip()
+    if out == _NO_TAB:
+        return False, _NO_TAB_MSG
     if not out or out == "pending":
         return False, _TIMEOUT_MSG
     try:
@@ -224,6 +262,11 @@ def queue_set(catalog_ids: list) -> tuple[bool, str]:
 def queue_list() -> tuple[bool, object]:
     """Read Up Next: {position, autoplay, items:[{index,id,name,artist}]}."""
     return _run_musickit(_QUEUE_LIST_JS)
+
+
+def queue_list_if_ready() -> tuple[bool, object]:
+    """queue_list(), but only from a tab that is already open: never opens one."""
+    return _run_musickit(_QUEUE_LIST_JS, open_tab=False)
 
 
 def playback_control(action: str, seconds: float = 0) -> tuple[bool, str]:
@@ -320,11 +363,11 @@ def now_playing():
     return v if ok else None
 
 
-_TAB_COUNT_SCRIPT = """tell application "Safari"
+_TAB_COUNT_SCRIPT = _unless_running("0") + f"""tell application "Safari"
     set n to 0
     repeat with w in windows
         repeat with t in tabs of w
-            if (URL of t) starts with "https://music.apple.com" then set n to n + 1
+            if {_IS_MUSIC_TAB} then set n to n + 1
         end repeat
     end repeat
     return n
@@ -348,13 +391,21 @@ def music_tab_count() -> int:
         return 0
 
 
+def now_playing_if_ready() -> tuple[bool, object]:
+    """now_playing(), but only from a tab that is already open: never opens one.
+    A failure says why there was nothing to read; (True, None) is a silent player."""
+    return _run_musickit(_NOW_PLAYING_JS, open_tab=False)
+
+
 def now_playing_if_running():
     """now_playing(), but only if Safari already has a music.apple.com tab — never
     opens one just to check (parity with browser/native peeks). None otherwise."""
     if music_tab_count() < 1:
         return None
     try:
-        return now_playing()
+        # The tab can close after the count, so this call must not open one either.
+        ok, v = now_playing_if_ready()
+        return v if ok else None
     except Exception:
         return None
 

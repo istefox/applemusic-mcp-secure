@@ -578,6 +578,209 @@ def test_library_search_applescript_error_is_redacted(library_api, monkeypatch):
 
 
 @pytest.fixture
+def play_api(library_api, monkeypatch):
+    """Playback that finds nothing in the library, so it has to ask the catalog."""
+    monkeypatch.setattr(server, "_engine", lambda: "native")
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    monkeypatch.setattr(server, "has_any_developer_token", lambda: True)
+    monkeypatch.setattr(server, "has_user_token", lambda: True)
+    monkeypatch.setattr(server.asc, "search_library", lambda *a, **k: (True, []), raising=False)
+
+
+@pytest.mark.parametrize(
+    "call, error, prefix",
+    [
+        (
+            lambda: server.config(action="list-storefronts"),
+            requests.exceptions.ConnectionError,
+            "Error listing storefronts: ",
+        ),
+        (
+            lambda: server.config(action="status"),
+            requests.exceptions.ConnectionError,
+            "API Connection: ERROR - ",
+        ),
+        (
+            lambda: server._playback_play(album="x"),
+            requests.exceptions.ConnectionError,
+            "API Error searching catalog: ",
+        ),
+        (lambda: server._playback_play(album="x"), ValueError, "Error: "),
+        (
+            lambda: server._playback_play(track="1440857781"),
+            requests.exceptions.ConnectionError,
+            "Error looking up catalog ID 1440857781: ",
+        ),
+        (lambda: server._playback_play(track="1440857781"), ValueError, "Error: "),
+        (
+            lambda: server._playback_play(track="1440857781"),
+            RuntimeError,
+            "Error looking up catalog ID 1440857781: ",
+        ),
+    ],
+    ids=[
+        "storefronts",
+        "status",
+        "album-request",
+        "album-setup",
+        "id-request",
+        "id-setup",
+        "id-other",
+    ],
+)
+def test_failed_request_keeps_the_cause_without_the_token(
+    call, error, prefix, play_api, monkeypatch
+):
+    def fail(*args, **kwargs):
+        raise error(f"[Errno 61] refused, sent {TOKEN} /Users/sentineluser/x")
+
+    monkeypatch.setattr(server.requests, "get", fail)
+    text = call()
+    assert f"{prefix}[Errno 61] refused, sent [REDACTED] [PATH]" in text
+    assert TOKEN not in text and "sentineluser" not in text
+
+
+@pytest.mark.parametrize("target", ["album", "track"])
+@pytest.mark.parametrize("error", [requests.exceptions.InvalidHeader, RuntimeError])
+@responses.activate
+def test_failed_add_before_play_keeps_the_cause_without_the_token(
+    error, target, play_api, monkeypatch
+):
+    def fail(*args, **kwargs):
+        raise error(f"cannot send {TOKEN} /Users/sentineluser/x")
+
+    item = {"id": "1440857781", "attributes": {"name": "x", "artistName": "y"}}
+    base = f"{server.BASE_URL}/catalog/{server.get_storefront()}"
+    responses.get(f"{base}/search", json={"results": {"albums": {"data": [item]}}})
+    responses.get(f"{base}/songs/1440857781", json={"data": [item]})
+    monkeypatch.setattr(server.requests, "post", fail)
+    wanted = {"album": "x"} if target == "album" else {"track": "1440857781"}
+    msg = server._playback_play(**wanted, add_to_library=True)
+    assert msg == "[Catalog] Failed to add: cannot send [REDACTED] [PATH]"
+
+
+FAILURE = f"[Errno 61] refused, sent {TOKEN} /Users/sentineluser/x"
+SAFE_FAILURE = "[Errno 61] refused, sent [REDACTED] [PATH]"
+
+
+def _raise(error):
+    def fail(*args, **kwargs):
+        raise error
+
+    return fail
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: server._playlist_list(),
+        lambda: server._playlist_tracks("p.abc123"),
+        lambda: server._playlist_create("x"),
+        lambda: server._playlist_copy("p.abc123", "x"),
+        lambda: server.library(action="recently_played"),
+        lambda: server.library(action="recently_added"),
+        lambda: server.library(action="browse", item_type="albums"),
+        lambda: server.library(action="replay"),
+        lambda: server.library(action="replay", replay_action="add"),
+        lambda: server._catalog_search("x"),
+        lambda: server.catalog(action="resolve_isrc", isrcs="USABC1234567"),
+        lambda: server.catalog(action="album_tracks", album="1440857781"),
+        lambda: server.catalog(action="album_details", album="1440857781"),
+        lambda: server.catalog(action="song_details", song_id="1440857781"),
+        lambda: server.catalog(action="artist_details", artist="x"),
+        lambda: server.catalog(action="genres"),
+        lambda: server.catalog(action="suggestions", term="x"),
+        lambda: server.discover(action="recommendations"),
+        lambda: server.discover(action="heavy_rotation"),
+        lambda: server.discover(action="personal_station"),
+        lambda: server.discover(action="charts"),
+        lambda: server.discover(action="top_songs", artist="x"),
+        lambda: server.discover(action="similar_artists", artist="x"),
+        lambda: server.discover(action="song_station", song_id="1440857781"),
+    ],
+)
+def test_setup_error_keeps_the_cause_without_the_token(call, library_api, monkeypatch):
+    fail = _raise(ValueError(FAILURE))
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+    monkeypatch.setattr(server, "_replay_from_music_app", lambda: False)
+    monkeypatch.setattr(server, "get_headers", fail)
+    monkeypatch.setattr(server.amp_api, "replay_periods", fail)
+    assert call() == SAFE_FAILURE
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError(FAILURE),
+        requests.exceptions.ConnectionError(f"CERTIFICATE_VERIFY_FAILED {FAILURE}"),
+    ],
+    ids=["other", "never-sent"],
+)
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: server.library(action="add", track="1440857781"),
+        lambda: server.library(action="add", album="1440857781"),
+        lambda: server.library(action="rate", rate_action="love", track="1440857781"),
+        lambda: server._playback_play(track="x", add_to_library=True),
+    ],
+    ids=["add-song", "add-album", "rate", "play-by-name"],
+)
+def test_failed_library_write_keeps_the_cause_without_the_token(call, error, play_api, monkeypatch):
+    song = {"id": "1440857781", "attributes": {"name": "x", "artistName": "y"}}
+    monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
+    monkeypatch.setattr(server, "_search_catalog_songs", lambda *a, **k: [song])
+    monkeypatch.setattr(server.asc, "play_track", lambda *a, **k: (False, "x"), raising=False)
+    monkeypatch.setattr(server.requests, "post", _raise(error))
+    monkeypatch.setattr(server.requests, "put", _raise(error))
+    text = call()
+    assert SAFE_FAILURE in text
+    assert TOKEN not in text and "sentineluser" not in text
+
+
+def test_failed_replay_add_keeps_the_cause_without_the_token(library_api, monkeypatch):
+    period = {"name": "2026", "playlist_id": "pl.x"}
+    monkeypatch.setattr(server, "_replay_from_music_app", lambda: False)
+    monkeypatch.setattr(server, "_replay_ids_in_library", set)
+    monkeypatch.setattr(server.amp_api, "replay_periods", lambda: [period])
+    error = requests.exceptions.ConnectionError(FAILURE)
+    monkeypatch.setattr(server.requests, "post", _raise(error))
+    text = server.library(action="replay", replay_action="add")
+    assert text == f"Error adding Replay playlists: {SAFE_FAILURE}"
+
+
+@pytest.mark.parametrize("engine", ["safari", "chrome"])
+def test_failed_signin_keeps_the_cause_without_the_token(engine, library_api, monkeypatch):
+    from applemusic_mcp import browser, safari
+
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", engine == "safari")
+    monkeypatch.setattr(safari, "media_user_token", _raise(RuntimeError(FAILURE)))
+    monkeypatch.setattr(browser, "is_available", lambda: False)
+    monkeypatch.setattr(browser, "signin_interactive", _raise(RuntimeError(FAILURE)))
+    text = server.config(action="signin")
+    assert SAFE_FAILURE in text
+    assert TOKEN not in text and "sentineluser" not in text
+
+
+def test_failed_playlist_write_keeps_the_cause_without_the_token(library_api):
+    playlist = SimpleNamespace(
+        label="x",
+        adds_to_library_first=False,
+        find=lambda *a: (SimpleNamespace(label="x"), "", ""),
+        remember=lambda song: None,
+        write=_raise(ValueError(FAILURE)),
+    )
+    wanted = [server.ResolvedInput(input_type=server.InputType.NAME, value="x")]
+    report = server._add_songs(playlist, wanted, allow_duplicates=True, auto_add=False)
+    assert report.error == f"Error: {SAFE_FAILURE}"
+
+
+def test_api_error_helper_is_redacted(library_api):
+    error = requests.exceptions.ConnectionError(f"[Errno 61] refused, sent {TOKEN}")
+    assert server._api_error(error) == "API Error: [Errno 61] refused, sent [REDACTED]"
+
+
+@pytest.fixture
 def user_cache(tmp_path, monkeypatch):
     """The real cache location, below a directory that carries a user name."""
     cache = tmp_path / "Users" / "sentineluser" / "cache"

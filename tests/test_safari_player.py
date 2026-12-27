@@ -9,6 +9,9 @@ on both the AppleScript that gets built and the parsed result.
 from __future__ import annotations
 
 import json
+import re
+
+import pytest
 
 import applemusic_mcp.musickit_js as mk
 import applemusic_mcp.safari_player as sp
@@ -216,8 +219,54 @@ def test_reveal_url(monkeypatch):
 
 def test_music_tab_count(monkeypatch):
     monkeypatch.setattr(sp.platform, "system", lambda: "Darwin")
-    _mock(monkeypatch, True, "2")
+    cap = {}
+    _mock(monkeypatch, True, "2", cap)
     assert sp.music_tab_count() == 2
+    # Counting tabs must not start Safari.
+    assert cap["script"].startswith('if application "Safari" is not running then return "0"')
+
+
+def _accepts(script: str, url: str) -> bool:
+    """Apply the tab condition written in ``script`` to ``url``."""
+    (condition,) = re.findall(r"^ +if (.*URL of t.*?) then", script, re.MULTILINE)
+    verdicts = []
+    for clause in condition.split(" or "):
+        # An unknown form fails here, so the condition can't change unnoticed.
+        match = re.fullmatch(r'\(URL of t\) (is|starts with) "([^"]+)"', clause)
+        assert match, clause
+        operator, text = match.groups()
+        verdicts.append(url == text if operator == "is" else url.startswith(text))
+    return any(verdicts)
+
+
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        ("https://music.apple.com", True),
+        ("https://music.apple.com/", True),
+        ("https://music.apple.com/us/browse", True),
+        ("https://music.apple.com/?l=it", True),
+        ("http://music.apple.com/", False),
+        ("https://music.apple.com.example.test/", False),
+        ("https://music.apple.computer.example/", False),
+        ("https://music.apple.com@example.test/", False),
+        ("https://music.apple.com:8443/", False),
+        ("https://example.test/https://music.apple.com/", False),
+        ("https://apple.com/", False),
+        ("", False),
+    ],
+)
+@pytest.mark.parametrize("read", ["queue", "now_playing", "count"])
+def test_only_the_apple_music_origin_is_a_music_tab(monkeypatch, read, url, expected):
+    cap = {}
+    monkeypatch.setattr(sp.platform, "system", lambda: "Darwin")
+    _mock(monkeypatch, True, '{"ok":1,"v":null}', cap)
+    {
+        "queue": sp.queue_list_if_ready,
+        "now_playing": sp.now_playing_if_ready,
+        "count": sp.music_tab_count,
+    }[read]()
+    assert _accepts(cap["script"], url) is expected
 
 
 def test_now_playing_if_running_no_tab(monkeypatch):
@@ -227,9 +276,50 @@ def test_now_playing_if_running_no_tab(monkeypatch):
 
 
 def test_now_playing_if_running_with_tab(monkeypatch):
+    cap = {}
     monkeypatch.setattr(sp, "music_tab_count", lambda: 1)
-    monkeypatch.setattr(sp, "now_playing", lambda: {"name": "X", "artist": "Y"})
+    _mock(monkeypatch, True, '{"ok":1,"v":{"name":"X","artist":"Y"}}', cap)
     assert sp.now_playing_if_running()["name"] == "X"
+    # The tab can close after the count: this script must not open one either.
+    assert "make new document" not in cap["script"]
+
+
+def test_now_playing_if_running_tab_closed_meanwhile(monkeypatch):
+    monkeypatch.setattr(sp, "music_tab_count", lambda: 1)
+    _mock(monkeypatch, True, sp._NO_TAB)
+    assert sp.now_playing_if_running() is None
+
+
+def test_now_playing_if_ready_tells_silence_from_no_tab(monkeypatch):
+    _mock(monkeypatch, True, '{"ok":1,"v":null}')
+    assert sp.now_playing_if_ready() == (True, None)
+    _mock(monkeypatch, True, sp._NO_TAB)
+    assert sp.now_playing_if_ready() == (False, sp._NO_TAB_MSG)
+    _mock(monkeypatch, True, '{"ok":0,"e":"not-authorized"}')
+    assert sp.now_playing_if_ready() == (False, sp._NOT_AUTH_MSG)
+
+
+def test_queue_list_if_ready_uses_an_open_tab(monkeypatch):
+    cap = {}
+    _mock(monkeypatch, True, '{"ok":1,"v":{"items":[]}}', cap)
+    assert sp.queue_list_if_ready() == (True, {"items": []})
+    script = cap["script"]
+    assert script.startswith('if application "Safari" is not running then return')
+    assert "make new document" not in script and "set URL" not in script
+
+
+def test_queue_list_if_ready_without_a_tab(monkeypatch):
+    _mock(monkeypatch, True, sp._NO_TAB)
+    ok, msg = sp.queue_list_if_ready()
+    assert not ok and "isn't open in Safari" in msg
+
+
+def test_queue_list_still_opens_a_tab(monkeypatch):
+    # Control for the two tests above: the other callers keep opening one.
+    cap = {}
+    _mock(monkeypatch, True, '{"ok":1,"v":{"items":[]}}', cap)
+    sp.queue_list()
+    assert "make new document" in cap["script"] and cap["script"].startswith("tell application")
 
 
 # -- Safari first-play gesture cliff → actionable message, no 30s hang -----------

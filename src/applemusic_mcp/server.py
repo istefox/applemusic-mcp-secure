@@ -6,6 +6,7 @@ deleting tracks from playlists, and other operations not supported by the REST A
 
 import csv
 import functools
+import inspect
 import io
 import json
 import os
@@ -56,6 +57,7 @@ from . import paths
 from . import capabilities
 from . import macperms
 from . import playlist_sort
+from . import policy
 
 # Check if AppleScript is available (macOS only)
 APPLESCRIPT_AVAILABLE = asc.is_available()
@@ -962,8 +964,19 @@ except TypeError:  # mcp 1.x
     mcp = FastMCP("Apple Music")
 
 
+# Every registered tool: name -> (function a client reaches, annotations).
+_registered_tools: dict[str, tuple[Callable[..., str], ToolAnnotations]] = {}
+
+
 def _tool(*args, **kwargs):
-    """``mcp.tool`` that answers a permission-level refusal as tool text.
+    """``mcp.tool`` with the read-only check in front of the function.
+
+    This is the only way from a client to a tool, so it is the one place where
+    the policy is applied: before the function, hence before AppleScript, HTTP
+    and files. The function receives the spelling that was checked, not the one
+    the client sent.
+
+    It also answers a permission-level refusal as tool text.
 
     A visible tool can still have an action its level can't run (an API-only
     browse at ``music``); the refusal raised deep inside becomes a normal
@@ -972,14 +985,21 @@ def _tool(*args, **kwargs):
     register = mcp.tool(*args, **kwargs)
 
     def decorate(fn):
+        signature = inspect.signature(fn)
+
         @functools.wraps(fn)
         def level_safe(*a, **kw):
             try:
-                return fn(*a, **kw)
-            except capabilities.CapabilityDenied as e:
+                call = signature.bind(*a, **kw)
+                call.apply_defaults()  # an omitted action is checked like a written one
+                checked = policy.authorize(fn.__name__, call.arguments)
+                with policy.read_only_call():
+                    return fn(**checked)
+            except (policy.PolicyDenied, capabilities.CapabilityDenied) as e:
                 return f"Error: {e}"
 
         register(level_safe)
+        _registered_tools[fn.__name__] = (level_safe, kwargs["annotations"])
         return fn
 
     return decorate
@@ -1231,11 +1251,34 @@ def _platform_players() -> str:
     return "native, safari, or chrome" if find_spec("playwright") else "native or safari"
 
 
+# A Chrome player belongs to the process that launched it, so this server could only
+# read a window it had opened itself, and a read never opens one.
+_CHROME_NOT_READ_MSG = (
+    "This read-only server doesn't read the Chrome web player. It reads Music.app, and "
+    "Apple Music that is already open in Safari (macOS)."
+)
+
+
+def _nothing_to_read_msg(selection: str, for_queue: bool) -> str:
+    """Why a read-only call found no player, naming only players it could read."""
+    if selection in ("chrome", "browser"):
+        return _CHROME_NOT_READ_MSG
+    if not APPLESCRIPT_AVAILABLE:
+        return "This read-only server reads Music.app and Safari, and both need macOS."
+    if not capabilities.current().web and (for_queue or selection in ("safari", "web")):
+        return capabilities.denied_message("Reading the Safari web player", "web")
+    if for_queue:
+        return "Up Next is read from Apple Music in Safari: pass engine='safari'."
+    return "No player is selected: pass engine='native' for Music.app, or engine='safari'."
+
+
 def _no_player_msg(engine_override: Optional[str] = None, for_queue: bool = False) -> str:
     """Actionable error when no playback/queue engine is available. System-aware: it
     names only the engines available on this platform."""
     lvl = capabilities.current()
     mode = (engine_override or get_user_preferences().get("mode") or "auto").lower()
+    if policy.in_read_only_call():
+        return _nothing_to_read_msg(mode, for_queue)
     if lvl.explicit and not lvl.web:
         # Name the level only when it's what blocked a web player; a mode that
         # simply has no player (api) is fixed by changing the mode, not the level.
@@ -1433,9 +1476,12 @@ _SESSION_EXPIRED_MSG = (
 # Apple's throttle is a ROLLING ~60-minute window with no Retry-After header, so
 # "wait a moment" was wrong advice: a short cooldown still 429s, and each retry
 # adds to the very count keeping you throttled (#42).
-_THROTTLED_REASON = (
+_THROTTLED_WINDOW = (
     "Apple Music is rate-limiting requests (HTTP 429). Apple's window is rolling and "
-    "up to ~60 minutes long — a short wait won't clear it, and retrying extends it. "
+    "up to ~60 minutes long — a short wait won't clear it, and retrying extends it."
+)
+_THROTTLED_REASON = (
+    f"{_THROTTLED_WINDOW} "
     "For bulk work (playlist imports, library migrations), `applemusic-mcp login --dev` "
     "uses your own Apple Developer token, which gets its own much larger quota instead "
     "of sharing Apple's public web-player one."
@@ -1477,7 +1523,7 @@ def _api_error(e: Exception) -> str:
         amp_api.note_status(code, amp_api.API)
         if code == 429:
             return _SESSION_THROTTLED_MSG
-    return f"API Error: {e}"
+    return f"API Error: {redaction.safe_text(e)}"
 
 
 def _catalog_miss_reason(not_found_msg: str, rail: Optional[str] = None) -> str:
@@ -2910,9 +2956,9 @@ def _add_to_library_api(catalog_ids: list[str], content_type: str = "songs") -> 
             any(isinstance(arg, MaxRetryError) for arg in e.args)
             and not isinstance(e, requests.exceptions.SSLError)
         )
-        return False, str(e) if never_sent else _LIBRARY_ADD_UNANSWERED
+        return False, redaction.safe_text(e) if never_sent else _LIBRARY_ADD_UNANSWERED
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 def _add_songs_to_library(catalog_ids: list[str]) -> tuple[bool, str]:
@@ -3703,7 +3749,7 @@ def _rate_song_api(song_id: str, rating: str) -> tuple[bool, str]:
             )
         return False, f"API returned status {response.status_code}"
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 # ============ PLAYLIST MANAGEMENT ============
@@ -3837,7 +3883,7 @@ def _playlist_list(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 # `playlist(action="tracks")` returns one page of this many tracks unless the
@@ -4309,7 +4355,7 @@ def _playlist_tracks(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _playlist_search(
@@ -4492,7 +4538,7 @@ def _playlist_create(name: str, description: str = "") -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _macos_only(action_name: str) -> Optional[str]:
@@ -5399,7 +5445,7 @@ def _add_songs(
         except requests.exceptions.RequestException as e:
             report.error = _api_error(e)
         except (FileNotFoundError, ValueError) as e:
-            report.error = f"Error: {e}"
+            report.error = f"Error: {redaction.safe_text(e)}"
         added = report.texts(_ADDED, _UNCONFIRMED)
         if added:
             audit_log.log_action(
@@ -6285,7 +6331,7 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _pin_tracks_to_replace(playlist_name: Optional[str], replace: str) -> tuple[list[str], str]:
@@ -7211,7 +7257,7 @@ def _library_recently_played(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 _REPLAY_KINDS = ("songs", "albums", "artists")
@@ -7342,7 +7388,7 @@ def _library_replay_recap(
     except amp_api.ReplayError as e:
         return _replay_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
     label = period["name"]
     attrs = summary["attributes"]
@@ -7475,7 +7521,7 @@ def _library_replay_add(year: str) -> str:
     except amp_api.ReplayError as e:
         return _replay_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
     if not periods:
         return _REPLAY_OFF_MSG
     targets = periods
@@ -7501,7 +7547,7 @@ def _library_replay_add(year: str) -> str:
             timeout=REQUEST_TIMEOUT,
         )
     except requests.exceptions.RequestException as e:
-        return f"Error adding Replay playlists: {e}"
+        return f"Error adding Replay playlists: {redaction.safe_text(e)}"
     if response.status_code in (401, 403):
         return (
             f"Error adding Replay playlists: not authorized ({response.status_code}). "
@@ -7812,7 +7858,7 @@ def _catalog_search(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 # ============ ISRC BATCH RESOLVE ============
@@ -7926,7 +7972,7 @@ def _catalog_resolve_isrc(isrcs: str, format: str = "text", full: bool = False) 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
     # "Asked and not returned" is a real absence; "never asked" is unknown. Folding
     # the second into the first would recreate the exact false-negative this whole
@@ -8223,7 +8269,7 @@ def _catalog_album_tracks(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _catalog_album_details(
@@ -8330,7 +8376,7 @@ def _catalog_album_details(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 # ============ LIBRARY BROWSING ============
@@ -8736,7 +8782,7 @@ def _library_browse(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _library_favorites(
@@ -8825,7 +8871,7 @@ def _discover_recommendations(limit: int, format: str, export: str, full: bool) 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _discover_heavy_rotation(format: str, export: str, full: bool) -> str:
@@ -8870,7 +8916,7 @@ def _discover_heavy_rotation(format: str, export: str, full: bool) -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _library_recently_added(limit: int, format: str, export: str, full: bool) -> str:
@@ -8929,7 +8975,7 @@ def _library_recently_added(limit: int, format: str, export: str, full: bool) ->
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _discover_personal_station() -> str:
@@ -8967,7 +9013,7 @@ def _discover_personal_station() -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 @_tool(
@@ -9084,7 +9130,7 @@ def _discover_top_songs(artist: str, storefront: str = "") -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _discover_similar_artists(artist: str, storefront: str = "") -> str:
@@ -9152,7 +9198,7 @@ def _discover_similar_artists(artist: str, storefront: str = "") -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _discover_song_station(song_id: str, storefront: str = "") -> str:
@@ -9183,7 +9229,7 @@ def _discover_song_station(song_id: str, storefront: str = "") -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 # ============ RATINGS ============
@@ -9458,7 +9504,7 @@ def _catalog_song_details(song_id: str) -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _catalog_artist_details(artist: str) -> str:
@@ -9537,7 +9583,7 @@ def _catalog_artist_details(artist: str) -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _discover_charts(chart_type: str = "songs", storefront: str = "") -> str:
@@ -9576,7 +9622,7 @@ def _discover_charts(chart_type: str = "songs", storefront: str = "") -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _catalog_genres() -> str:
@@ -9604,7 +9650,7 @@ def _catalog_genres() -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _catalog_suggestions(term: str) -> str:
@@ -9633,7 +9679,7 @@ def _catalog_suggestions(term: str) -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 @_tool(
@@ -9690,6 +9736,9 @@ def catalog(
             get_headers()  # Verify API access is available
             return _catalog_search(query, types, limit, format, export, full, clean_only)
         except (FileNotFoundError, ValueError):
+            if policy.in_read_only_call():
+                # The search in Music.app types and clicks: not a read.
+                return "Error: catalog search needs the Apple Music API, which isn't available."
             if APPLESCRIPT_AVAILABLE and query:
                 ok, results, why = asc.ui_search_catalog(query)
                 if ok and results:
@@ -9880,7 +9929,7 @@ def config(
                 )
                 return "\n".join(output)
             except Exception as e:
-                return f"Error listing storefronts: {e}"
+                return f"Error listing storefronts: {redaction.safe_text(e)}"
 
         # === CLEAR TRACK CACHE ===
         if action == "clear-tracks":
@@ -9944,9 +9993,16 @@ def config(
         # === INFO (DEFAULT) ===
         if action == "info":
             output = ["=== System Info ===", ""]
+            # A read-only server refuses the actions that set, clear or take
+            # something, so it doesn't point at them. The CLI and direct calls do.
+            read_only = policy.in_read_only_call()
 
             lvl = capabilities.current()
-            if not lvl.explicit:
+            if read_only:
+                output.append("Access: read-only (this server changes nothing in Apple Music)")
+            if not lvl.explicit and read_only:
+                output.append("Permission level: not set (reads may use every service)")
+            elif not lvl.explicit:
                 output.append(
                     "Permission level: unrestricted (set --level music|api|web in the "
                     "MCP client config to limit what this server can reach)"
@@ -9963,13 +10019,18 @@ def config(
 
             # User Preferences
             prefs = get_user_preferences()
-            output.append("Preferences (set via config(action='set-pref', ...)):")
+            output.append(
+                "Preferences (saved; this server can't change them):"
+                if read_only
+                else "Preferences (set via config(action='set-pref', ...)):"
+            )
             output.append(
                 f"  storefront: {prefs['storefront']} (list: config(action='list-storefronts'))"
             )
             output.append(f"  fetch_explicit: {prefs['fetch_explicit']}")
             output.append(f"  clean_only: {prefs['clean_only']}")
-            output.append(f"  auto_add: {prefs['auto_add']}")
+            unused = " (not used: nothing is added)" if read_only else ""
+            output.append(f"  auto_add: {prefs['auto_add']}{unused}")
             output.append("")
 
             # Track Metadata Cache
@@ -9987,7 +10048,8 @@ def config(
             else:
                 output.append(f"Track Metadata Cache: {num_tracks} entries (not yet saved)")
             output.append(f"  Location: {redaction.display_file(track_cache.cache_file)}")
-            output.append(f"  Clear: config(action='clear-tracks')")
+            if not read_only:
+                output.append(f"  Clear: config(action='clear-tracks')")
             output.append("")
 
             # Export Files
@@ -10028,7 +10090,8 @@ def config(
 
                     if len(export_files) > 10:
                         output.append(f"  ... and {len(export_files) - 10} more")
-                    output.append(f"  Clear: config(action='clear-exports')")
+                    if not read_only:
+                        output.append(f"  Clear: config(action='clear-exports')")
                 else:
                     output.append("Export Files: None")
             else:
@@ -10052,7 +10115,8 @@ def config(
                 output.append("Audit Log: Empty (no operations logged yet)")
             output.append(f"  Location: {redaction.display_file(log_path)}")
             output.append(f"  View: config(action='audit-log')")
-            output.append(f"  Clear: config(action='clear-audit-log')")
+            if not read_only:
+                output.append(f"  Clear: config(action='clear-audit-log')")
             output.append("")
 
             # Library Snapshots
@@ -10064,8 +10128,9 @@ def config(
                 output.append(f"  Diffs recorded: {len(diff_files)}")
             else:
                 output.append("Library Baseline: None")
-            output.append(f"  Diff/take: library(action='snapshot')")
-            output.append(f"  Reset: library(action='snapshot', query='new')")
+            if not read_only:
+                output.append(f"  Diff/take: library(action='snapshot')")
+                output.append(f"  Reset: library(action='snapshot', query='new')")
             output.append(f"  History: library(action='snapshot', query='history')")
 
             return "\n".join(output)
@@ -10098,6 +10163,11 @@ def _config_auth_status(mutation_status: "Optional[str]" = None) -> str:
     """
     dev_info = developer_token_info()
     user_present = has_user_token()
+    # The same probe tells a read-only server whether the web session is alive;
+    # only the name of the line and the advice about bulk writes differ.
+    read_only = policy.in_read_only_call()
+    session = "Web session (amp-api)" if read_only else "Web fallback writes (amp-api)"
+    throttled = _THROTTLED_WINDOW if read_only else _THROTTLED_REASON
 
     status = []
 
@@ -10167,11 +10237,11 @@ def _config_auth_status(mutation_status: "Optional[str]" = None) -> str:
                 )
             elif response.status_code == 429:
                 amp_api.note_status(429, amp_api.API)
-                status.append(f"API Connection: RATE-LIMITED (429) — {_THROTTLED_REASON}")
+                status.append(f"API Connection: RATE-LIMITED (429) — {throttled}")
             else:
                 status.append(f"API Connection: FAILED ({response.status_code})")
         except Exception as e:
-            status.append(f"API Connection: ERROR - {str(e)}")
+            status.append(f"API Connection: ERROR - {redaction.safe_text(e)}")
 
     # Mutation path (catalog add, playlist edit, rate): amp-api + the harvested
     # web token. Reported separately because it can fail while the read path above
@@ -10179,19 +10249,14 @@ def _config_auth_status(mutation_status: "Optional[str]" = None) -> str:
     if mutation_status is not None:
         status.append(
             {
-                "ok": "Web fallback writes (amp-api): OK",
+                "ok": f"{session}: OK",
                 "expired": (
-                    "Web fallback writes (amp-api): UNAUTHORIZED — the web-player "
+                    f"{session}: UNAUTHORIZED — the web-player "
                     "session expired. Re-run `applemusic-mcp login`."
                 ),
-                "throttled": (
-                    f"Web fallback writes (amp-api): RATE-LIMITED (429) — {_THROTTLED_REASON}"
-                ),
-                "error": (
-                    "Web fallback writes (amp-api): ERROR reaching amp-api "
-                    "(check your connection)."
-                ),
-            }.get(mutation_status, f"Web fallback writes (amp-api): {mutation_status}")
+                "throttled": f"{session}: RATE-LIMITED (429) — {throttled}",
+                "error": f"{session}: ERROR reaching amp-api (check your connection).",
+            }.get(mutation_status, f"{session}: {mutation_status}")
         )
 
     return "\n".join(status)
@@ -10493,9 +10558,64 @@ def _clear_credentials(*keys: str) -> tuple[list[str], list[str]]:
     return removed, failed
 
 
+def _read_only_auth_status() -> str:
+    """The sign-in state as a read-only server sees it: which reads work now.
+
+    It names no write path, and sends the user to the CLI to sign in, because the
+    server refuses both. The probes are the ones the full report makes."""
+    mode = (get_user_preferences().get("mode") or "auto").lower()
+    level = capabilities.current()
+    tokens_present = has_any_developer_token() and has_user_token()
+    if level.network:
+        session = amp_api.session_status() if tokens_present else None
+        body = _config_auth_status(session)
+    else:
+        session = None  # no request may leave, and no token is used
+        body = "Sign-in: not used at this permission level"
+
+    if not level.network:
+        verdict = (
+            f"Permission level {level.name}: only Music.app is read, and that needs no sign-in."
+        )
+    elif not tokens_present:
+        verdict = (
+            "⚠️ Not signed in. To let this server read your account over the network, the "
+            "user runs `applemusic-mcp login` in a terminal."
+        )
+        if APPLESCRIPT_AVAILABLE:
+            verdict += " Reads from Music.app work without it."
+    elif session == "ok":
+        verdict = "✅ Signed in — account reads work."
+    elif session == "throttled":
+        verdict = f"⚠️ Rate-limited (429) right now — auth looks fine. {_THROTTLED_WINDOW}"
+    elif session == "expired":
+        verdict = (
+            "⚠️ The web session expired, so some account reads may fail. To renew it, the "
+            "user runs `applemusic-mcp login` in a terminal."
+        )
+    else:
+        verdict = (
+            "⚠️ Couldn't confirm the web session (amp-api unreachable). Check your "
+            "connection, then retry."
+        )
+    readable = {"native": "Music.app", "safari": "Safari, if already open"}
+    playing = readable.get(_playback_engine(), "none")
+    up_next = readable.get(_queue_engine(), "none")
+    engines = f"Reads: now playing from {playing}; Up Next from {up_next}"
+    rows = macperms.report_lines(level, "your MCP client app", read_only=True)
+    perms = "\n".join(["", *rows, ""]) if rows else ""
+    return (
+        f"{body}\nMode: {mode}\n{engines}\n"
+        f"Access: read-only (this server changes nothing in Apple Music)\n{perms}\n{verdict}"
+    )
+
+
 def _auth_action(action: str = "status", confirm: bool = False) -> str:
     """Auth management, exposed through ``config`` (status/signin/logout/reset)."""
     action = action.lower().strip().replace("-", "_")
+
+    if action in ("status", "info") and policy.in_read_only_call():
+        return _read_only_auth_status()
 
     if action in ("status", "info"):
         mode = (get_user_preferences().get("mode") or "auto").lower()
@@ -10583,7 +10703,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
             try:
                 ok, res = safari.media_user_token()
             except Exception as exc:  # noqa: BLE001
-                ok, res = False, str(exc)
+                ok, res = False, redaction.safe_text(exc)
             if ok:
                 save_user_token(res)
                 return (
@@ -10608,7 +10728,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
         try:
             ok, msg = browser.signin_interactive()
         except Exception as exc:  # noqa: BLE001
-            return f"Error: {exc}"
+            return f"Error: {redaction.safe_text(exc)}"
         if ok:
             return f"✓ {msg}"
         if msg == "still-waiting":
@@ -10805,6 +10925,12 @@ def queue(
     eng = _queue_engine(engine)
     if eng == "none":
         return "Error: " + _no_player_msg(engine, for_queue=True)
+    if policy.in_read_only_call():
+        # Only `list` gets here. It looks at a Safari tab that is already open.
+        if eng != "safari":
+            return f"Error: {_CHROME_NOT_READ_MSG}"
+        ok, data = _web_player(eng).queue_list_if_ready()
+        return _format_queue(data) if ok else f"Error: {data}"
     wp = _web_player(eng)
 
     if action in ("list", "show", "up_next"):
@@ -10993,6 +11119,7 @@ def playback(
         from . import browser, safari_player
 
         _ENGINE_LABELS = {"native": "Music.app", "safari": "Safari", "chrome": "Chrome web player"}
+        read_only = policy.in_read_only_call()
 
         def _peek(key):  # no-launch read of a non-active engine
             if key == "native":
@@ -11001,7 +11128,7 @@ def playback(
                 return None  # below web, never touch Safari or Chrome, even to read
             if key == "safari":
                 return safari_player.now_playing_if_running()
-            if key == "chrome":
+            if key == "chrome" and not read_only:
                 return browser.now_playing_if_running()
             return None
 
@@ -11020,13 +11147,18 @@ def playback(
             if not APPLESCRIPT_AVAILABLE:
                 return _PLAYBACK_NEEDS_BROWSER
             primary = _playback_now_playing()  # rich: state / track / artist / album / position
+        elif eng == "chrome" and read_only:
+            primary = _CHROME_NOT_READ_MSG
         elif eng in ("safari", "chrome"):
-            np = _web_player(eng).now_playing()
-            primary = (
-                _compact(_ENGINE_LABELS[eng], np)
-                if np
-                else f"Nothing playing ({_ENGINE_LABELS[eng]})"
-            )
+            wp = _web_player(eng)
+            # An authorized read looks at a tab that is already open, never opens one.
+            ok, np = wp.now_playing_if_ready() if read_only else (True, wp.now_playing())
+            if not ok:
+                primary = str(np)  # not open, not loaded or not signed in
+            elif np:
+                primary = _compact(_ENGINE_LABELS[eng], np)
+            else:
+                primary = f"Nothing playing ({_ENGINE_LABELS[eng]})"
         else:  # none — no player resolved (e.g. api mode)
             primary = _no_player_msg(override)
 
@@ -11042,7 +11174,11 @@ def playback(
         out = primary
         if others:
             out += "\n\nOther engines also playing:\n" + "\n".join(others)
-            out += "\n(pass engine='native' | 'safari' | 'chrome' to control a specific one)"
+            out += (
+                "\n(pass engine='native' | 'safari' to read a specific one)"
+                if read_only
+                else "\n(pass engine='native' | 'safari' | 'chrome' to control a specific one)"
+            )
         tabs = (
             safari_player.music_tab_count()
             if eng == "safari" and APPLESCRIPT_AVAILABLE and capabilities.current().web
@@ -11472,9 +11608,9 @@ def _playback_play(
                     # Not in library — play it via the browser web player.
                     return _catalog_miss_play(album_name, album_artist, album_url, reveal)
         except requests.exceptions.RequestException as e:
-            return f"API Error searching catalog: {str(e)}"
+            return f"API Error searching catalog: {redaction.safe_text(e)}"
         except (FileNotFoundError, ValueError) as e:
-            return f"Error: {str(e)}"
+            return f"Error: {redaction.safe_text(e)}"
         return f"Album not found: {album}"
 
     # === TRACK ===
@@ -11539,11 +11675,11 @@ def _playback_play(
                         return ui_msg
                     return _catalog_miss_play(track_name, track_artist, song_url, reveal)
         except requests.exceptions.RequestException as e:
-            return f"Error looking up catalog ID {catalog_id}: {e}"
+            return f"Error looking up catalog ID {catalog_id}: {redaction.safe_text(e)}"
         except (FileNotFoundError, ValueError) as e:
-            return f"Error: {e}"
+            return f"Error: {redaction.safe_text(e)}"
         except Exception as e:  # noqa: BLE001 - surface, never swallow into "not found"
-            return f"Error looking up catalog ID {catalog_id}: {e}"
+            return f"Error looking up catalog ID {catalog_id}: {redaction.safe_text(e)}"
         # Reached only without an exception: a non-200/404 is a real API problem,
         # not a missing track — don't disguise it as "not found".
         if response.status_code not in (200, 404):
@@ -12137,15 +12273,19 @@ def _shutdown_browser_engine():  # pragma: no cover - lifecycle, not exercised u
 
 
 def hidden_tools(lvl) -> set[str]:
-    """Tools that can't do anything at this permission level, so the model
-    never sees them."""
+    """Tools that can't do anything at this permission level or on this system,
+    so the model never sees them."""
     hidden = set()
-    if not lvl.web:
+    # Up Next is read from Safari, and what is playing from Music.app or Safari:
+    # both need macOS. Chrome is never read (see _CHROME_NOT_READ_MSG).
+    if not lvl.web or not APPLESCRIPT_AVAILABLE:
         hidden.add("queue")
+    if not APPLESCRIPT_AVAILABLE:
+        hidden.add("playback")
     if not lvl.network:
-        hidden.add("discover")
-        if not lvl.ui:
-            hidden.add("catalog")  # without the API, catalog search is UI scripting
+        # Without the API the catalog is only reachable by clicking inside
+        # Music.app, which is not a read: `ui` does not bring it back.
+        hidden |= {"catalog", "discover"}
     return hidden
 
 
@@ -12153,12 +12293,39 @@ def apply_level(app) -> list[str]:
     """Remove the tools the current level hides from ``app``. Returns their names."""
     removed = sorted(hidden_tools(capabilities.current()))
     for name in removed:
-        remover = getattr(app, "remove_tool", None)
-        if remover is not None:
-            remover(name)
-        else:  # older mcp 1.x without remove_tool
-            app._tool_manager._tools.pop(name, None)
+        _remove_tool(app, name)
     return removed
+
+
+def _remove_tool(app, name: str) -> None:
+    remover = getattr(app, "remove_tool", None)
+    if remover is not None:
+        remover(name)
+    else:  # older mcp 1.x without remove_tool
+        app._tool_manager._tools.pop(name, None)
+
+
+def describe_tools(app) -> None:
+    """Give each visible tool of ``app`` the text and the hints of what it really
+    does in this mode and at this level. Names and parameters stay the same."""
+    lvl = capabilities.current()
+    hidden = hidden_tools(lvl)
+    for name, (fn, annotations) in _registered_tools.items():
+        if name in hidden:
+            continue
+        # A registered tool can't be edited through the SDK, so register it again.
+        _remove_tool(app, name)
+        app.add_tool(
+            fn,
+            name=name,
+            description=policy.describe(name, lvl),
+            annotations=ToolAnnotations(
+                title=annotations.title,
+                readOnlyHint=True,
+                destructiveHint=False,
+                openWorldHint=True,
+            ),
+        )
 
 
 def main():
@@ -12175,6 +12342,11 @@ def main():
     except (ValueError, OSError):
         pass  # not the main thread / unsupported platform — atexit still covers normal exit
     try:
+        policy.validate(_registered_tools)
+    except policy.PolicyError as e:
+        print(f"applemusic-mcp: the server can't start: {e}", file=sys.stderr)
+        sys.exit(2)
+    try:
         lvl = capabilities.current()
     except ValueError as e:  # APPLEMUSIC_LEVEL set directly in the env, not via `serve --level`
         print(f"applemusic-mcp: {e}", file=sys.stderr)
@@ -12186,6 +12358,7 @@ def main():
         )
     capabilities.install_network_guard()
     apply_level(mcp)
+    describe_tools(mcp)
     mcp.run()
 
 

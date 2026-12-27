@@ -22,7 +22,7 @@ These are removed from log messages, exceptions, tracebacks and audit rows, at e
 
 A value is replaced whole, by `[REDACTED]` or `[PATH]`. No part of it is kept, not even the last characters. If a message can't be checked, it is not written.
 
-Error text from Apple's web API, the browser and Safari engines, from `library(action="search")` and from file operations of the `config` tool goes through the same rules before it appears in a tool response. `config(action="info")` shows file locations as `~/...`, or with `[PATH]` in place of a directory that names a user.
+Error text from Apple's web API, the browser and Safari engines, request setup, sign-in and the file operations of the `config` tool goes through the same rules before it appears in a tool response. `config(action="info")` shows file locations as `~/...`, or with `[PATH]` in place of a directory that names a user.
 
 ## Errors from Apple
 

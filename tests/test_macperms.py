@@ -52,6 +52,19 @@ def test_web_level_adds_safari(monkeypatch):
     assert not any("Accessibility" in line for line in lines)
 
 
+def test_a_read_only_server_reports_only_what_it_reads(monkeypatch):
+    _fake(monkeypatch, ALL_OK, False)
+    monkeypatch.setattr(macperms, "accessibility", lambda: pytest.fail("not needed to read"))
+    lines = macperms.report_lines(capabilities.parse(None, None), "your app", read_only=True)
+    assert lines == [
+        "macOS permissions (granted to your app):",
+        "  Automation > Music         allowed",
+        "      Used for: reading your library, playlists and what is playing in Music.app",
+        "  Automation > Safari        allowed",
+        "      Used for: reading a Safari web player that is already open",
+    ]
+
+
 def test_ui_scripting_adds_accessibility_and_system_events(monkeypatch):
     _fake(monkeypatch, ALL_OK, False)
     lines = macperms.report_lines(capabilities.parse(None, None), "your terminal")
