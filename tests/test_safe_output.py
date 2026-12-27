@@ -111,16 +111,32 @@ def test_only_catalog_links_are_sent(url: str) -> None:
 LINK = "https://music.apple.com/us/album/aurora/1001"
 
 
+@pytest.mark.parametrize("host", ["music.apple.com", "geo.music.apple.com"])
 @pytest.mark.parametrize(
-    "url",
+    "path",
     [
-        LINK,
-        "https://geo.music.apple.com/it/album/1001",
-        "https://music.apple.com/fr/album/caf%C3%A9/1001",
-        "https://music.apple.com/us/song/a-b_c.d~e/1001",
+        "/us/album/aurora/1001",
+        "/it/album/1001",
+        "/fr/album/caf%C3%A9/1001",
+        "/us/song/a-b_c.d~e/1001",
+        "/us/song/1001",
+        "/jp/song/%E6%9D%B1%E4%BA%AC/1001",
+        "/eg/album/%D9%81%D9%8A%D8%B1%D9%88%D8%B2/1001",
+        "/in/album/%e0%a4%b9%e0%a4%bf/1001",
+        "/fr/album/cafe%CC%81/1001",
+        "/us/album/two%20words/1001",
+        "/us/album/100%25-pure/1001",
+        "/us/album/users/1001",
+        "/us/album/home/1001",
+        "/us/artist/nova-quartet/3001",
+        "/us/music-video/aurora-film/5001",
+        "/us/playlist/replay-2019/pl.rp-2019",
+        "/us/playlist/pl.u-AbC123",
+        "/us/station/aurora-line-station/ra.6001",
     ],
 )
-def test_a_catalog_link_is_sent_as_it_came(url: str) -> None:
+def test_a_catalog_link_is_sent_as_it_came(host: str, path: str) -> None:
+    url = f"https://{host}{path}"
     assert safe_output._link(url) == (url, False)
 
 
@@ -136,6 +152,74 @@ def test_a_link_with_a_hidden_character_is_left_out(char: str, at: int) -> None:
     assert safe_output._link(url) == (None, False)
     call = Call("catalog", "song_details", 1)
     assert _serve({"name": "A", "url": url}, call=call)["data"]["items"] == [{"name": "A"}]
+
+
+@pytest.mark.parametrize("host", ["music.apple.com", "geo.music.apple.com"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        # a local place in the title
+        "/us/album/%2FUsers%2Fsomeone/1001",
+        "/us/album/Users%2Fsomeone/1001",
+        "/us/album/%2fhome%2fsomeone/1001",
+        "/us/album/%252FUsers%252Fsomeone/1001",
+        "/us/album/%25252FUsers/1001",
+        "/us/album/%26%2347%3BUsers/1001",
+        "/us/album/%EF%BC%8FUsers%EF%BC%8Fsomeone/1001",
+        "/us/album/Users%EF%BC%852Fsomeone/1001",
+        "/us/album/C%3A%5CUsers/1001",
+        "/us/album/%5C%5Chost%5Cshare/1001",
+        "/us/album/file%3A%2F%2F%2FUsers/1001",
+        "/us/playlist/%2FUsers%2Fsomeone/pl.4001",
+        "/us/station/%2FUsers%2Fsomeone/ra.6001",
+        # one that begins in the title and ends in the identifier
+        "/us/album/~someone/1001",
+        "/us/album/%7Esomeone/1001",
+        "/us/album/~/1001",
+        "/us/album/C%3A/1001",
+        "/us/album/file%3A/1001",
+        "/us/playlist/~someone/pl.4001",
+        # one in another part, or across parts
+        "/Users/someone/album/1001",
+        "/us/Users/someone/1001",
+        "/us/album/Users/someone/1001",
+        "/us/album/aurora/%2FUsers%2Fsomeone",
+        "/us/album/aurora/~someone",
+        "/us/album/1001/Users/someone",
+        "/%2FUsers/album/aurora/1001",
+        "/us/%2FUsers%2Fsomeone/aurora/1001",
+        "/~someone/album/aurora/1001",
+        # more than one reading
+        "/us/album/./1001",
+        "/us/album/../1001",
+        "/us/album/%2E%2e/1001",
+        "/us/album//1001",
+        "/us/album/aurora/1001/",
+        "//us/album/aurora/1001",
+        "/us/album/aurora%2/1001",
+        "/us/album/aurora%/1001",
+        "/us/album/aurora%zz/1001",
+        "/us/album/caf%E9/1001",
+        "/us/album/aurora%00/1001",
+        "/us/album/aurora%0A/1001",
+        "/us/album/aurora%E2%80%AE/1001",
+        "/us/%61lbum/aurora/1001",
+        "/us/album/aurora/%31001",
+        # not a catalog entry
+        "/",
+        "/us/browse",
+        "/us/album/aurora",
+        "/us/album/aurora/pl.4001",
+        "/us/playlist/aurora/1001",
+        "/album/aurora/1001",
+    ],
+)
+def test_a_link_with_another_path_is_left_out(host: str, path: str) -> None:
+    url = f"https://{host}{path}"
+    assert safe_output._link(url) == (None, False)
+    call = Call("catalog", "song_details", 1)
+    items = _serve({"name": "A", "id": "1001", "url": url}, call=call)["data"]["items"]
+    assert items == [{"name": "A", "id": "1001"}]
 
 
 @pytest.mark.parametrize(

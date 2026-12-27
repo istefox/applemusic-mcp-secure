@@ -1169,6 +1169,40 @@ def test_a_catalog_link_is_sent_only_if_it_is_clean(
     assert row.get("url") == (None if hidden else link)
 
 
+@pytest.mark.parametrize("host", ["music.apple.com", "geo.music.apple.com"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/us/song/%2FUsers%2Fsomeone/1001",
+        "/us/song/%252FUsers%252Fsomeone/1001",
+        "/us/song/~someone/1001",
+        "/us/song/file%3A/1001",
+        "/us/Users/someone/1001",
+        "/us/song/aurora/%2FUsers%2Fsomeone",
+    ],
+)
+def test_only_the_link_is_left_out_for_a_local_place(
+    host: str, path: str, twin: Callable[[str, int], _TwinMusic], wire: Wire
+) -> None:
+    twin("api", 1)
+    good = f"https://{host}/fr/song/caf%C3%A9/1001"
+
+    def row_for(url: str) -> dict[str, Any]:
+        song = _twin_song(1)
+        song["attributes"]["url"] = url
+        wire.body = {"data": [song]}
+        answer = _call("catalog", action="song_details", song_id="1001")
+        assert "someone" not in answer
+        [row] = _envelope(answer)["data"]["items"]
+        return dict(row)
+
+    held = row_for(f"https://{host}{path}")
+    assert "url" not in held
+    assert held["name"] == "Aurora Line"
+    # The next answer is whole, and differs in the link only.
+    assert row_for(good) == {**held, "url": good}
+
+
 # -- bounds --------------------------------------------------------------------
 
 

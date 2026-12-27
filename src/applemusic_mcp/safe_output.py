@@ -298,7 +298,15 @@ _DATE_RE = re.compile(
 )
 _PRINTABLE_RE = re.compile(r"[!-~]+")  # ASCII, without spaces and controls
 _LINK_HOSTS = frozenset({"music.apple.com", "geo.music.apple.com"})
-_LINK_PATH_RE = re.compile(r"/[A-Za-z0-9%._~/-]*")
+# /<storefront>/<kind>/<title, may be missing>/<identifier of that kind>. Only the title
+# can be encoded: in the other parts an escape has no use.
+_LINK_PATH_RE = re.compile(
+    r"/[a-z]{2}/(?:"
+    r"(?:album|artist|music-video|song)/(?:(?P<title>[A-Za-z0-9%._~-]+)/)?(?P<id>[0-9]+)"
+    r"|playlist/(?:(?P<list_title>[A-Za-z0-9%._~-]+)/)?(?P<list_id>pl\.[A-Za-z0-9_-]+)"
+    r"|station/(?:(?P<radio_title>[A-Za-z0-9%._~-]+)/)?(?P<radio_id>ra\.[A-Za-z0-9_-]+)"
+    r")"
+)
 _RATINGS = MappingProxyType(
     {"yes": "yes", "no": "no", "unknown": "unknown", True: "yes", False: "no"}
 )
@@ -443,6 +451,42 @@ def _identifier(value: Any) -> tuple[Optional[str], bool]:
     return (plain, False) if _ID_RE.fullmatch(plain) else (None, False)
 
 
+def _is_catalog_path(path: str) -> bool:
+    """Check the shape of a catalog path, and that its title names no local place.
+
+    The title is checked on a decoded copy, alone and next to the identifier: a local
+    path can begin in one part and end in the other.
+
+    Args:
+        path: The path of a link, as it came.
+
+    Returns:
+        Whether the link can be sent.
+    """
+    found = _LINK_PATH_RE.fullmatch(path)
+    if found is None:
+        return False
+    parts = found.groupdict()
+    title = parts["title"] or parts["list_title"] or parts["radio_title"]
+    if title is None:
+        return True
+    try:
+        text = unquote(title, errors="strict")
+    except UnicodeDecodeError:
+        return False
+    if clean(text) != unicodedata.normalize("NFC", text):
+        return False
+    plain = unicodedata.normalize("NFKC", text)
+    # A title is encoded once. What can be decoded again, or is a broken escape, has more
+    # than one reading.
+    if re.search(r"%(?![0-9A-Fa-f]{2})", title) or html.unescape(unquote(plain)) != plain:
+        return False
+    if plain in (".", "..") or "/" in plain or "\\" in plain:
+        return False  # it would add a part to the path, or take one away
+    identifier = parts["id"] or parts["list_id"] or parts["radio_id"]
+    return not (without_paths(text)[1] or without_paths(f"{text}/{identifier}")[1])
+
+
 def _link(value: Any) -> tuple[Optional[str], bool]:
     if not isinstance(value, str):
         raise OutputRefused("a link holds another type")
@@ -463,8 +507,7 @@ def _link(value: Any) -> tuple[Optional[str], bool]:
         and port is None
         and "?" not in value
         and "#" not in value
-        and _LINK_PATH_RE.fullmatch(parts.path) is not None
-        and not without_paths(parts.path.rpartition("/")[2])[1]
+        and _is_catalog_path(parts.path)
     )
     return (value, False) if valid else (None, False)
 
