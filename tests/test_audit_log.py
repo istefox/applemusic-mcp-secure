@@ -10,6 +10,9 @@ import pytest
 
 from applemusic_mcp import audit_log
 
+# Taken at import, before the shared fixture replaces it.
+_REAL_GET_PATH = audit_log.get_audit_log_path
+
 
 def _recent() -> str:
     """A timestamp inside the retention period; rows without one are not kept."""
@@ -303,3 +306,29 @@ class TestGetAuditLogPath:
                 result = log_dir / "audit_log.jsonl"
 
         assert result.parent.exists()
+
+
+class TestPathOverrideIsUndone:
+    """A getter replaced during one test must not reach the next one.
+
+    The two tests run in this order: the first replaces the getter on top of the
+    shared fixture, the second looks at what is left once both are undone.
+    """
+
+    def test_override_on_top_of_shared_fixture(self, tmp_path, monkeypatch):
+        """Should use the test's own path while the test runs."""
+        own_path = tmp_path / "own.jsonl"
+        monkeypatch.setattr(audit_log, "get_audit_log_path", lambda: own_path)
+
+        assert audit_log.get_audit_log_path() == own_path
+
+    class TestAfterwards:
+        """Runs without the shared fixture, which would hide a leftover path."""
+
+        @pytest.fixture(autouse=True)
+        def mock_audit_log_for_all_tests(self):
+            """Replace the shared fixture and leave the getter untouched."""
+
+        def test_original_getter_is_back(self):
+            """Should find the module's own function, not a leftover mock."""
+            assert audit_log.get_audit_log_path is _REAL_GET_PATH

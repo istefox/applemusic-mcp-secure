@@ -1,6 +1,6 @@
 """Full line-coverage tests for applemusic_mcp.audit_log.
 
-Filesystem is redirected via Path.home monkeypatch (or by patching
+Filesystem is redirected via APPLEMUSIC_MCP_HOME (or by patching
 get_audit_log_path per-test) so nothing touches the real cache dir.
 """
 
@@ -10,6 +10,9 @@ from datetime import datetime, timezone
 import pytest
 
 from applemusic_mcp import audit_log
+
+# Taken at import, before any fixture replaces it.
+_REAL_GET_PATH = audit_log.get_audit_log_path
 
 
 def _row(action: str) -> str:
@@ -22,11 +25,16 @@ def _row(action: str) -> str:
 def mock_audit_log_for_all_tests(tmp_path, monkeypatch):
     """Override the conftest autouse fixture.
 
-    Instead of patching get_audit_log_path to a constant, redirect
-    Path.home() so the *real* get_audit_log_path body runs against tmp_path.
+    Instead of patching get_audit_log_path to a constant, install the *real*
+    function and point its root at tmp_path, so its body runs in every test.
+    APPLEMUSIC_MCP_HOME must be set here: conftest sets it for the whole session
+    and it wins over Path.home(). APPLEMUSIC_CACHE_DIR would win over both.
     Individual tests may re-patch get_audit_log_path for error injection.
     """
     monkeypatch.setattr(audit_log.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path))
+    monkeypatch.delenv("APPLEMUSIC_CACHE_DIR", raising=False)
+    monkeypatch.setattr(audit_log, "get_audit_log_path", _REAL_GET_PATH)
     return tmp_path / ".cache" / "applemusic-mcp" / "audit_log.jsonl"
 
 
@@ -35,6 +43,13 @@ def test_get_audit_log_path_creates_dir(tmp_path, monkeypatch):
     path = audit_log.get_audit_log_path()
     assert path == tmp_path / ".cache" / "applemusic-mcp" / "audit_log.jsonl"
     assert path.parent.is_dir()
+
+
+def test_log_action_writes_below_this_tests_directory(mock_audit_log_for_all_tests):
+    # Through the real getter: a path from the session or another test fails here.
+    assert not mock_audit_log_for_all_tests.exists()
+    audit_log.log_action("rating", {"track": "x"})
+    assert mock_audit_log_for_all_tests.is_file()
 
 
 def test_log_action_writes_entry_with_undo_info(monkeypatch):
