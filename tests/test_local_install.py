@@ -438,6 +438,156 @@ def test_an_interrupted_switch_goes_back(
     assert machine.state() == before
 
 
+def _breaks_at(line: str, error: BaseException) -> Callable[[str], None]:
+    def say(text: str) -> None:
+        if text.startswith(line):
+            raise error
+
+    return say
+
+
+ENDINGS = [BrokenPipeError(), KeyboardInterrupt()]
+
+
+@pytest.mark.parametrize("error", ENDINGS)
+@pytest.mark.parametrize("line", ["Stored credentials moved:", "Installed ", "Launcher:"])
+def test_an_error_after_another_python_took_over_keeps_the_new_version(
+    repo: Repo, machine: Machine, line: str, error: BaseException
+) -> None:
+    machine.install(repo.release())
+    first = machine.installation.current()
+    repo.pins["python"]["sha256"] = "1" * 64
+    release = repo.release()
+    with pytest.raises(type(error)):
+        il.install(
+            machine.installation, release, machine.root, update=True, say=_breaks_at(line, error)
+        )
+    active = machine.installation.current()
+    assert active.runtime != first.runtime and active.python.is_file()
+    assert len(machine.moved) == 1  # the credentials belong to the new Python, and stay there
+    assert not (machine.root / il.RECOVERY_NAME).exists()
+    il.verify(machine.installation, release, None)  # also the launcher and every file
+    machine.install(release)
+    assert [path.name for path in (machine.root / "runtimes").iterdir()] == [active.runtime.name]
+
+
+@pytest.mark.parametrize("error", ENDINGS)
+@pytest.mark.parametrize("line", ["Installed ", "Launcher:"])
+@pytest.mark.parametrize("first", [True, False])
+def test_an_error_after_the_switch_keeps_the_new_version(
+    repo: Repo, machine: Machine, line: str, error: BaseException, first: bool
+) -> None:
+    if not first:
+        machine.install(repo.release())
+        repo.write("src/applemusic_mcp/server.py", "x = 2\n")
+    release = repo.release()
+    with pytest.raises(type(error)):
+        il.install(
+            machine.installation, release, machine.root, update=False, say=_breaks_at(line, error)
+        )
+    il.verify(machine.installation, release, None)
+
+
+@pytest.mark.parametrize("error", ENDINGS)
+@pytest.mark.parametrize("line", ["Installing Python", "Building", "Moving the stored"])
+def test_an_error_before_the_switch_removes_the_new_version(
+    repo: Repo, machine: Machine, line: str, error: BaseException
+) -> None:
+    machine.install(repo.release())
+    before = machine.state()
+    repo.pins["python"]["sha256"] = "1" * 64
+    with pytest.raises(type(error)):
+        il.install(
+            machine.installation,
+            repo.release(),
+            machine.root,
+            update=True,
+            say=_breaks_at(line, error),
+        )
+    assert machine.state() == before and machine.moved == []
+
+
+def test_a_switch_that_cannot_be_undone_keeps_what_is_active(
+    repo: Repo, machine: Machine
+) -> None:
+    machine.install(repo.release())
+    repo.write("src/applemusic_mcp/server.py", "x = 2\n")
+    release = repo.release()
+    real, calls = il.Installation.activate, []
+
+    def interrupted(self: Any, name: str) -> None:
+        calls.append(name)
+        if len(calls) == 1:
+            real(self, name)
+        raise KeyboardInterrupt
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(il.Installation, "activate", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            machine.install(release)
+    assert len(calls) == 2 and machine.active() == calls[0]
+    il.verify(machine.installation, release, None)
+
+
+@pytest.mark.parametrize("active", ["new", "old", "unreadable"])
+def test_an_unfinished_hand_over_keeps_both_versions(
+    repo: Repo, machine: Machine, active: str
+) -> None:
+    machine.install(repo.release())
+    old = machine.installation.current()
+    repo.pins["python"]["sha256"] = "1" * 64
+
+    def move(old: list[str], new: list[str], **options: Any) -> int:
+        options["before_change"]()
+        if active == "new":
+            options["activate"]()
+        if active == "unreadable":
+            (machine.root / "current").chmod(0o666)
+        raise KeyboardInterrupt
+
+    machine.move = move
+    with pytest.raises(KeyboardInterrupt):
+        machine.install(repo.release(), update=True)
+    assert (machine.root / il.RECOVERY_NAME).exists() and old.python.is_file()
+    for name in ("generations", "runtimes"):
+        assert len(list((machine.root / name).iterdir())) == 2
+
+
+@pytest.mark.parametrize(
+    "damage, kept",
+    [
+        (lambda path: None, True),
+        (lambda path: path.write_text("0" * 12 + "-" + "0" * 8), False),
+        (lambda path: path.chmod(0o666), True),
+        (lambda path: path.unlink(), False),
+    ],
+)
+def test_a_version_counts_as_active_unless_that_is_ruled_out(
+    repo: Repo, machine: Machine, damage: Callable[[Path], object], kept: bool
+) -> None:
+    machine.install(repo.release())
+    name = machine.active()
+    damage(machine.root / "current")
+    assert machine.installation.may_select([name]) is kept
+
+
+def test_a_closed_output_does_not_stop_the_command(
+    repo: Repo, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Closed:
+        def write(self, text: str) -> int:
+            raise BrokenPipeError
+
+        def flush(self) -> None:
+            raise BrokenPipeError
+
+    release = repo.release()
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "stdout", Closed())
+        il.install(machine.installation, release, machine.root, update=False)
+    il.verify(machine.installation, release, None)
+
+
 def test_the_same_python_stays_and_so_does_one_version_to_go_back_to(
     repo: Repo, machine: Machine
 ) -> None:
@@ -817,6 +967,55 @@ def test_stage_downloads_only_what_is_missing_and_keeps_nothing_wrong(
     (target / "uv.tar.gz").write_text("changed")
     with pytest.raises(il.InstallError):
         il.stage(release, target)
+
+
+@pytest.mark.parametrize("leftover", [False, True])
+@pytest.mark.parametrize(
+    "content, message", [(None, "uv.tar.gz was not downloaded"), (b"x", "not the pinned file")]
+)
+def test_stage_tells_a_missing_download_from_a_wrong_one(
+    repo: Repo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    content: Any,
+    message: str,
+    leftover: bool,
+) -> None:
+    good = (_staging(repo, tmp_path) / "uv.tar.gz").read_bytes()
+    target = tmp_path / "target"
+    if leftover:  # it must not count as the new download, not even with the right content
+        target.mkdir(mode=0o700)
+        (target / "uv.tar.gz.part").write_bytes(good)
+
+    def curl(command: list[str], env: dict[str, str]) -> str:
+        if content is not None:
+            Path(command[command.index("--output") + 1]).write_bytes(content)
+        return ""  # exit code 0 in both cases
+
+    monkeypatch.setattr(il, "run", curl)
+    with pytest.raises(il.InstallError, match=message):
+        il.stage(types.SimpleNamespace(pins=repo.pins), target)
+    assert [path for path in target.rglob("*") if path.is_file()] == []
+
+
+def test_a_wrong_download_is_reported_even_if_it_cannot_be_removed(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _staging(repo, tmp_path)
+    target = tmp_path / "target"
+
+    def curl(command: list[str], env: dict[str, str]) -> str:
+        Path(command[command.index("--output") + 1]).write_bytes(b"x")
+        target.chmod(0o500)
+        return ""
+
+    monkeypatch.setattr(il, "run", curl)
+    try:
+        with pytest.raises(il.InstallError, match="not the pinned file"):
+            il.stage(types.SimpleNamespace(pins=repo.pins), target)
+    finally:
+        target.chmod(0o700)
+    assert not (target / "uv.tar.gz").exists()
 
 
 def test_a_tool_that_fails_shows_why(tmp_path: Path) -> None:

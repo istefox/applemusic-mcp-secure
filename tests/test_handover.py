@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -255,6 +256,78 @@ def test_a_keychain_that_stays_locked_asks_for_recovery(move: Move) -> None:
     with pytest.raises(_handover.RecoveryRequired):
         move.run()
     assert cs.USER_TOKEN in move.items
+
+
+def _outcome(move: Move) -> Any:
+    """What a move returns or raises. A Ctrl-C that gets out must not end the test run."""
+    try:
+        return move.run()
+    except BaseException as error:
+        return type(error)
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError(), KeyboardInterrupt()])
+def test_the_items_go_back_whatever_happens_to_the_message(
+    move: Move, error: BaseException
+) -> None:
+    before = move.fill(*BOTH)
+
+    def lock() -> None:
+        move.old.is_unlocked = move.new.is_unlocked = False
+        raise RuntimeError("no launch")
+
+    def notify(text: str) -> None:
+        if "Unlock" in text:
+            move.old.is_unlocked = move.new.is_unlocked = True
+            raise error
+
+    move.activate = lock
+    move.events = Events(notify)
+    assert _outcome(move) is _handover.HandOverFailed
+    assert move.items == before and set(move.owners.values()) == {"old"}
+
+
+def test_an_interrupted_wait_for_the_keychain_goes_on(
+    move: Move, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = move.fill(*BOTH)
+    interrupted = []
+
+    def lock() -> None:
+        move.old.is_unlocked = move.new.is_unlocked = False
+        raise RuntimeError("no launch")
+
+    def sleep(seconds: float) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            return time.sleep(seconds)  # a worker's own wait
+        interrupted.append(seconds)
+        move.old.is_unlocked = move.new.is_unlocked = True
+        raise KeyboardInterrupt
+
+    move.activate = lock
+    clock = types.SimpleNamespace(monotonic=time.monotonic, sleep=sleep)
+    monkeypatch.setattr(_handover, "time", clock)
+    assert _outcome(move) is _handover.HandOverFailed
+    assert interrupted
+    assert move.items == before and set(move.owners.values()) == {"old"}
+
+
+def test_an_interruption_after_a_finished_move_changes_nothing(
+    move: Move, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = move.fill(*BOTH)
+    real, waits = ThreadWorker.wait, []
+
+    def wait(self: ThreadWorker, timeout: Optional[float] = None) -> None:
+        waits.append(self.role)
+        if len(waits) == 2:  # the first one has ended, the second one not yet
+            raise KeyboardInterrupt
+        real(self, timeout)
+
+    monkeypatch.setattr(ThreadWorker, "wait", wait)
+    assert _outcome(move) == 2
+    assert waits == ["old", "new", "new"]
+    assert move.items == before and set(move.owners.values()) == {"new"}
 
 
 def test_a_foreign_item_stops_it_before_any_change(move: Move) -> None:

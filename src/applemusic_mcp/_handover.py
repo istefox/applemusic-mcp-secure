@@ -353,7 +353,8 @@ class Worker:
             try:
                 self.order("bye")
                 self._process.wait(timeout=REPLY_WAIT)
-            except (_WorkerError, subprocess.TimeoutExpired):
+            except (_WorkerError, subprocess.TimeoutExpired, KeyboardInterrupt):
+                # Ctrl-C here is too late to undo a finished move, so it only ends the wait.
                 self.stop()
         self.alive = False
         for pipe in (self._process.stdin, self._process.stdout):
@@ -464,17 +465,29 @@ def _insist(worker: Any, step: str, kind: str, notify: Callable[[str], None]) ->
     told = False
     while True:
         try:
-            worker.ask(step, kind)
-            return True
-        except _WorkerError as error:
-            if error.name != "StoreLocked" or time.monotonic() >= deadline:
-                return False
+            try:
+                worker.ask(step, kind)
+                return True
+            except _WorkerError as error:
+                if error.name != "StoreLocked" or time.monotonic() >= deadline:
+                    return False
+            if not told:
+                told = True
+                _notify_safely(
+                    notify,
+                    "Unlock the login keychain now, so that the credentials can be put back.",
+                )
+            time.sleep(_UNLOCK_POLL)
         except KeyboardInterrupt:
             continue  # stopping here would lose what is in memory; every step can be repeated
-        if not told:
-            notify("Unlock the login keychain now, so that the credentials can be put back.")
-            told = True
-        time.sleep(_UNLOCK_POLL)
+
+
+def _notify_safely(notify: Callable[[str], None], text: str) -> None:
+    """Show a line if somebody still reads the output. The items must go back anyway."""
+    try:
+        notify(text)
+    except OSError:
+        pass
 
 
 if __name__ == "__main__":

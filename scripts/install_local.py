@@ -41,7 +41,7 @@ import tarfile
 import threading
 import types
 import zipfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, NoReturn, Optional, Sequence
@@ -768,6 +768,14 @@ class Installation:
             return None
         return self.load(read_file(self.root / CURRENT_NAME).decode("ascii", "replace").strip())
 
+    def may_select(self, names: Sequence[str]) -> bool:
+        """Whether one of these generations is active, or that can't be ruled out."""
+        path = self.root / CURRENT_NAME
+        try:
+            return read_file(path).decode("ascii", "replace").strip() in names
+        except (InstallError, OSError):
+            return os.path.lexists(path)
+
     def load(self, name: str) -> Generation:
         """Read the receipts of a generation, without checking its files."""
         if not _GENERATION.fullmatch(name):
@@ -959,13 +967,21 @@ def load_handover(release: Release) -> types.ModuleType:
     return module
 
 
+def _tell(text: str) -> None:
+    # The output can close at any time. That is no reason to stop or undo a change.
+    try:
+        print(text)
+    except OSError:
+        pass
+
+
 def install(
     installation: Installation,
     release: Release,
     staging: Path,
     *,
     update: bool,
-    say: Callable[[str], None] = print,
+    say: Callable[[str], None] = _tell,
 ) -> None:
     """Build a version and make it the active one.
 
@@ -979,6 +995,8 @@ def install(
     Raises:
         InstallError: It failed and the version from before is still active.
         CleanupIncomplete: The new version is active.
+        BaseException: Whatever ``say`` raises, or Ctrl-C. The active version, old or new,
+            is complete.
     """
     installation.prepare()
     with installation.lock(exclusive=True) as lock:
@@ -1040,8 +1058,11 @@ def install(
             else:
                 _hand_over(installation, release, previous, new, switch, switch_back, say)
         except BaseException:
-            # After an uncertain hand-over both versions must stay.
-            if not os.path.lexists(installation.root / RECOVERY_NAME):
+            # Only what is certainly not in use goes. The error can also come after the
+            # switch: ``current`` decides, not how far this function got. After an
+            # uncertain hand-over both versions must stay.
+            uncertain = os.path.lexists(installation.root / RECOVERY_NAME)
+            if not uncertain and not installation.may_select([path.name for path in built]):
                 for path in reversed(built):
                     shutil.rmtree(path, ignore_errors=True)
             raise
@@ -1113,6 +1134,7 @@ def stage(release: Release, folder: Path) -> None:
             continue
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         part = target.with_name(target.name + ".part")
+        part.unlink(missing_ok=True)  # of a run that was stopped
         run(
             [
                 *(CURL, "--disable", "--fail", "--silent", "--show-error", "--location"),
@@ -1122,10 +1144,17 @@ def stage(release: Release, folder: Path) -> None:
             ],
             clean_environment(),
         )
+        # Not left to the exit code: curl can end with 0 and no file.
+        if not part.is_file():
+            raise InstallError(
+                f"{target.name} was not downloaded, although curl reported success. Check "
+                "the network, then run stage again."
+            )
         try:
             read_staged(part, pin)
         except InstallError:
-            part.unlink()
+            with suppress(OSError):  # this error is the one to show
+                part.unlink()
             raise
         part.rename(target)
     print(f"Staged {len(staged_files(release.pins))} files in {folder}")
@@ -1250,7 +1279,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"install_local: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("install_local: interrupted. The version from before is active.", file=sys.stderr)
+        # It can arrive before or after the switch.
+        print(
+            "install_local: interrupted. No version is half installed. Run verify to see "
+            "whether the new one is active.",
+            file=sys.stderr,
+        )
         return 130
     return 0
 

@@ -43,7 +43,7 @@ The private Python gets an ad hoc signature with the identifier `io.github.istef
 
 Each version is built in a folder of its own, and one small file says which is active. A running server holds a lock that keeps an update out.
 
-macOS ties a keychain item to the program that saved it, so another Python can't read it. In that case the old and the new Python run side by side: the old one reads and deletes an item, the new one saves it and reads it back. The values pass through private pipes and are never written to a file, an argument or a log. If a step fails, everything goes back. If that fails too, both versions are kept and the server doesn't start until the user has [recovered](../local-install.md#if-an-update-stops-halfway).
+macOS ties a keychain item to the program that saved it, so another Python can't read it. In that case the old and the new Python run side by side: the old one reads and deletes an item, the new one saves it and reads it back. The values pass through private pipes and are never written to a file, an argument or a log. If a step fails before the new version is active, everything goes back; once it is active, a later error or interruption leaves it in place. If going back fails too, both versions are kept and the server doesn't start until the user has [recovered](../local-install.md#if-an-update-stops-halfway).
 
 ## Publication (REQ-05, REQ-08)
 

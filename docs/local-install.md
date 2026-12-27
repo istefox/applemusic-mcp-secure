@@ -83,6 +83,8 @@ If the pinned Python is the same, only the application changes and the keychain 
 
 If the credentials can't be moved, they are put back and the old version stays active.
 
+If you press Ctrl-C or close the terminal, run `verify` with the new commit to see whether it is active. Before the switch everything is undone. After it the new version stays.
+
 ## If an update stops halfway
 
 The credentials could not all be put back, or the Mac lost power in the middle. The file `recovery-required.json` in the installation folder says so. Until it is gone, the server and its commands don't start, and nothing can be installed. No credential is written in it.
@@ -101,6 +103,7 @@ To start over instead, [remove the installation](#remove-it) and install again.
 |---|---|
 | Exit code 3, "these old folders are still there" | The new version is active. Delete the listed folders by hand |
 | "The server is running, or another install is" | Quit the clients, then try again |
+| "was not downloaded" | Check the network and run `stage` again. Nothing was kept from that file |
 | "is not the pinned file" | Delete that file from the staging folder and run `stage` again. If it happens again, don't install: the download isn't what was reviewed |
 | "The installation is damaged" | Run `verify` to see what differs. Then move the installation folder away and install again |
 
