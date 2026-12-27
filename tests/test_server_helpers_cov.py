@@ -639,8 +639,8 @@ class TestReadExport:
     def test_reads_file(self, tmp_path, monkeypatch):
         cache = self._cache(tmp_path)
         monkeypatch.setattr(server, "get_cache_dir", lambda: cache)
-        (cache / "myfile.csv").write_text("hello,world")
-        out = server.read_export("myfile.csv")
+        (cache / "songs_20240101_120000.csv").write_text("hello,world")
+        out = server.read_export("songs_20240101_120000.csv")
         assert "hello" in out
 
 
@@ -2219,23 +2219,34 @@ class TestBrowserPlay:
 
 
 class TestReadExportPathTraversal:
-    """server.py:840 — is_relative_to guard.
-
-    UNREACHABLE: server.py:840 — `file_path = cache_dir / filename` always starts
-    with cache_dir so `is_relative_to` uses string prefix comparison and always
-    returns True even for `..` traversal (Python does not resolve `..` in
-    is_relative_to). The guard can only fire if file_path is somehow built
-    outside cache_dir, which the current code never does.
-    """
+    """The name comes from the client: it can only pick an export file."""
 
     def test_path_in_cache_reads_normally(self, tmp_path, monkeypatch):
         """Control test — valid filename inside cache dir returns content."""
         cache = tmp_path / "cache"
         cache.mkdir()
-        (cache / "data.csv").write_text("name,id")
+        (cache / "data_1.csv").write_text("name,id")
         monkeypatch.setattr(server, "get_cache_dir", lambda: cache)
-        out = server.read_export("data.csv")
+        out = server.read_export("data_1.csv")
         assert "name" in out
+
+    @pytest.mark.parametrize("name", ["../secret_1.csv", "/etc/hosts", "link_1.csv", "sub/a_1.csv"])
+    def test_a_path_outside_the_cache_is_refused(self, tmp_path, monkeypatch, name):
+        cache = tmp_path / "cache"
+        cache.mkdir()
+        (tmp_path / "secret_1.csv").write_text("sentinel")
+        (cache / "link_1.csv").symlink_to(tmp_path / "secret_1.csv")
+        monkeypatch.setattr(server, "get_cache_dir", lambda: cache)
+        assert server.read_export(name) == "Invalid path"
+
+    @pytest.mark.parametrize("name", ["cache.json", "audit_log.jsonl", "track_cache.json"])
+    def test_the_other_cache_files_are_not_exports(self, tmp_path, monkeypatch, name):
+        cache = tmp_path / "cache"
+        cache.mkdir()
+        (cache / name).write_text("sentinel")
+        monkeypatch.setattr(server, "get_cache_dir", lambda: cache)
+        assert server.read_export(name) == "Invalid path"
+        assert name not in server.list_exports()
 
 
 class TestGetTokenExpirationWarningAutoRenew:

@@ -276,7 +276,7 @@ class TestClearAuditLog:
         bad_path.write_text('{"test": true}')
 
         with patch.object(audit_log, "get_audit_log_path", return_value=bad_path):
-            with patch.object(Path, "unlink", side_effect=PermissionError("denied")):
+            with patch("os.unlink", side_effect=PermissionError("denied")):
                 result = audit_log.clear_audit_log()
 
         assert result is False

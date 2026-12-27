@@ -4,7 +4,7 @@ import json
 import os
 import time
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -71,15 +71,25 @@ class TestLoadConfig:
 class TestGetPrivateKeyPath:
     """Tests for get_private_key_path function."""
 
-    def test_resolves_path_with_tilde(self, mock_config_dir):
+    def test_resolves_path_with_tilde(self, mock_config_dir, tmp_path, monkeypatch):
         """Should expand ~ in path."""
-        config = {"private_key_path": "~/test/key.p8"}
+        monkeypatch.setenv("HOME", str(tmp_path))
+        (mock_config_dir / "key.p8").write_text("not a key")
+        config = {"private_key_path": "~/.config/applemusic-mcp/key.p8"}
 
-        with patch.object(Path, "exists", return_value=True):
-            result = auth.get_private_key_path(config)
+        result = auth.get_private_key_path(config)
 
         assert "~" not in str(result)
         assert result.is_absolute()
+        assert result == mock_config_dir / "key.p8"
+
+    def test_a_key_outside_the_config_folder_is_not_opened(self, mock_config_dir, tmp_path):
+        """The server reads nothing outside its own folders, a key included."""
+        outside = tmp_path / "key.p8"
+        outside.write_text("not a key")
+
+        with pytest.raises(FileNotFoundError, match="outside the applemusic-mcp config folder"):
+            auth.get_private_key_path({"private_key_path": str(outside)})
 
     def test_raises_when_key_missing(self, mock_config_dir):
         """Should raise FileNotFoundError when key doesn't exist."""

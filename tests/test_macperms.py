@@ -17,63 +17,52 @@ def test_off_macos_reports_nothing(monkeypatch):
     monkeypatch.setattr(macperms.sys, "platform", "linux")
     assert macperms.automation("com.apple.Music") is None
     assert macperms.accessibility() is None
-    assert macperms.report_lines(capabilities.parse(None, None), "your terminal") == []
+    assert macperms.report_lines(capabilities.resolve(), "your terminal") == []
 
 
-def _fake(monkeypatch, states, ax, macos="26.4"):
+def _macos(monkeypatch, macos="26.4"):
+    """Pretend to be on ``macos``, and fail on any attempt to look at a permission:
+    a look can start the app it is about, and a report must have no such effect."""
+
+    def looked(*args, **kwargs):
+        pytest.fail("the report looked at a permission")
+
     monkeypatch.setattr(macperms.sys, "platform", "darwin")
     monkeypatch.setattr(macperms.platform, "mac_ver", lambda: (macos, ("", "", ""), "arm64"))
-    monkeypatch.setattr(macperms, "automation", lambda bundle: states[bundle])
-    monkeypatch.setattr(macperms, "accessibility", lambda: ax)
+    for name in ("automation", "accessibility", "_start_hidden"):
+        monkeypatch.setattr(macperms, name, looked)
+    monkeypatch.setattr(macperms.subprocess, "run", looked)
 
 
-ALL_OK = {
-    "com.apple.Music": macperms.ALLOWED,
-    "com.apple.Safari": macperms.ALLOWED,
-    "com.apple.systemevents": macperms.ALLOWED,
-}
+def _level(web=False, ui=False):
+    return capabilities.Level("full", network=True, web=web, ui=ui, explicit=True)
 
 
-def test_music_level_checks_only_music(monkeypatch):
-    _fake(monkeypatch, ALL_OK, False)
-    lines = macperms.report_lines(capabilities.parse("music", None), "your terminal")
+@pytest.mark.parametrize("name", [None, "music", "api", "web", "full"])
+def test_every_level_needs_only_music(monkeypatch, name):
+    _macos(monkeypatch)
+    lines = macperms.report_lines(capabilities.resolve(name), "your terminal")
     assert lines == [
-        "macOS permissions (granted to your terminal):",
-        "  Automation > Music         allowed",
-        "      Used for: your library, playlists and playback in Music.app",
-    ]
-
-
-def test_web_level_adds_safari(monkeypatch):
-    _fake(monkeypatch, ALL_OK, False)
-    lines = macperms.report_lines(capabilities.parse("web", None), "your terminal")
-    assert "  Automation > Safari        allowed" in lines
-    assert "      Used for: signing in, and the Safari web player" in lines
-    assert not any("Accessibility" in line for line in lines)
-
-
-def test_a_read_only_server_reports_only_what_it_reads(monkeypatch):
-    _fake(monkeypatch, ALL_OK, False)
-    monkeypatch.setattr(macperms, "accessibility", lambda: pytest.fail("not needed to read"))
-    lines = macperms.report_lines(capabilities.parse(None, None), "your app", read_only=True)
-    assert lines == [
-        "macOS permissions (granted to your app):",
-        "  Automation > Music         allowed",
+        "macOS permissions (granted to your terminal, and shared with other programs it starts):",
+        "  Automation > Music         required, state unknown (macOS asks on first use)",
         "      Used for: reading your library, playlists and what is playing in Music.app",
-        "  Automation > Safari        allowed",
-        "      Used for: reading a Safari web player that is already open",
+        "      Setting: System Settings > Privacy & Security > Automation > your terminal > Music",
+        "  Accessibility              not required: UI control is disabled",
     ]
 
 
-def test_ui_scripting_adds_accessibility_and_system_events(monkeypatch):
-    _fake(monkeypatch, ALL_OK, False)
-    lines = macperms.report_lines(capabilities.parse(None, None), "your terminal")
-    i = lines.index("  Accessibility              not granted")
-    assert lines[i + 1].startswith("      Used for: playing catalog songs that aren't in your")
-    assert lines[i + 2] == (
-        "      Fix: System Settings > Privacy & Security > Accessibility > your terminal"
-    )
-    assert "  Automation > System Events allowed" in lines
+def test_the_web_route_adds_safari(monkeypatch):
+    _macos(monkeypatch)
+    lines = macperms.report_lines(_level(web=True), "your terminal")
+    assert "  Automation > Safari        required, state unknown" in lines
+    assert "  Accessibility              not required: UI control is disabled" in lines
+
+
+def test_ui_scripting_adds_accessibility(monkeypatch):
+    _macos(monkeypatch)
+    lines = macperms.report_lines(_level(ui=True), "your terminal")
+    assert "  Accessibility              required, state unknown" in lines
+    assert not any("Safari" in line for line in lines)
 
 
 @pytest.mark.parametrize(
@@ -89,63 +78,49 @@ def test_ui_scripting_adds_accessibility_and_system_events(monkeypatch):
     ],
 )
 def test_ui_permission_uses_the_name_this_macos_shows(monkeypatch, macos, pane):
-    _fake(monkeypatch, ALL_OK, False, macos)
+    _macos(monkeypatch, macos)
     assert macperms.ui_permission() == pane
-    lines = macperms.report_lines(capabilities.parse(None, None), "your terminal")
-    assert any(line.startswith(f"  {pane}") and line.endswith(" not granted") for line in lines)
-    assert f"      Fix: System Settings > Privacy & Security > {pane} > your terminal" in lines
+    for ui, state in ((True, "required, state unknown"), (False, "not required")):
+        lines = macperms.report_lines(_level(ui=ui), "your terminal")
+        assert any(line.startswith(f"  {pane} ") and state in line for line in lines)
 
 
-def test_system_events_not_running_is_started_then_checked(monkeypatch):
-    states = iter([macperms.NOT_RUNNING, macperms.ALLOWED])
-    started = []
-    monkeypatch.setattr(macperms.sys, "platform", "darwin")
+def test_system_events_is_never_started(monkeypatch):
+    # The report used to start it, to be able to read its state.
+    _macos(monkeypatch)
+    for level in (capabilities.resolve(), _level(web=True, ui=True)):
+        lines = macperms.report_lines(level, "your terminal")
+        assert not any("System Events" in line for line in lines)
+
+
+def test_starting_an_app_is_refused(monkeypatch, production_level):
+    production_level()
     monkeypatch.setattr(
-        macperms,
-        "automation",
-        lambda b: next(states) if b == "com.apple.systemevents" else macperms.ALLOWED,
+        macperms.subprocess, "run", lambda *a, **k: pytest.fail("started a program")
     )
-    monkeypatch.setattr(macperms, "accessibility", lambda: True)
-    monkeypatch.setattr(macperms, "_start_hidden", lambda b: started.append(b))
-    monkeypatch.setattr(macperms.time, "sleep", lambda s: None)
-    lines = macperms.report_lines(capabilities.parse(None, None), "your terminal")
-    assert started == ["com.apple.systemevents"]
-    assert "  Automation > System Events allowed" in lines
+    with pytest.raises(capabilities.CapabilityDenied, match="Accessibility capability"):
+        macperms._start_hidden("com.apple.systemevents")
 
 
-def test_denied_gives_the_fix_and_the_reset(monkeypatch):
-    _fake(monkeypatch, dict(ALL_OK, **{"com.apple.Music": macperms.DENIED}), True)
-    lines = macperms.report_lines(capabilities.parse("music", None), "your terminal")
-    assert lines[1:] == [
-        "  Automation > Music         denied",
-        "      Used for: your library, playlists and playback in Music.app",
-        "      Fix: System Settings > Privacy & Security > Automation > your terminal > Music",
-        "      Not listed? `tccutil reset AppleEvents <the app's bundle id>`, then you're asked again",
-    ]
-
-
-def test_not_asked_and_not_running(monkeypatch):
-    _fake(monkeypatch, dict(ALL_OK, **{"com.apple.Music": macperms.NOT_ASKED}), True)
-    lines = macperms.report_lines(capabilities.parse("music", None), "your terminal")
-    assert lines[1] == "  Automation > Music         not asked yet (macOS asks on first use)"
-    _fake(monkeypatch, dict(ALL_OK, **{"com.apple.Music": macperms.NOT_RUNNING}), True)
-    lines = macperms.report_lines(capabilities.parse("music", None), "your terminal")
-    assert lines[1] == "  Automation > Music         not checked (open Music and run this again)"
+@pytest.mark.parametrize(
+    "state", [macperms.ALLOWED, macperms.DENIED, macperms.NOT_ASKED, macperms.NOT_RUNNING]
+)
+def test_the_report_never_claims_a_state(monkeypatch, state):
+    # Whatever the state is, the answer would hold for one launching app only.
+    _macos(monkeypatch)
+    monkeypatch.setattr(macperms, "automation", lambda bundle: state)
+    text = "\n".join(macperms.report_lines(capabilities.resolve("music"), "your terminal"))
+    assert "state unknown" in text
+    for claim in ("allowed", "denied", "not asked", "not checked", "tccutil"):
+        assert claim not in text
 
 
 def test_cli_status_prints_the_permissions_for_the_terminal(monkeypatch, tmp_path, capsys):
-    import sys
     import types
 
     from applemusic_mcp import cli
 
     monkeypatch.setattr(cli, "get_config_dir", lambda: tmp_path)
-    monkeypatch.setitem(
-        sys.modules,
-        "applemusic_mcp.auth",
-        types.SimpleNamespace(developer_token_info=lambda: None, has_user_token=lambda: False),
-    )
-    monkeypatch.setattr(cli, "get_developer_token", lambda: None)
     calls = []
     monkeypatch.setattr(
         macperms, "report_lines", lambda level, who: calls.append(who) or ["PERMS LINE"]
@@ -167,3 +142,15 @@ def test_config_status_shows_the_mcp_clients_permissions(monkeypatch):
     assert calls == ["your MCP client app"]
     assert "\nPERMS LINE\n" in out
 
+
+def test_the_served_status_shows_the_mcp_clients_permissions(monkeypatch, production_level):
+    from applemusic_mcp import server
+
+    production_level()
+    calls = []
+    monkeypatch.setattr(
+        macperms, "report_lines", lambda level, who: calls.append(who) or ["PERMS LINE"]
+    )
+    out = server._registered_tools["config"][0](action="status")
+    assert calls == ["your MCP client app"]
+    assert out.endswith("\nPERMS LINE")

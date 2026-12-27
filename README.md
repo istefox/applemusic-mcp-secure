@@ -15,36 +15,32 @@ MCP server for Apple Music. It gives any [MCP client](https://modelcontextprotoc
 
 ## Read-only in this fork
 
-In this fork the assistant can only read. It can list and search playlists, folders and the library, look things up in the catalog, see what is playing and the Up Next queue, and check the server's settings and sign-in state. Every other action is refused before anything runs, at every `--level` and whatever preferences are saved: editing playlists or the library, ratings, playback and queue control, exports, new snapshots, changing settings, signing in or out.
+In this fork the assistant can only read. It can list and search playlists, folders and the library, look things up in the catalog, see what is playing, and check the server's settings. Every other action is refused before anything runs, at every `--level` and whatever preferences are saved: editing playlists or the library, ratings, playback and queue control, exports, new snapshots, changing settings, signing in or out.
 
-- The level still decides which services the reads may use. Catalog search needs `api` or higher; it no longer clicks in the Music app.
-- `queue` and `now_playing` can read Apple Music in Safari, only if a tab is already open and signed in. They never open one, and they don't read Chrome.
-- `queue` and `playback` are offered only on macOS, because everything they can read is there.
-- Signing in, signing out and resetting are done by you with the [CLI](#cli).
+- The server uses two routes only: Music.app on your Mac and, at level `api`, Apple's official services.
+- Safari, Chrome and clicking inside the Music app are disabled, and no setting turns them on. The Up Next queue could only be read in a browser, so `queue` is not offered.
+- Developer token setup, signing out and resetting are done by you with the [CLI](#cli).
 
-The rest of this page comes from the original project and also describes the actions that this fork refuses.
+The rest of this page comes from the original project and also describes the actions and routes that this fork refuses. Where the two differ, the sections on [levels](#choose-how-much-it-can-reach), [setup](#setup) and the [configuration page](docs/configuration.md) apply.
 
 ## Choose how much it can reach
 
-You decide what this server may touch, in your MCP client's config. The assistant can't change it, and tools that need more than you allowed aren't offered to it at all.
+You decide what this server may touch, in your MCP client's config, before it starts. The assistant can't change it, and tools that need more than you allowed aren't offered to it at all.
 
 | `--level` | It can reach | Good for |
 |---|---|---|
-| `music` | Only the Music app on your Mac. No network, no browser. | Your library, playlists, playback, ratings, AirPlay |
-| `api` | + Apple's music service over the internet | Searching and adding from the full catalog, recommendations, Windows and Linux |
-| `web` | + a Safari or Chrome web player | The Up Next queue, and playback off the Mac |
-| `full` | Everything, including clicking inside the Music app | Every feature, nothing to decide |
-| `--allow-ui` (with any level) | + clicking inside the Music app (macOS Accessibility) | Playing catalog songs with no sign-in |
+| `music` (the default) | Only the Music app on your Mac. No network, no browser. | Reading your library, playlists, ratings, Replay playlists and what is playing |
+| `api` | + Apple's public search and official catalog over the internet | Searching the catalog, charts |
 
-Start with `music` and move up when you want a feature that needs more. Leaving `--level` off is the same as `full` for now, as before 0.21.
+The old levels `web` and `full` now mean `api`. `--allow-ui` stops the server at startup, because clicking inside apps is disabled. The [capability matrix](docs/configuration.md#capability-matrix) lists each access, why it exists and what it needs.
 
 For a Mac app with a guided setup instead of a terminal command, consider the community fork [secure-applemusic-mcp-for-osx](https://github.com/jaminben/secure-applemusic-mcp-for-osx).
 
 ## Features
 
-What each engine can do, and the level that turns it on. `✓` supported, `✗` not possible there, `—` not applicable.
+What each engine can do in the original project. This fork keeps the reads of the first column and the catalog reads of the second: library, recently played and recommendations through the API are disabled. `✓` supported, `✗` not possible there, `—` not applicable.
 
-|Capability|Music.app (macOS) · `music`|Apple Music API (any OS) · `api`|Web player (Safari / Chrome) · `web`|
+|Capability|Music.app (macOS) · `music`|Apple Music API (any OS) · `api`|Web player (Safari / Chrome) · disabled here|
 |---|:---:|:---:|:---:|
 |**Catalog search / browse**|✓|✓ (+ tokenless resolve)|—|
 |Recommendations / charts / suggestions|✗|✓|—|
@@ -75,11 +71,13 @@ What each engine can do, and the level that turns it on. `✓` supported, `✗` 
 |**Works with no Apple account**|✓|✗|✗|
 |**Cross-platform (Win/Linux)**|✗|✓|✓|
 
-Music.app's catalog search and catalog play click inside the app, so at a set level they also need `--allow-ui`. Playback and the queue in a web player need a desktop session: Safari on a Mac (nothing to install) or Google Chrome elsewhere. How the engines are picked and overridden: [configuration](https://github.com/epheterson/applemusic-mcp/blob/main/docs/configuration.md).
+Music.app's catalog search and catalog play click inside the app, so this fork doesn't run them. Song search at `api` works without an account, through Apple's public iTunes Search. How the routes are picked: [configuration](docs/configuration.md).
 
 ## Setup
 
-**Requirements:** Python 3.10+, plus a Mac or an Apple Music subscription. On a Mac nothing else is needed. The Chrome web player (Windows, Linux, or opt-in on a Mac) needs [Google Chrome](https://www.google.com/chrome/).
+**Requirements:** Python 3.10+ and a Mac. On Linux only the catalog works, at level `api`; the server doesn't start on Windows in this fork. No browser is needed or started.
+
+> The commands below install the **original project's** package from PyPI, which has none of the limits described here. To run this fork, follow [install this fork's code](docs/fork.md#install-this-forks-code).
 
 **Claude Code**, one line:
 
@@ -87,7 +85,7 @@ Music.app's catalog search and catalog play click inside the app, so at a set le
 claude mcp add "Apple Music" -- uvx applemusic-mcp serve --level music
 ```
 
-Or as a **Claude Code plugin**, which adds a skill that teaches Claude the tools (it runs at the default level, `full`):
+Or as a **Claude Code plugin**, which adds a skill that teaches Claude the tools (it sets no level, and installs the original package):
 
 ```
 /plugin marketplace add epheterson/applemusic-mcp
@@ -98,7 +96,6 @@ Or as a **Claude Code plugin**, which adds a skill that teaches Claude the tools
 
 ```bash
 pipx install applemusic-mcp        # or: pip install applemusic-mcp
-playwright install chromium        # the Chrome web player: Windows/Linux, or a Mac with the [browser] extra
 ```
 
 ```json
@@ -112,20 +109,20 @@ playwright install chromium        # the Chrome web player: Windows/Linux, or a 
 }
 ```
 
-Change `music` to `api` or `web` to [unlock more](#choose-how-much-it-can-reach); on Windows or Linux start at `api`, since `music` needs a Mac. Config file locations, the Chrome web player on a Mac, and source installs: [configuration](https://github.com/epheterson/applemusic-mcp/blob/main/docs/configuration.md).
+Change `music` to `api` to [read the online catalog](#choose-how-much-it-can-reach). Off the Mac use `api`, since `music` needs Music.app. Config file locations, storage folders and source installs: [configuration](docs/configuration.md).
 
-Restart your client and try *"List my Apple Music playlists"* or *"Play my favorites."* On macOS the local library and playback work immediately. To add catalog music or run on any OS, sign in.
+Restart your client and try *"List my Apple Music playlists"* or *"What's playing?"* The first time it reads your library, macOS asks whether the app that runs the server may control Music. That is the only permission it needs.
 
 ### Sign in
 
-Needed for `api` and `web`. Your password never touches this tool, and sign-in persists.
+Not needed for Music.app or for song search. The rest of the official catalog needs your own Apple Developer token:
 
 ```bash
-applemusic-mcp login            # Mac: reads your signed-in Safari. Windows/Linux: opens Chrome
-applemusic-mcp status           # verify
+applemusic-mcp login --dev      # needs an Apple Developer membership
+applemusic-mcp status           # what is on, what is off and why
 ```
 
-On a Mac, sign in at [music.apple.com](https://music.apple.com) in Safari first and turn on Safari's **Develop → Allow JavaScript from Apple Events** once; `login` tells you exactly what's missing. For bulk work (playlist imports, library migrations), use your own Apple developer token to avoid the shared rate limit. Details, the Chrome and developer-token paths, and which API each write uses: [signing in](https://github.com/epheterson/applemusic-mcp/blob/main/docs/sign-in.md).
+Signing in through Safari or Chrome is disabled, and a user token saved by an earlier version is not used, so this version doesn't read your account data online. Details: [signing in](docs/sign-in.md).
 
 ## Tools
 
@@ -147,26 +144,19 @@ Batching, importing playlists, dry runs, export formats and storefronts: [usage 
 
 ```bash
 applemusic-mcp serve --level music   # run the MCP server (your client calls this)
-applemusic-mcp login                 # web sign-in (macOS: Safari; Windows/Linux: Chrome)
-applemusic-mcp login --chrome        # use the Chrome web player on a Mac
 applemusic-mcp login --dev           # your own Apple developer token (.p8)
-applemusic-mcp logout                # sign out (switch accounts)
-applemusic-mcp status                # sign-in, permission level, macOS permissions
+applemusic-mcp logout                # forget the saved user token
+applemusic-mcp status                # permission level, routes, macOS permissions needed
 applemusic-mcp reset --force         # wipe credentials (keeps your .p8 key file)
 applemusic-mcp reset --all --force   # full uninstall: also removes the .p8, profile, and cache (asks first)
 ```
 
 ## Good to know
 
-- **Playing catalog songs in Music.app needs `--allow-ui`, an unlocked screen and permission to click in other apps** (System Settings → Privacy & Security: Accessibility up to macOS 26, Device Control and Data Access on 27.0 to 27.2, System & App Protection Override from 27.3). It clicks Play inside the app. Songs already in your library don't need any of this. Or, at `--level web`, set `mode="safari"` to play in Safari instead.
-- **Safari playback needs one real click to start.** The first time you play in a freshly-opened or reloaded Safari tab, the browser requires a genuine click before it will start audio (a standard autoplay rule — we don't fake it). Click ▶ once in the Apple Music tab, then play/pause/next all work hands-free. If a play command reports the queue is ready but the track sits at 0:00, that's this — give the tab one click.
 - **Sorting a playlist makes a sorted copy by default.** `playlist(action="sort", playlist="Road Trip", sort_by="artist")` creates "Road Trip (sorted by artist)"; `action="tracks"` with `sort_by` just shows it sorted. `in_place=True` reorders the original instead: Apple can't reorder playlists, so it backs the playlist up, empties and refills it in order, then deletes the backup (kept if anything fails). Each song's date added becomes today, and the change syncs to your devices and anyone you share it with. Smart and Apple Music playlists sort only as a copy.
 - **Brand-new playlists take a moment** to be addable over the API (cloud propagation). Existing ones are immediate.
-- **Apple Music Replay works in every flow, with less detail in some.** Replay itself has to be on for your account ([music.apple.com/replay](https://music.apple.com/replay)).
-  - **Signed in** (`--level api` or higher): `library(action="replay")` reads every year and all-time straight from Apple, with play counts, minutes, and top albums and artists. `year="list"` shows each Replay playlist with its link and marks the ones in your library (JSON and CSV give `in_library` for each); `replay_action="add"` adds them (all, or one with `year=`).
-  - **Once added**, they work like your other playlists: `playback(action="play", playlist="Replay 2018")` plays one with no extra permissions, and, signed in, `playlist(action="move")` files it in a top-level folder through the API (Music.app scripting can't move them, so this needs `--level api` or higher; give the exact name).
-  - **Music.app only** (`--level music`, or not signed in): add the playlists yourself from **Replay: Your Top Music** on Music's Home page, and `library(action="replay")` reads them in rank order (top songs only, no play counts).
-- **If catalog actions start failing**, re-run `applemusic-mcp login`. A handful of user playlists silently revert AppleScript edits ([known Music.app bug](https://www.macscripter.net/t/add-current-track-from-apple-music-to-playlist/72058)); the server detects and surfaces the rollback.
+- **Apple Music Replay comes from your playlists.** Add them yourself from **Replay: Your Top Music** on Music's Home page, and `library(action="replay")` reads them in rank order: top songs only, no play counts, albums or artists, at every level.
+- A handful of user playlists silently revert AppleScript edits ([known Music.app bug](https://www.macscripter.net/t/add-current-track-from-apple-music-to-playlist/72058)); the server detects and surfaces the rollback.
 
 ## Star History
 

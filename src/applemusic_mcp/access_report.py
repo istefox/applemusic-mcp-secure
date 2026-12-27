@@ -1,0 +1,115 @@
+"""What this server may reach right now, as text for ``status`` (ADR 0003).
+
+The command line and the ``config`` tool print the same report. It is built from
+the startup settings and this server's own files only: it opens no app, sends no
+request, and asks macOS nothing. So it states what is required and never claims a
+permission is granted.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from . import auth, capabilities, macperms, redaction
+from .capabilities import Level
+
+# What each credential tier of ADR 0001 stands for.
+_TIERS: Final = (
+    "no usable Apple developer credential",
+    "Apple developer credential",
+    "Apple developer credential and Music User Token",
+)
+
+# Off at every level: these change something, or belong to a route that is off.
+_ALWAYS_OFF: Final = (
+    ("Playback, queue and AirPlay control", "this server is read-only"),
+    ("Library and playlist changes", "this server is read-only"),
+)
+
+
+def _row(name: str, problem: str, note: str) -> str:
+    return f"  {name}: disabled ({problem})" if problem else f"  {name}: enabled ({note})"
+
+
+def route_lines(level: Level, *, music_app: bool, tier: int) -> list[str]:
+    """Describe every route, whether it is on, and what it needs.
+
+    Args:
+        level: The capability record in force.
+        music_app: Whether Music.app can be reached on this system.
+        tier: Credential tier of ADR 0001 (0, 1 or 2).
+
+    Returns:
+        One line for each route.
+    """
+    no_network = "" if level.network else capabilities.reason("network")
+    no_key = no_network or ("" if tier >= 1 else "no usable Apple developer credential is stored")
+    no_user = no_network or ("" if level.account else capabilities.reason("account"))
+    no_user = no_user or no_key or ("" if tier >= 2 else "no Music User Token is stored")
+    lines = [
+        _row(
+            "Music.app",
+            "" if music_app else "Music.app can be read on macOS only",
+            "needs Automation permission for Music",
+        ),
+        _row("Public iTunes Search", no_network, "no credential needed"),
+        _row("Apple Music catalog", no_key, "uses the developer credential"),
+        _row("Apple Music account data", no_user, "uses the Music User Token"),
+        _row(
+            "Safari, Chrome and web sign-in",
+            "" if level.web else capabilities.reason("web"),
+            "needs a browser",
+        ),
+        _row(
+            "Accessibility control",
+            "" if level.ui else capabilities.reason("ui"),
+            "needs Accessibility permission",
+        ),
+    ]
+    return lines + [_row(name, why, "") for name, why in _ALWAYS_OFF]
+
+
+def mode_line(level: Level) -> str:
+    """Describe the saved engine mode, and say so when it is not honoured."""
+    try:
+        saved = str(auth.get_user_preferences().get("mode") or "auto").lower()
+    except (OSError, RuntimeError, ValueError, AttributeError):
+        return "Mode: auto (the saved preferences could not be read)"
+    if saved in capabilities.allowed_modes(level):
+        return f"Mode: {saved}"
+    # Not repeated as it is: the value comes from a file, and it reaches the model.
+    shown = saved if saved in ("api", "web", "safari", "chrome") else "an unknown value"
+    return f"Mode: auto (the saved mode, {shown}, is ignored: it is not available here)"
+
+
+def report(level: Level, who: str) -> str:
+    """Build the whole report.
+
+    Args:
+        level: The capability record in force.
+        who: The app that macOS grants permissions to, e.g. "your terminal".
+
+    Returns:
+        The report, several lines.
+    """
+    # Imported late: the platform check lives there, and tests replace it there.
+    from . import applescript
+
+    try:
+        tier = auth.official_tier()
+        held = f"{_TIERS[tier]} (stored files only, not checked with Apple)"
+    except (OSError, RuntimeError, ValueError) as exc:
+        tier, held = 0, f"could not be read ({redaction.safe_text(exc)})"
+    origin = "set when the server started" if level.explicit else "the default"
+    lines = [
+        f"Permission level: {level.name} ({origin})",
+        "Access: read-only (this server changes nothing in Apple Music)",
+        mode_line(level),
+        f"Credentials: {held}",
+        "",
+        "Routes:",
+        *route_lines(level, music_app=applescript.is_available(), tier=tier),
+    ]
+    if permissions := macperms.report_lines(level, who):
+        lines += ["", *permissions]
+    return "\n".join(lines)

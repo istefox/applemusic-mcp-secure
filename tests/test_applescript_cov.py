@@ -158,9 +158,11 @@ def setrun(monkeypatch, fake):
 # ===========================================================================
 def test_is_available(monkeypatch):
     monkeypatch.setattr(asc.sys, "platform", "darwin")
-    monkeypatch.setattr(asc.shutil, "which", lambda _: "/usr/bin/osascript")
+    asked = []
+    monkeypatch.setattr(asc.os, "access", lambda path, mode: asked.append(path) or True)
     assert asc.is_available() is True
-    monkeypatch.setattr(asc.shutil, "which", lambda _: None)
+    assert asked == ["/usr/bin/osascript"], "PATH must not choose the program"
+    monkeypatch.setattr(asc.os, "access", lambda path, mode: False)
     assert asc.is_available() is False
     monkeypatch.setattr(asc.sys, "platform", "linux")
     assert asc.is_available() is False
@@ -255,6 +257,11 @@ def test_run_applescript_paths(monkeypatch):
         ("AppleScript timed out after 30 seconds", asc.ERROR_TIMEOUT),
         ("error -1743 Not authorized", asc.ERROR_AUTOMATION_DENIED),
         ("not authorised", asc.ERROR_AUTOMATION_DENIED),
+        ("osascript is not allowed assistive access. (-1719)", asc.ERROR_ACCESSIBILITY_DENIED),
+        (
+            "The script was refused (Automation capability): it addresses an app other than Music.",
+            asc.ERROR_ROUTE_DISABLED,
+        ),
         ("Music isn't running (-10810)", asc.ERROR_MUSIC_NOT_RUNNING),
         ("syntax error: expected end but found x", asc.ERROR_SYNTAX),
         ("can't get track 99", asc.ERROR_UNKNOWN),
@@ -2458,7 +2465,7 @@ def test_exact_disambiguation_queries_the_right_container(monkeypatch):
     assert "every track of targetPlaylist whose name is" in code_only(r.calls[0])
 
 
-# -- Accessibility UI scripting needs --allow-ui when a level is set ---------
+# -- Accessibility UI scripting is off at every level the server starts with --
 
 
 @pytest.mark.parametrize(
@@ -2470,38 +2477,38 @@ def test_exact_disambiguation_queries_the_right_container(monkeypatch):
     ],
     ids=["cloud_nudge", "catalog_play", "ui_play"],
 )
-def test_ui_scripting_refused_without_flag(monkeypatch, call):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "web")
+def test_ui_scripting_refused_without_flag(monkeypatch, production_level, call):
+    production_level("api")
     ran = []
     monkeypatch.setattr(asc, "run_applescript", lambda *a, **k: ran.append(a) or (True, ""))
     ok, msg = call()
-    assert ok is False and "--allow-ui" in msg and ran == []
+    assert ok is False and "Accessibility capability" in msg and ran == []
 
 
-def test_ui_search_refused_without_flag(monkeypatch):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+def test_ui_search_refused_without_flag(monkeypatch, production_level):
+    production_level("music")
     monkeypatch.setattr(asc, "run_applescript", lambda *a, **k: pytest.fail("ran AppleScript"))
     ok, results, why = asc.ui_search_catalog("q")
-    assert (ok, results) == (False, []) and "--allow-ui" in why
+    assert (ok, results) == (False, []) and "Accessibility capability" in why
 
 
-def test_ui_scripting_allowed_with_flag(monkeypatch):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
-    monkeypatch.setenv("APPLEMUSIC_ALLOW_UI", "1")
-    assert asc._ui_denied("x") is None
+@pytest.mark.parametrize("level", ["music", "api", "web", "full"])
+def test_no_level_allows_ui_scripting(production_level, level):
+    production_level(level)
+    assert "Accessibility capability" in asc._ui_denied("x")
 
 
 def test_ui_scripting_allowed_unrestricted():
     assert asc._ui_denied("x") is None
 
 
-def test_ui_clear_search_skipped_without_flag(monkeypatch):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
+def test_ui_clear_search_skipped_without_flag(monkeypatch, production_level):
+    production_level("api")
     monkeypatch.setattr(asc, "run_applescript", lambda *a, **k: pytest.fail("ran AppleScript"))
     assert asc.ui_clear_search() is None
 
 
-# -- backstop: no UI-scripting verb reaches osascript without --allow-ui -----
+# -- backstop: no script for System Events reaches osascript -----------------
 
 
 @pytest.mark.parametrize(
@@ -2511,30 +2518,29 @@ def test_ui_clear_search_skipped_without_flag(monkeypatch):
         'tell application "System Events"\n    keystroke "f" using command down\nend tell',
         'tell application "System Events" to key code 53',
         'tell application "System Events" to perform action "AXPress" of button 1',
+        # Reading only, but it still asks for Automation access to a second app.
+        'tell application "System Events" to get name of every process',
     ],
 )
-def test_run_applescript_refuses_ui_verbs_without_flag(monkeypatch, script):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "web")
+def test_run_applescript_refuses_ui_verbs_without_flag(monkeypatch, production_level, script):
+    production_level("api")
     monkeypatch.setattr(asc.subprocess, "run", lambda *a, **k: pytest.fail("osascript ran"))
     ok, msg = _real_run_applescript(script)
-    assert ok is False and "--allow-ui" in msg
+    assert ok is False and "Accessibility capability" in msg
 
 
-def test_run_applescript_allows_music_scripts_at_level(monkeypatch):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+def test_run_applescript_allows_music_scripts_at_level(monkeypatch, production_level):
+    production_level("music")
     monkeypatch.setattr(
         asc.subprocess,
         "run",
         lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="ok", stderr=""),
     )
-    script = 'tell application "System Events" to get name of every process'
-    assert _real_run_applescript(script) == (True, "ok")
     assert _real_run_applescript('tell application "Music" to play') == (True, "ok")
 
 
-def test_run_applescript_ui_verbs_allowed_with_flag(monkeypatch):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
-    monkeypatch.setenv("APPLEMUSIC_ALLOW_UI", "1")
+def test_run_applescript_ui_verbs_pass_only_with_the_dormant_capability(monkeypatch):
+    """The upstream code stays testable: this module runs with every route on."""
     monkeypatch.setattr(
         asc.subprocess,
         "run",
@@ -2553,8 +2559,8 @@ def test_run_applescript_ui_verbs_allowed_with_flag(monkeypatch):
     ],
     ids=["move", "click", "double_click", "scroll"],
 )
-def test_jxa_mouse_refused_without_flag(monkeypatch, fn):
-    monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
+def test_jxa_mouse_refused_without_flag(monkeypatch, production_level, fn):
+    production_level("api")
     monkeypatch.setattr(asc.subprocess, "run", lambda *a, **k: pytest.fail("osascript ran"))
     assert fn() is False
 
@@ -2606,28 +2612,30 @@ def test_move_to_folder_refuses_an_ambiguous_match(monkeypatch):
     assert ok is False and "refusing to move" in msg and "Rock Classics" in msg
 
 
-def test_music_running_asks_pgrep_not_system_events(monkeypatch):
-    monkeypatch.setattr(asc.os, "getuid", lambda: 501, raising=False)
+def test_music_running_asks_macos_not_system_events(monkeypatch, production_level):
+    production_level("music")
+    monkeypatch.setattr(asc, "run_applescript", _real_run_applescript)
     calls = []
 
     def run(cmd, **k):
         calls.append(cmd)
-        return types.SimpleNamespace(returncode=0, stdout="123\n", stderr="")
+        return types.SimpleNamespace(returncode=0, stdout="true\n", stderr="")
 
     monkeypatch.setattr(asc.subprocess, "run", run)
     assert asc._music_running() is True
-    assert calls == [["pgrep", "-x", "-U", "501", "Music"]]
+    # No "tell": that would launch Music.app.
+    assert calls == [["/usr/bin/osascript", "-e", 'application "Music" is running']]
 
 
 def test_music_running_false_and_errors(monkeypatch):
-    monkeypatch.setattr(asc.os, "getuid", lambda: 501, raising=False)
-    monkeypatch.setattr(
-        asc.subprocess, "run", lambda cmd, **k: types.SimpleNamespace(returncode=1, stdout="")
-    )
+    monkeypatch.setattr(asc, "run_applescript", _real_run_applescript)
+    monkeypatch.setattr(asc.subprocess, "run", lambda cmd, **k: proc(0, "false\n"))
+    assert asc._music_running() is False
+    monkeypatch.setattr(asc.subprocess, "run", lambda cmd, **k: proc(1, "", "failed"))
     assert asc._music_running() is False
 
     def boom(cmd, **k):
-        raise OSError("no pgrep")
+        raise OSError("no osascript")
 
     monkeypatch.setattr(asc.subprocess, "run", boom)
     assert asc._music_running() is False

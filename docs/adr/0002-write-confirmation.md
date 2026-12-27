@@ -14,6 +14,15 @@
 5. No answer, a late answer, a locked screen, a missing graphical session, an error or any doubt is a refusal. There is no fallback to a weaker channel.
 6. Write mode does not start when interface control is enabled in the server, or when the app that hosts the server has the macOS permission for it: a program could then press the button.
 
+### Note of 2026-12-27: startup settings after AM-007
+
+The decision does not change. Some examples below describe the startup settings of upstream 0.25.1, which AM-007 replaced ([configuration](../configuration.md)):
+
+- With no level set, the level is now `music`. `web` and `full` are old names for `api`. None of them turns on interface control.
+- `--allow-ui` and its variable stop the server at startup, in every mode. Refusals no longer suggest them.
+- So `capabilities.current().ui` is `False` on every server that starts. The write-mode rule stays as written: it looks at the resulting capability, and it still refuses if the hosting app has the permission or if that is unknown.
+- Read the startup tests in "Tests expected" and the AM-004 row in "Differences from the backlog items" this way: `full` and no level pass the check on interface control; `--allow-ui`, its variable, and a permission that is present or unknown still stop the start.
+
 ### Choices of the maintainer
 
 The maintainer approved these values on 2026-12-27 and the rest of the document uses them. A later change of any of them needs a new approval, not a new mechanism.

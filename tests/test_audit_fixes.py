@@ -635,7 +635,9 @@ def test_get_config_dir_raises_clean_error(monkeypatch):
     def boom(*a, **k):
         raise PermissionError("Permission denied")
 
-    monkeypatch.setattr("pathlib.Path.mkdir", boom)
+    # A folder that does not exist yet, so that it has to be made.
+    monkeypatch.setattr(auth, "DEFAULT_CONFIG_DIR", auth.DEFAULT_CONFIG_DIR / "missing")
+    monkeypatch.setattr("os.mkdir", boom)
     with pytest.raises(RuntimeError, match="config directory"):
         auth.get_config_dir()
 

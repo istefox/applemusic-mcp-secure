@@ -13,7 +13,7 @@ This is a **local** stdio MCP server. It talks to Apple Music on your behalf and
 - **Your `.p8` signing key** (Apple Developer path only) stays where you put it; it is never copied into the keychain. `reset` does **not** delete it.
 - The **audit log** (`~/.cache/applemusic-mcp/audit_log.jsonl`) records actions (e.g. "deleted playlist X") and library content — never tokens, cookies, or headers.
 
-To wipe everything: `applemusic-mcp reset --force` (or `config(action="reset", confirm=True)`), which clears the tokens and the browser session but keeps your `.p8`.
+To clear the tokens and keep your `.p8`: `applemusic-mcp reset --force`, in a terminal. To delete everything: [deleting local data](docs/configuration.md#deleting-local-data).
 
 ## The web-player token path (unofficial)
 

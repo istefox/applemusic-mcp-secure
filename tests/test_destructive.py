@@ -35,9 +35,11 @@ from applemusic_mcp import (
     browser,
     destructive,
     full_reset,
+    paths,
     policy,
     server,
     track_cache,
+    transport,
 )
 
 PACKAGE = Path(server.__file__).parent
@@ -81,6 +83,7 @@ ALWAYS: dict[Any, tuple[str, ...]] = {
         "rename_playlist",
     ),
     audit_log: ("clear_audit_log",),
+    transport: ("delete",),
     track_cache.TrackCache: ("clear", "clear_albums", "clear_tracks"),
     server: (
         "_clear_credentials",
@@ -506,17 +509,17 @@ class _Interrupted:
     """Let another writer save a file right after the first listing of the snapshots."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, pattern: str, other: Path) -> None:
-        listing = Path.glob
+        listing = paths.Folder.names
         self.done = False
 
-        def glob(folder: Path, asked: str, **options: Any) -> Iterator[Path]:
-            found = list(listing(folder, asked, **options))
-            if asked == pattern and not self.done:
+        def names(folder: paths.Folder, *asked: str) -> tuple[str, ...]:
+            found = listing(folder, *asked)
+            if asked == (pattern,) and not self.done:
                 self.done = True
                 other.write_text("other")
-            return iter(found)
+            return found
 
-        monkeypatch.setattr(Path, "glob", glob)
+        monkeypatch.setattr(paths.Folder, "names", names)
 
 
 @pytest.fixture
@@ -715,6 +718,7 @@ def test_independent_of_the_policy(
 ) -> None:
     """A policy that allows everything changes nothing."""
     monkeypatch.setattr(policy, "authorize", lambda tool, arguments: dict(arguments))
+    monkeypatch.setattr(policy, "check_routes", lambda *args, **kwargs: ())
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     for tool, arguments in REQUESTS:
         warnings.clear()

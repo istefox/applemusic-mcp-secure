@@ -10,9 +10,9 @@ Security Notes:
     - All user input (track names, playlist names, etc.) is escaped via
       _escape_for_applescript() which escapes backslashes first, then quotes,
       before embedding in AppleScript strings. This prevents injection attacks.
-    - Scripts are executed via subprocess.run() with capture_output=True
+    - Scripts are executed with separate arguments and never through a shell
       and a 30-second timeout to prevent hangs.
-    - The osascript binary location is verified via shutil.which() before use.
+    - Scripts go through ``processes``, which starts /usr/bin/osascript only.
 """
 
 import os
@@ -20,16 +20,15 @@ import re
 import subprocess
 from urllib.parse import urlparse
 import sys
-import shutil
 import time
 from typing import Any, Callable, Optional
 
-from . import destructive, macperms
+from . import capabilities, destructive, macperms, processes
 
 
 def is_available() -> bool:
     """Check if AppleScript is available (macOS with osascript)."""
-    return sys.platform == "darwin" and shutil.which("osascript") is not None
+    return sys.platform == "darwin" and os.access(processes.OSASCRIPT, os.X_OK)
 
 
 def _escape_for_applescript(s: str) -> str:
@@ -354,14 +353,6 @@ def _resolve_library_track_applescript(track_name: str, artist: Optional[str] = 
         end try"""
 
 
-# A System Events script that drives another app's UI (needs Accessibility).
-# Checking whether Music is running uses System Events without any of these.
-_UI_SCRIPTING = re.compile(
-    r'application "System Events".*\b(tell process|keystroke|key code|click|perform action)\b',
-    re.DOTALL,
-)
-
-
 def run_applescript(script: str) -> tuple[bool, str]:
     """Execute AppleScript and return (success, output/error).
 
@@ -373,20 +364,10 @@ def run_applescript(script: str) -> tuple[bool, str]:
         On success, output is the script's return value.
         On failure, output is the error message.
     """
-    if _UI_SCRIPTING.search(script) and (denied := _ui_denied("Scripting the Music app's UI")):
-        return False, denied
     try:
-        result = subprocess.run(
-            ["osascript", "-e", script], capture_output=True, text=True, timeout=30
-        )
-        if result.returncode == 0:
-            return True, result.stdout.strip()
-        else:
-            return False, result.stderr.strip()
-    except subprocess.TimeoutExpired:
-        return False, "AppleScript timed out after 30 seconds"
-    except Exception as e:
-        return False, str(e)
+        return processes.run_applescript(script)
+    except capabilities.CapabilityDenied as denied:
+        return False, str(denied)
 
 
 # AppleScript error categories. Used to map osascript stderr text to a
@@ -394,6 +375,8 @@ def run_applescript(script: str) -> tuple[bool, str]:
 # without each callsite re-matching the same regexes.
 ERROR_MUSIC_NOT_RUNNING = "music_not_running"
 ERROR_AUTOMATION_DENIED = "automation_denied"
+ERROR_ACCESSIBILITY_DENIED = "accessibility_denied"
+ERROR_ROUTE_DISABLED = "route_disabled"  # refused here, before macOS was asked
 ERROR_TIMEOUT = "timeout"
 ERROR_SYNTAX = "syntax"
 ERROR_UNKNOWN = "unknown"
@@ -412,7 +395,10 @@ def classify_error(text: str) -> str:
       - music_not_running: Music.app isn't running or has crashed (-609,
         -10810, "isn't running", "Connection is invalid")
       - automation_denied: parent process lacks Automation permission for
-        Music.app (-1743, "Not authorized", "not allowed assistive access")
+        Music.app (-1743, "Not authorized")
+      - accessibility_denied: parent process lacks the Accessibility permission
+        (-1719/-25211 with "assistive access")
+      - route_disabled: this server refused the script; no permission is involved
       - timeout: our 30s subprocess timeout fired
       - syntax: AppleScript itself rejected the script (developer bug)
       - unknown: anything else — caller should surface raw error
@@ -425,6 +411,14 @@ def classify_error(text: str) -> str:
     if "applescript timed out" in t:
         return ERROR_TIMEOUT
 
+    # Our own refusals: nothing ran, so macOS permissions are not the reason.
+    if " capability): " in t:
+        return ERROR_ROUTE_DISABLED
+
+    # Accessibility is another permission, with another pane in System Settings.
+    if "assistive access" in t or "not allowed assistive" in t or "-25211" in t:
+        return ERROR_ACCESSIBILITY_DENIED
+
     # Automation permissions denied. -1743 is the canonical code; phrasings
     # vary across macOS versions but consistently mention authorization.
     # NOTE: bare "not allowed" is too broad — Music.app emits "operation
@@ -433,8 +427,6 @@ def classify_error(text: str) -> str:
     if (
         "-1743" in t
         or "not authorized" in t
-        or "not allowed assistive" in t
-        or "assistive access" in t
         or "not authorised" in t  # British English variant in some locales
     ):
         return ERROR_AUTOMATION_DENIED
@@ -558,19 +550,12 @@ def get_current_track() -> tuple[bool, dict]:
 
 
 def _music_running() -> bool:
-    """Whether Music.app is running, without launching it. A process lookup
-    needs no permission; asking System Events would need Automation access to
-    System Events, which only UI scripting should require."""
-    try:
-        r = subprocess.run(
-            ["pgrep", "-x", "-U", str(os.getuid()), "Music"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return False
-    return r.returncode == 0
+    """Whether Music.app is running, without launching it.
+
+    ``is running`` is answered by macOS, not by the app: it sends Music.app no
+    event, so it neither starts it nor needs its Automation permission."""
+    ok, answer = run_applescript('application "Music" is running')
+    return ok and answer.strip().lower() == "true"
 
 
 def now_playing_if_running() -> Optional[dict]:
@@ -617,8 +602,6 @@ _CLOUD_NUDGE_MIN_INTERVAL = 4.0  # seconds — don't re-foreground Music more th
 def _ui_denied(feature: str) -> str | None:
     """Accessibility UI scripting (clicks, keystrokes, menus) is opt-in once a
     permission level is set. Returns the refusal text, or None if allowed."""
-    from . import capabilities
-
     if capabilities.current().ui:
         return None
     return capabilities.denied_message(feature, "ui")
@@ -2689,8 +2672,6 @@ def open_catalog_song(song_url: str) -> tuple[bool, str]:
     Returns:
         Tuple of (success, message or error)
     """
-    import subprocess
-
     # Validate URL format - must be an Apple Music URL
     if not song_url or not isinstance(song_url, str):
         return False, "Invalid URL: empty or not a string"
@@ -2735,6 +2716,12 @@ def open_catalog_song(song_url: str) -> tuple[bool, str]:
     # replacement, so the host that was checked is the host that is opened.
     music_url = f"music://{rest}"
     https_url = f"https://{rest}"
+
+    try:
+        # ``open`` hands the address to whichever app claims it.
+        processes.refuse_program("Opening a page in another app", "ui")
+    except capabilities.CapabilityDenied as denied:
+        return False, str(denied)
 
     # Try music:// scheme first - opens directly in Music app
     try:
@@ -3152,6 +3139,7 @@ def _ensure_music_frontmost() -> None:
     primitives that hardcode ``splitter group 1 of window 1`` fail with
     "Can't get splitter group 1 of window Music of").
     """
+    processes.refuse_program("Bringing Music's window to the front", "ui")
     try:
         subprocess.run(["open", "-a", "Music"], check=False, timeout=5)
     except (subprocess.TimeoutExpired, OSError):

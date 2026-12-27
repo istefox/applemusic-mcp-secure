@@ -14,7 +14,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from . import destructive
+from . import destructive, paths
 from .redaction import get_logger
 
 logger = get_logger(__name__)
@@ -22,9 +22,7 @@ logger = get_logger(__name__)
 
 def get_cache_dir() -> Path:
     """Get cache directory (env-overridable; see paths.cache_dir)."""
-    from . import paths
-
-    return paths.ensure_root(paths.cache_dir(), "cache")
+    return paths.cache().ensure()
 
 
 def _normalize_name_key(name: str, artist: str = "") -> str:
@@ -54,52 +52,52 @@ class TrackCache:
     Maintains backward compatibility with existing track_cache.json format.
     """
 
-    def __init__(self):
-        self.cache_file = get_cache_dir() / "cache.json"
-        self._legacy_file = get_cache_dir() / "track_cache.json"
+    def __init__(self) -> None:
+        directory = get_cache_dir()
+        self.cache_file = directory / "cache.json"
+        self._legacy_file = directory / "track_cache.json"
         self._cache = self._load()
+
+    @staticmethod
+    def _read(path: Path) -> str:
+        return paths.Folder(path.parent).read_text(path.name)
 
     def _load(self) -> dict:
         """Load cache from disk, migrating from legacy format if needed."""
         # Try new cache file first
-        if self.cache_file.exists():
-            try:
-                with open(self.cache_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    # Ensure required sections exist
-                    if "tracks" not in data:
-                        data["tracks"] = {}
-                    if "albums" not in data:
-                        data["albums"] = {}
-                    if "name_index" not in data:
-                        data["name_index"] = {}
-                    return data
-            except Exception as e:
-                logger.warning(f"Failed to load cache from {self.cache_file}: {e}")
+        try:
+            data = json.loads(self._read(self.cache_file))
+            # Ensure required sections exist
+            for section in ("tracks", "albums", "name_index"):
+                data.setdefault(section, {})
+            return data
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            logger.warning(f"Failed to load cache from {self.cache_file}: {e}")
 
         # Try legacy file and migrate
-        if self._legacy_file.exists():
-            try:
-                with open(self._legacy_file, "r", encoding="utf-8") as f:
-                    legacy_data = json.load(f)
-                logger.info(f"Migrating legacy track cache to {self.cache_file}")
-                # Migrate: old format was flat dict, new format has sections
-                migrated = {
-                    "tracks": legacy_data,  # Old data goes into tracks section
-                    "albums": {},
-                    "name_index": {},
-                }
-                return migrated
-            except Exception as e:
-                logger.warning(f"Failed to load legacy cache: {e}")
+        try:
+            legacy_data = json.loads(self._read(self._legacy_file))
+            logger.info(f"Migrating legacy track cache to {self.cache_file}")
+            # Migrate: old format was flat dict, new format has sections
+            return {
+                "tracks": legacy_data,  # Old data goes into tracks section
+                "albums": {},
+                "name_index": {},
+            }
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            logger.warning(f"Failed to load legacy cache: {e}")
 
         return {"tracks": {}, "albums": {}, "name_index": {}}
 
     def _save(self) -> None:
         """Save cache to disk."""
         try:
-            with open(self.cache_file, "w", encoding="utf-8") as f:
-                json.dump(self._cache, f, indent=2)
+            folder = paths.Folder(self.cache_file.parent)
+            folder.write(self.cache_file.name, json.dumps(self._cache, indent=2))
         except Exception as e:
             logger.warning(f"Failed to save cache to {self.cache_file}: {e}")
 

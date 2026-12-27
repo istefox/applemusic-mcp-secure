@@ -2775,12 +2775,12 @@ class TestRemainingCoverage:
 
 
 class TestCatalogMissAtLevel:
-    """At --level api without --allow-ui, the Accessibility play is refused and
-    the browser fallback is out of level: the user gets the level message, not a
-    crash, a Chrome suggestion, or advice to grant Accessibility."""
+    """At the api level the Accessibility play is refused and the browser fallback
+    is off: the user gets that reason, not a crash, a Chrome suggestion, or advice
+    to grant Accessibility."""
 
-    def _setup(self, monkeypatch):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
+    def _setup(self, monkeypatch, production_level):
+        production_level("api")
         monkeypatch.setattr(server, "get_user_preferences", lambda: {"mode": "auto"})
         monkeypatch.setattr(server, "has_user_token", lambda: True)
         monkeypatch.setattr(
@@ -2790,16 +2790,18 @@ class TestCatalogMissAtLevel:
             server.asc, "run_applescript", lambda *a, **k: pytest.fail("ran AppleScript")
         )
 
-    def test_catalog_miss_play(self, monkeypatch):
-        self._setup(monkeypatch)
+    @pytest.mark.parametrize("level", ["music", "api"])
+    def test_catalog_miss_play(self, monkeypatch, production_level, level):
+        self._setup(monkeypatch, production_level)
+        production_level(level)
         out = server._catalog_miss_play(
             "Strobe", "deadmau5", "https://music.apple.com/us/album/x/1?i=2", reveal=False
         )
-        assert "--allow-ui" in out
+        assert "Accessibility capability" in out
         assert "Chrome" not in out and "System Settings" not in out
 
-    def test_play_url(self, monkeypatch):
-        self._setup(monkeypatch)
+    def test_play_url(self, monkeypatch, production_level):
+        self._setup(monkeypatch, production_level)
         monkeypatch.setattr(server, "_catalog_song_name", lambda i: "Strobe")
         out = server._playback_play(url="https://music.apple.com/us/album/x/1")
-        assert out.startswith("Error") and "--allow-ui" in out
+        assert out.startswith("Error") and "Accessibility capability" in out

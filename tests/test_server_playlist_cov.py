@@ -77,7 +77,10 @@ class TestResolveFailureMsg:
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "expired")
         result = server._resolve_failure_msg("playlist X not found")
         assert "expired" in result.lower()
-        assert "applemusic-mcp login" in result  # real re-auth command (no signin/authorize)
+        assert "can't renew it" in result and "not found" not in result
+        # No command signs in again in this version, so none is suggested.
+        for hint in ("login", "signin", "authorize"):
+            assert hint not in result
 
     def test_throttled(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "throttled")
@@ -1149,8 +1152,8 @@ class TestPlaylistMoveSubscription:
         assert native.moved == []
         assert out == self._NEEDS_SIGN_IN
 
-    def test_music_level_says_it_needs_the_sign_in(self, native, monkeypatch):
-        monkeypatch.setenv("APPLEMUSIC_LEVEL", "music")
+    def test_music_level_says_it_needs_the_sign_in(self, native, production_level):
+        production_level("music")
         out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
         native.api.assert_not_called()
         assert native.moved == []

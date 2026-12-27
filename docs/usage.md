@@ -1,5 +1,7 @@
 # Usage patterns
 
+> This page comes from the original project and also describes changes, playback, exports and web sign-in, which this fork [refuses](../README.md#read-only-in-this-fork).
+
 Just talk to your assistant:
 
 - *"Create a playlist called Road Trip and fill it with upbeat 90s alternative."*
@@ -18,7 +20,7 @@ Just talk to your assistant:
 - **Adding to a playlist** auto-searches the catalog and skips duplicates. Set the `auto_add` preference to `true` for "fill this playlist" workflows (default `false`). `track` also accepts a **catalog song id** (e.g. `1440857781`) to pin an exact edition when a name would be version-ambiguous. Adding by ID needs API access. An ID that isn't in your library is skipped unless `auto_add` is on, the same as a name.
 - **Adding a not-yet-owned catalog track to a *Music.app-made* playlist is two-step.** The dev-token API can't write those playlists, so the tool adds the track to your library over the API, then attaches it locally once iCloud syncs it down (usually seconds). If the sync is slow you'll get "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes as a last-resort sync nudge (focus returns to your previous app) — expected, not a glitch.
 - **Output format** on list tools: `format` (`text` / `json` / `csv` / `none`), `export` (writes a file readable as an MCP resource via `exports://`), `full` (all metadata).
-- **Apple Music Replay**, your yearly listening recap: `library(action="replay")` shows the latest year's top songs with play counts and its Replay playlist. Add `year="2018"` or `year="all-time"` for other periods (`year="list"` shows which you have), and `types="albums"`, `"artists"` or `"all"` for the other top lists. Signed in, JSON and CSV include `rank`, `plays`, `minutes` and `replay`, and `library(action="replay", replay_action="add")` adds every Replay playlist to your library (or one, with `year=`) and skips ones already there. Without the sign-in (or at `--level music`), the recap reads the Replay playlists you added to Music.app from Replay: Your Top Music on the Home page: top songs in rank order for those years and All Time, without play counts or album and artist lists.
+- **Apple Music Replay**, your yearly listening recap: `library(action="replay")` shows the top songs of the latest year in rank order. It reads the Replay playlists that you added to Music.app from Replay: Your Top Music on the Home page. Add `year="2018"` or `year="all-time"` for other periods (`year="list"` shows which you have). There are no play counts and no album or artist lists.
 - **URL playback** handles albums, playlists, and songs: `playback(action="play", url="https://music.apple.com/...")`.
 - **Storefronts:** catalog actions take an optional `storefront` (for example `storefront="it"`) to query other regions without changing your default.
 
