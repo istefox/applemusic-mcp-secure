@@ -1,0 +1,561 @@
+"""Read-only policy: what an MCP client may ask this server to do.
+
+Every action of every tool, aliases and effective sub-actions included, has a
+row in ``TOOLS``. A tool call is checked against that table once, in
+``server._tool``, before the dispatcher runs and therefore before any
+AppleScript, HTTP request or file access. Whatever has no row is refused.
+
+The mode is a property of the running server, decided in ``current_mode``.
+Nothing a client sends, no permission level and no saved preference takes part.
+
+The module only looks at names and values. It performs no I/O of any kind.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from enum import Enum
+from types import MappingProxyType
+from typing import Any, Final, Optional
+
+from .capabilities import Level
+
+
+class Mode(Enum):
+    """How the server runs. A write mode does not exist yet."""
+
+    READ_ONLY = "read-only"
+
+
+class Access(Enum):
+    """What an action does, which decides who may start it."""
+
+    READ = "read"
+    WRITE = "controlled write"  # changes music data, playback, settings or files
+    FORBIDDEN = "forbidden"  # credentials: command line only, in every mode (ADR 0001)
+
+
+class PolicyError(RuntimeError):
+    """The policy itself is not usable, so the server must not start."""
+
+
+class PolicyDenied(RuntimeError):
+    """The policy refuses this call. The message is safe to return to a client."""
+
+
+@dataclass(frozen=True)
+class SubActions:
+    """A second parameter that decides what an action really does.
+
+    Attributes:
+        parameter: Name of the tool parameter that holds the sub-action.
+        values: Access for each sub-action, by the spelling the dispatcher uses.
+        implicit: Sub-action an empty value stands for, or "" when an empty
+            value must be refused.
+    """
+
+    parameter: str
+    values: Mapping[str, Access]
+    implicit: str = ""
+
+
+@dataclass(frozen=True)
+class Rule:
+    """One row of the table.
+
+    Attributes:
+        access: Access of the action. With ``sub`` it is the access of the
+            action's read part, and the sub-action decides.
+        alias_of: The advertised name, when this row is an alternative spelling.
+        sub: The sub-actions, when the action has any.
+    """
+
+    access: Access
+    alias_of: str = ""
+    sub: Optional[SubActions] = None
+
+
+_READ = Rule(Access.READ)
+_WRITE = Rule(Access.WRITE)
+_FORBIDDEN = Rule(Access.FORBIDDEN)
+
+
+def _alias(name: str, access: Access = Access.READ) -> Rule:
+    return Rule(access, alias_of=name)
+
+
+# Keys are spelled the way the dispatcher compares them, because the checked
+# spelling is also the one handed to the dispatcher: the two can never disagree.
+# An alias keeps its own spelling, since the catalog routes some differently.
+TOOLS: Final[Mapping[str, Mapping[str, Rule]]] = MappingProxyType(
+    {
+        "playlist": {
+            "list": _READ,
+            "tracks": _READ,
+            "search": _READ,
+            "folders": _READ,
+            "tree": _alias("folders"),
+            "path": _READ,
+            "create": _WRITE,
+            "add": _WRITE,
+            "copy": _WRITE,
+            "sort": _WRITE,
+            "remove": _WRITE,
+            "delete": _WRITE,
+            "rename": _WRITE,
+            "move": _WRITE,
+            "create_folder": _WRITE,
+        },
+        "library": {
+            "search": _READ,
+            "recently_played": _READ,
+            "recently_added": _READ,
+            "browse": _READ,
+            "favorites": _READ,
+            "loved": _alias("favorites"),
+            "replay": Rule(
+                Access.READ,
+                sub=SubActions(
+                    "replay_action",
+                    {"recap": Access.READ, "add": Access.WRITE},
+                    implicit="recap",
+                ),
+            ),
+            "rate": Rule(
+                Access.READ,
+                sub=SubActions(
+                    "rate_action",
+                    {
+                        "get": Access.READ,
+                        "love": Access.WRITE,
+                        "dislike": Access.WRITE,
+                        "set": Access.WRITE,
+                        "clear": Access.WRITE,
+                    },
+                ),
+            ),
+            # The dispatcher takes an empty or unknown query as "compare with the
+            # baseline", which saves files. So nothing is implicit here.
+            "snapshot": Rule(
+                Access.READ,
+                sub=SubActions(
+                    "query",
+                    {
+                        "list": Access.READ,
+                        "history": Access.READ,
+                        "new": Access.WRITE,
+                        "delete": Access.WRITE,
+                    },
+                ),
+            ),
+            "add": _WRITE,
+            "remove": _WRITE,
+        },
+        "catalog": {
+            "search": _READ,
+            "resolve": _READ,
+            "resolve_isrc": _alias("resolve"),
+            "match": _alias("resolve"),
+            "match_tracks": _alias("resolve"),
+            "resolve_tracks": _alias("resolve"),
+            "album_tracks": _READ,
+            "album_details": _READ,
+            "song_details": _READ,
+            "artist_details": _READ,
+            "genres": _READ,
+            "suggestions": _READ,
+        },
+        "discover": {
+            "recommendations": _READ,
+            "heavy_rotation": _READ,
+            "personal_station": _READ,
+            "charts": _READ,
+            "top_songs": _READ,
+            "similar_artists": _READ,
+            "song_station": _READ,
+        },
+        "playback": {
+            "now_playing": _READ,
+            "play": _WRITE,
+            "control": _WRITE,
+            "settings": _WRITE,
+            "reveal": _WRITE,
+            "airplay": _WRITE,
+        },
+        "queue": {
+            "list": _READ,
+            "show": _alias("list"),
+            "up_next": _alias("list"),
+            "set": _WRITE,
+            "play_next": _WRITE,
+            "play_last": _WRITE,
+            "remove": _WRITE,
+            "clear": _WRITE,
+            "jump": _WRITE,
+            "autoplay": _WRITE,
+        },
+        "config": {
+            "info": _READ,
+            "list-storefronts": _READ,
+            "audit-log": _READ,
+            "auth-status": _READ,
+            "auth_status": _alias("auth-status"),
+            "status": _alias("auth-status"),
+            "set-pref": _WRITE,
+            "clear-tracks": _WRITE,
+            "clear-exports": _WRITE,
+            "clear-audit-log": _WRITE,
+            "signin": _FORBIDDEN,
+            "login": _alias("signin", Access.FORBIDDEN),
+            "logout": _FORBIDDEN,
+            "reset": _FORBIDDEN,
+        },
+    }
+)
+
+# Resources only return files that are already in the export folder.
+RESOURCES: Final[Mapping[str, Access]] = MappingProxyType(
+    {"exports://list": Access.READ, "exports://{filename}": Access.READ}
+)
+
+# Parameters that add an effect to a call. The reads ignore most of them, but a
+# client that sets one expects a change, so it gets an answer instead of silence.
+EFFECT_PARAMETERS: Final = ("export", "auto_add", "replace", "in_place", "add_to_library")
+
+
+# -- mode ---------------------------------------------------------------------
+
+
+def current_mode() -> Mode:
+    """Return the mode of this server.
+
+    This is the single place where the mode is decided. It takes no input on
+    purpose: a startup option for another mode, and the conditions that mode
+    has, belong here and nowhere else.
+    """
+    return Mode.READ_ONLY
+
+
+_in_read_only_call: ContextVar[bool] = ContextVar("applemusic_read_only_call", default=False)
+
+
+@contextmanager
+def read_only_call() -> Iterator[None]:
+    """Mark the code that runs inside as part of an authorized read.
+
+    A few reads have a second route with an effect, such as opening a browser
+    tab first. They ask ``in_read_only_call`` and leave that route out.
+    """
+    token = _in_read_only_call.set(True)
+    try:
+        yield
+    finally:
+        _in_read_only_call.reset(token)
+
+
+def in_read_only_call() -> bool:
+    """Whether the current code runs inside ``read_only_call``."""
+    return _in_read_only_call.get()
+
+
+# -- check --------------------------------------------------------------------
+
+
+def normalize(value: str) -> str:
+    """Return ``value`` without outer spaces, in lower case, with ``_`` for ``-``."""
+    return value.strip().lower().replace("-", "_")
+
+
+def _shown(value: object) -> str:
+    """Return caller text that is safe and short enough to repeat in a message."""
+    return re.sub(r"[^\w -]", "?", str(value))[:40]
+
+
+def _match(value: object, spellings: Collection[str]) -> Optional[str]:
+    """Return the table spelling equal to ``value`` once both are normalized.
+
+    Two rows can be equal once normalized ("auth-status", "auth_status"): the
+    one spelled like ``value`` comes first."""
+    if not isinstance(value, str):
+        return None
+    if (plain := value.strip().lower()) in spellings:
+        return plain
+    wanted = normalize(value)
+    return next((s for s in spellings if normalize(s) == wanted), None)
+
+
+def _refusal(tool: str, action: str, access: Access) -> PolicyDenied:
+    if access is Access.FORBIDDEN:
+        return PolicyDenied(
+            f"{tool} action '{action}' was not run: it is never available to an assistant."
+        )
+    return PolicyDenied(
+        f"{tool} action '{action}' was not run: this server is read-only, and that action "
+        "needs a server that was started differently."
+    )
+
+
+def read_actions(tool: str, *, aliases: bool = False) -> list[str]:
+    """Return the actions of ``tool`` that this server runs, in table order."""
+    return [
+        name
+        for name, rule in TOOLS[tool].items()
+        if rule.access is Access.READ and (aliases or not rule.alias_of)
+    ]
+
+
+def _check_sub_action(tool: str, action: str, sub: SubActions, value: object) -> str:
+    """Return the canonical sub-action, or raise when it is not a read."""
+    if isinstance(value, str) and not value.strip() and sub.implicit:
+        value = sub.implicit
+    name = _match(value, sub.values)
+    if name is None and isinstance(value, str) and value.split():
+        # "delete FILE" carries its target in the same parameter. Only used to
+        # name the refusal: a read has to match in full.
+        first = _match(value.split()[0], sub.values)
+        if first is not None and sub.values[first] is not Access.READ:
+            name = first
+    if name is None:
+        reads = ", ".join(n for n, a in sub.values.items() if a is Access.READ)
+        raise PolicyDenied(
+            f"{tool} action '{action}' was not run: this server is read-only and accepts it "
+            f"only with {sub.parameter} set to: {reads}."
+        )
+    if sub.values[name] is not Access.READ:
+        raise _refusal(tool, f"{action} {name}", sub.values[name])
+    return name
+
+
+def authorize(tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Check one tool call and return the arguments to run it with.
+
+    Args:
+        tool: Name of the tool.
+        arguments: Every parameter of the call, defaults included.
+
+    Returns:
+        A copy of ``arguments`` where the action and the sub-action have the
+        exact spelling that was checked.
+
+    Raises:
+        PolicyDenied: The call is not a read, or the table does not know it.
+        PolicyError: The server runs in a mode this function does not know.
+    """
+    if current_mode() is not Mode.READ_ONLY:
+        raise PolicyError("no rules exist for this mode")
+
+    rules = TOOLS.get(tool, {})
+    requested = arguments.get("action")
+    action = _match(requested, rules)
+    if action is None:
+        known = f" Read actions: {', '.join(read_actions(tool))}." if rules else ""
+        raise PolicyDenied(
+            f"{_shown(tool)} has no action '{_shown(requested)}'; nothing was run.{known}"
+        )
+    rule = rules[action]
+    if rule.access is not Access.READ:
+        raise _refusal(tool, action, rule.access)
+
+    checked = dict(arguments)
+    checked["action"] = action
+    if rule.sub is not None:
+        checked[rule.sub.parameter] = _check_sub_action(
+            tool, action, rule.sub, arguments.get(rule.sub.parameter)
+        )
+
+    for name in EFFECT_PARAMETERS:
+        value = arguments.get(name)
+        # "none" is how the tools spell "no export".
+        if not value or (name == "export" and _match(value, ("none", "")) is not None):
+            continue
+        raise PolicyDenied(
+            f"{tool} action '{action}' was not run: this server is read-only, and '{name}' "
+            "needs a server that was started differently."
+        )
+    if "export" in checked:
+        checked["export"] = "none"
+    return checked
+
+
+# -- startup ------------------------------------------------------------------
+
+
+def validate(tools: Iterable[str]) -> None:
+    """Check that the policy is complete before the server answers anyone.
+
+    Args:
+        tools: Names of the tools that the server registered.
+
+    Raises:
+        PolicyError: The mode or a row is missing or has an unknown value, or
+            the table and the registered tools do not match.
+    """
+    try:
+        if not isinstance(current_mode(), Mode):
+            raise PolicyError("unknown mode")
+        if (registered := set(tools)) != set(TOOLS):
+            names = ", ".join(sorted(registered ^ set(TOOLS)))
+            raise PolicyError(f"tools and policy do not match: {names}")
+        for tool, rules in TOOLS.items():
+            if not rules:
+                raise PolicyError(f"{tool} has no actions")
+            for action, rule in rules.items():
+                _validate_rule(f"{tool} action '{action}'", rule, rules)
+    except PolicyError:
+        raise
+    except Exception as exc:  # a malformed table can fail in any way: never start on it
+        raise PolicyError(f"policy could not be read ({type(exc).__name__})") from exc
+
+
+def _validate_rule(where: str, rule: Rule, rules: Mapping[str, Rule]) -> None:
+    if not isinstance(rule, Rule) or not isinstance(rule.access, Access):
+        raise PolicyError(f"{where} has no known access")
+    if rule.alias_of and rules[rule.alias_of].access is not rule.access:
+        raise PolicyError(f"{where} differs from the action it is an alias of")
+    if rule.sub is None:
+        return
+    if not rule.sub.values or not all(isinstance(a, Access) for a in rule.sub.values.values()):
+        raise PolicyError(f"{where} has a sub-action with no known access")
+    if rule.sub.implicit and rule.sub.implicit not in rule.sub.values:
+        raise PolicyError(f"{where} has an unknown implicit sub-action")
+
+
+# -- what clients are told ----------------------------------------------------
+
+_SUMMARY: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "playlist": "Your playlists and playlist folders.",
+        "library": "Your library.",
+        "catalog": "Apple Music catalog, through Apple's API.",
+        "discover": "Personalized discovery and charts.",
+        "playback": "What is playing now.",
+        "queue": "The Up Next queue of Apple Music in Safari.",
+        "config": "Server settings, sign-in state and activity log.",
+    }
+)
+
+# (text, needs the network, needs a web player). A line that needs something the
+# level does not reach is left out, so the text never promises more than it does.
+_DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxyType(
+    {
+        "playlist": (
+            ("list shows the playlists; filter narrows them.", False, False),
+            (
+                "tracks shows the songs of a playlist (name or ID), paged with limit and "
+                "offset; sort_by only changes the order they are shown in.",
+                False,
+                False,
+            ),
+            ("search looks for query inside a playlist.", False, False),
+            ("folders shows the folder tree and path where a playlist is (macOS).", False, False),
+        ),
+        "library": (
+            (
+                "search covers the user's own library only. types can be 'songs' (default), "
+                "'artists', 'albums', 'all', or 'genre' (macOS: tracks whose genre matches "
+                "query). It returns one page: limit (default 25) and offset; the header shows "
+                "'start-end of total'.",
+                False,
+                False,
+            ),
+            ("favorites lists the songs marked Favorite in Music.app (macOS).", False, False),
+            (
+                "replay is Apple Music Replay, the yearly listening recap: year='' is the latest "
+                "year, '2018' a past one, 'all-time' everything, 'list' the years available; "
+                "types='songs' (default), 'albums', 'artists' or 'all'; limit=0 for all.",
+                False,
+                False,
+            ),
+            (
+                "Without the sign-in, replay reads the Replay playlists already in Music.app "
+                "(top songs only).",
+                False,
+                False,
+            ),
+            ("rate needs rate_action='get': the rating of a track (macOS).", False, False),
+            (
+                "With track empty and artist set, rate says whether the artist is a favorite "
+                "(needs the sign-in).",
+                True,
+                False,
+            ),
+            (
+                "snapshot needs query='list' (saved snapshot files) or query='history' "
+                "(recorded library changes) (macOS).",
+                False,
+                False,
+            ),
+        ),
+        "catalog": (
+            ("search is discovery: one query in, a ranked list out.", True, False),
+            (
+                "resolve turns identifiers into catalog IDs; use it instead of repeated "
+                "searches. resolve(isrcs=...) is exact, 25 per request. resolve(tracks=...) "
+                "matches titles and artists and reports how sure each match is, one request "
+                "per track, capped at 25 (raise with max_tracks, not limit).",
+                True,
+                False,
+            ),
+        ),
+        "discover": (
+            (
+                "personal_station and song_station return the details of a station; they do "
+                "not play it.",
+                True,
+                False,
+            ),
+        ),
+        "playback": (
+            (
+                "Reports the track and the player state. Music.app is the native player (macOS).",
+                False,
+                False,
+            ),
+            (
+                "engine='safari' reads Apple Music in Safari instead, only if a tab is already "
+                "open and signed in; it is never opened. Chrome is not read.",
+                True,
+                True,
+            ),
+        ),
+        "queue": (
+            (
+                "list shows Up Next (▶ marks the current item; indices are 0-based). It reads "
+                "Apple Music in Safari (macOS), only if a tab is already open and signed in; it "
+                "is never opened. Chrome is not read.",
+                True,
+                True,
+            ),
+        ),
+        "config": (
+            (
+                "info: level, preferences, cache and exported files. auth-status: which tokens "
+                "are present and whether they work. audit-log: past changes made by this server.",
+                False,
+                False,
+            ),
+        ),
+    }
+)
+
+
+def describe(tool: str, level: Level) -> str:
+    """Return the tool description for this mode and permission level."""
+    details = [
+        text
+        for text, network, web in _DETAILS[tool]
+        if (level.network or not network) and (level.web or not web)
+    ]
+    return " ".join(
+        [
+            _SUMMARY[tool],
+            "Read-only: it changes nothing in Apple Music. The server still updates its own "
+            "cache and audit log.",
+            f"Actions: {', '.join(read_actions(tool))}.",
+            *details,
+        ]
+    )

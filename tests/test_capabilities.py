@@ -125,17 +125,22 @@ FastMCP = server.FastMCP  # mcp 1.x FastMCP or 2.x MCPServer, per server's impor
     "level,ui,hidden",
     [
         ("music", None, {"catalog", "discover", "queue"}),
-        ("music", "1", {"discover", "queue"}),
+        ("music", "1", {"catalog", "discover", "queue"}),
         ("api", None, {"queue"}),
         ("web", None, set()),
         (None, None, set()),
     ],
 )
-def test_hidden_tools(level, ui, hidden):
+def test_hidden_tools(monkeypatch, level, ui, hidden):
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     assert server.hidden_tools(caps.parse(level, ui)) == hidden
+    # Off macOS there is no Music.app and no Safari, so nothing to read there.
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
+    assert server.hidden_tools(caps.parse(level, ui)) == hidden | {"queue", "playback"}
 
 
 def test_apply_level_removes_tools(monkeypatch):
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     app = FastMCP("t")
     for name in ("playlist", "catalog", "discover", "queue"):
         app.tool(name=name)(lambda: "")
@@ -145,7 +150,8 @@ def test_apply_level_removes_tools(monkeypatch):
     assert set(removed) == {"catalog", "discover", "queue"} and names == {"playlist"}
 
 
-def test_apply_level_unrestricted_keeps_all():
+def test_apply_level_unrestricted_keeps_all(monkeypatch):
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     app = FastMCP("t")
     for name in ("playlist", "queue"):
         app.tool(name=name)(lambda: "")
@@ -156,7 +162,7 @@ def test_apply_level_unrestricted_keeps_all():
 def test_server_registers_the_tools_hidden_tools_names():
     # hidden_tools names must match real registrations or hiding silently fails.
     names = {t.name for t in asyncio.run(server.mcp.list_tools())}
-    assert {"catalog", "discover", "queue"} <= names
+    assert {"catalog", "discover", "queue", "playback"} <= names
 
 
 # -- full: everything, named --------------------------------------------------
@@ -171,7 +177,8 @@ def test_full_level_allows_every_mode():
     assert set(caps.MODES_BY_LEVEL["full"]) == {"auto", "native", "api", "safari", "chrome", "web"}
 
 
-def test_full_level_hides_no_tools():
+def test_full_level_hides_no_tools(monkeypatch):
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     assert server.hidden_tools(caps.parse("full", None)) == set()
 
 
