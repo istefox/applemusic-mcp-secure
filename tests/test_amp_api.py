@@ -220,10 +220,11 @@ def test_resolve_playlist_id_prefers_exact():
 
 
 @responses.activate
-def test_error_body_is_surfaced_and_logged(caplog):
-    """A failed mutation must carry the response body into the message AND log
-    the full body (enolgor's #37 ask — 500 bodies were being discarded)."""
-    body = '{"errors":[{"status":"500","detail":"upstream boom"}]}'
+def test_error_reason_is_surfaced_and_logged(caplog):
+    """A failed mutation must carry Apple's code and title into the message AND the
+    log, so a transient 500 can be told from a bad request. The rest of the body,
+    ``detail`` included, is free text and stays out (docs/logging-policy.md)."""
+    body = '{"errors":[{"status":"500","code":"50001","title":"Upstream Error","detail":"boom"}]}'
     responses.add(
         responses.POST,
         f"{amp_api.AMP}/me/library/playlists/p.x/tracks",
@@ -236,10 +237,9 @@ def test_error_body_is_surfaced_and_logged(caplog):
         ok, msg = amp_api.add_tracks("p.x", ["123"])
     assert ok is False
     assert "status 500" in msg
-    assert "upstream boom" in msg  # body snippet in the user-facing reason
-    assert any(
-        "upstream boom" in r.message or "upstream boom" in r.getMessage() for r in caplog.records
-    )
+    for text in (msg, caplog.text):
+        assert "50001" in text and "Upstream Error" in text
+        assert "boom" not in text
 
 
 @responses.activate

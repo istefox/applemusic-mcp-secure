@@ -1,7 +1,6 @@
 """Authentication and token management for Apple Music API."""
 
 import json
-import logging
 import os
 import re
 import sys
@@ -15,9 +14,9 @@ from urllib.parse import parse_qs
 import jwt
 import requests
 
-from . import paths
+from . import paths, redaction
 
-logger = logging.getLogger(__name__)
+logger = redaction.get_logger(__name__)
 
 DEFAULT_CONFIG_DIR = paths.config_dir()
 
@@ -80,6 +79,7 @@ def secret_set(key: str, value: str) -> None:
     out every keychain operation. Combined with file-precedence in
     ``secret_get``, this prevents a stale keychain value from shadowing a newer
     file token (the SSH-writes-file / GUI-writes-keychain flap)."""
+    redaction.register_secret_blob(value)  # so no log line or error can repeat it
     if _keyring_ok():
         try:
             _keyring.set_password(_KEYRING_SERVICE, key, value)
@@ -108,6 +108,14 @@ def secret_set(key: str, value: str) -> None:
 
 
 def secret_get(key: str) -> Optional[str]:
+    """Read a secret blob, and register its credentials for redaction."""
+    blob = _read_secret(key)
+    if blob is not None:
+        redaction.register_secret_blob(blob)
+    return blob
+
+
+def _read_secret(key: str) -> Optional[str]:
     """Read a secret blob. A file's EXISTENCE means it was the most recent write
     (keychain writes always delete the file), so the file wins and is migrated
     back into the keychain when one is available; otherwise read the keychain."""
@@ -278,7 +286,7 @@ def has_any_developer_token() -> bool:
     except Exception as exc:
         # Don't let a network blip during harvest look identical to "no credentials":
         # log it so a silently-downgraded write rail is at least visible in the logs.
-        logger.warning("has_any_developer_token: couldn't obtain a developer token: %s", exc)
+        logger.warning("has_any_developer_token: developer credentials unavailable: %s", exc)
         return False
 
 
@@ -291,7 +299,8 @@ def get_config_dir() -> Path:
         # A clear, actionable message beats a raw traceback (e.g. an unwritable
         # APPLEMUSIC_MCP_HOME, or a root-owned mount under a non-root user).
         raise RuntimeError(
-            f"Can't create the config directory at {config_dir}: {exc}. "
+            f"Can't create the config directory at {redaction.display_path(config_dir)}: "
+            f"{exc.strerror or type(exc).__name__}. "
             "Check that the path is writable (or set APPLEMUSIC_MCP_HOME to one that is)."
         ) from exc
     try:
@@ -367,7 +376,7 @@ def get_private_key_path(config: dict) -> Path:
     """Resolve the private key path from config."""
     path = Path(config["private_key_path"]).expanduser()
     if not path.exists():
-        raise FileNotFoundError(f"Private key not found: {path}")
+        raise FileNotFoundError(f"Private key not found: {redaction.display_path(path)}")
     return path
 
 

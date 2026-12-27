@@ -32,7 +32,6 @@ is only a fallback.
 
 from __future__ import annotations
 
-import logging
 import os
 import queue
 import sys
@@ -40,7 +39,9 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-logger = logging.getLogger(__name__)
+from .redaction import get_logger, safe_text
+
+logger = get_logger(__name__)
 
 MUSIC_URL = "https://music.apple.com"
 BROWSE_URL = f"{MUSIC_URL}/us/browse"
@@ -103,7 +104,7 @@ def _install_playwright_chromium() -> bool:
             )
         return r.returncode == 0
     except Exception as exc:
-        print(f"Chromium auto-install error: {exc}", file=sys.stderr, flush=True)
+        print(f"Chromium auto-install error: {safe_text(exc)}", file=sys.stderr, flush=True)
         return False
 
 
@@ -207,7 +208,7 @@ class _BrowserEngine:
                     self._pw = None
             except Exception:
                 pass
-            self._start_error = BrowserUnavailable(f"Could not launch browser: {exc}")
+            self._start_error = BrowserUnavailable(f"Could not launch browser: {safe_text(exc)}")
             self._ready.set()
             return
 
@@ -423,7 +424,7 @@ def _ensure_session_cookie(page) -> None:
         )
         logger.info("Set the saved media-user-token as the web-player cookie (authoritative).")
     except Exception as exc:
-        logger.warning("Couldn't set the saved token cookie: %s", exc)
+        logger.warning("Saved sign-in not applied to the web player: %s", exc)
 
 
 def _check_signed_in(page) -> bool:
@@ -506,9 +507,9 @@ def add_catalog_track_to_library(song_id: str, name: str = "") -> tuple[bool, st
     try:
         status = _engine.submit(lambda page: _add_via_api(page, song_id))
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
     except Exception as exc:  # noqa: BLE001 - surface page/JS errors to caller
-        return False, f"In-browser add failed for {label}: {exc}"
+        return False, f"In-browser add failed for {label}: {safe_text(exc)}"
     if status in (200, 202):
         return True, f"Added {label} to library (HTTP {status})"
     if status in (401, 403):
@@ -591,9 +592,9 @@ def play_catalog_track(catalog_id: str) -> tuple[bool, str]:
     try:
         return True, _play_message(_engine.submit(run))
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
     except Exception as exc:  # noqa: BLE001
-        return False, f"Browser play failed: {exc}"
+        return False, f"Browser play failed: {safe_text(exc)}"
 
 
 def _parse_music_url(url: str) -> Optional[dict]:
@@ -631,9 +632,9 @@ def play_descriptor(descriptor: dict, shuffle: bool = False) -> tuple[bool, str]
     try:
         return True, _play_message(_engine.submit(run))
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
     except Exception as exc:  # noqa: BLE001
-        return False, f"Browser play failed: {exc}"
+        return False, f"Browser play failed: {safe_text(exc)}"
 
 
 def play_url(music_url: str, shuffle: bool = False) -> tuple[bool, str]:
@@ -666,9 +667,9 @@ def reveal_url(music_url: str) -> tuple[bool, str]:
         _engine.submit(run)
         return True, f"Showing in browser: {music_url}"
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
     except Exception as exc:  # noqa: BLE001
-        return False, f"Browser reveal failed: {exc}"
+        return False, f"Browser reveal failed: {safe_text(exc)}"
 
 
 def playback_control(action: str, seconds: float = 0) -> tuple[bool, str]:
@@ -682,7 +683,7 @@ def playback_control(action: str, seconds: float = 0) -> tuple[bool, str]:
         res = _engine.submit(run)
         return (res == "ok"), res
     except Exception as exc:  # noqa: BLE001
-        return False, f"Browser control failed: {exc}"
+        return False, f"Browser control failed: {safe_text(exc)}"
 
 
 def browser_settings(
@@ -702,7 +703,7 @@ def browser_settings(
             f"repeat={['none', 'one', 'all'][state['repeat']]}"
         )
     except Exception as exc:  # noqa: BLE001
-        return False, f"Browser settings failed: {exc}"
+        return False, f"Browser settings failed: {safe_text(exc)}"
 
 
 def now_playing() -> Optional[dict]:
@@ -746,9 +747,9 @@ def queue_list() -> tuple[bool, Any]:
     try:
         return True, _engine.submit(run)
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
     except Exception as exc:  # noqa: BLE001
-        return False, f"Queue read failed: {exc}"
+        return False, f"Queue read failed: {safe_text(exc)}"
 
 
 def _queue_insert(catalog_id: str, later: bool) -> tuple[bool, str]:
@@ -763,9 +764,9 @@ def _queue_insert(catalog_id: str, later: bool) -> tuple[bool, str]:
         n = _engine.submit(run)
         return True, f"Queued to {where} ({n} in queue)"
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
     except Exception as exc:  # noqa: BLE001
-        return False, f"Queue insert failed: {exc}"
+        return False, f"Queue insert failed: {safe_text(exc)}"
 
 
 def queue_play_next(catalog_id: str) -> tuple[bool, str]:
@@ -797,9 +798,9 @@ def queue_set(catalog_ids: list) -> tuple[bool, str]:
             msg += f" — {len(ids) - n} not queued by the player (unplayable/region-locked)"
         return True, msg
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
     except Exception as exc:  # noqa: BLE001
-        return False, f"Queue set failed: {exc}"
+        return False, f"Queue set failed: {safe_text(exc)}"
 
 
 def queue_remove(index: int) -> tuple[bool, str]:
@@ -820,9 +821,9 @@ def queue_remove(index: int) -> tuple[bool, str]:
             return False, f"No queue item at index {index}"
         return True, f"Removed item {index} ({n} left in queue)"
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
     except Exception as exc:  # noqa: BLE001
-        return False, f"Queue remove failed: {exc}"
+        return False, f"Queue remove failed: {safe_text(exc)}"
 
 
 def queue_clear() -> tuple[bool, str]:
@@ -836,9 +837,9 @@ def queue_clear() -> tuple[bool, str]:
         _engine.submit(run)
         return True, "Cleared the queue"
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
     except Exception as exc:  # noqa: BLE001
-        return False, f"Queue clear failed: {exc}"
+        return False, f"Queue clear failed: {safe_text(exc)}"
 
 
 def queue_jump(index: int) -> tuple[bool, str]:
@@ -854,9 +855,9 @@ def queue_jump(index: int) -> tuple[bool, str]:
             return False, f"No queue item at index {index}"
         return True, f"Jumped to item {pos}"
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
     except Exception as exc:  # noqa: BLE001
-        return False, f"Queue jump failed: {exc}"
+        return False, f"Queue jump failed: {safe_text(exc)}"
 
 
 def queue_jump_id(catalog_id: str) -> tuple[bool, str]:
@@ -873,9 +874,9 @@ def queue_jump_id(catalog_id: str) -> tuple[bool, str]:
             return False, f"No queue item with catalog id {catalog_id}"
         return True, f"Jumped to item {pos}"
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
     except Exception as exc:  # noqa: BLE001
-        return False, f"Queue jump failed: {exc}"
+        return False, f"Queue jump failed: {safe_text(exc)}"
 
 
 def queue_autoplay(enabled: bool) -> tuple[bool, str]:
@@ -890,9 +891,9 @@ def queue_autoplay(enabled: bool) -> tuple[bool, str]:
         state = _engine.submit(run)
         return True, f"Autoplay {'on' if state else 'off'}"
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
     except Exception as exc:  # noqa: BLE001
-        return False, f"Queue autoplay failed: {exc}"
+        return False, f"Queue autoplay failed: {safe_text(exc)}"
 
 
 def is_available() -> bool:
@@ -949,7 +950,7 @@ def capture_and_save_user_token() -> bool:
     except Exception as exc:
         # Captured but couldn't persist (locked keychain, unwritable config dir).
         # Don't let it vanish into a poll's `except: pass` and time out silently.
-        logger.warning("Captured the Apple Music token but failed to save it: %s", exc)
+        logger.warning("Captured the Apple Music sign-in but failed to save it: %s", exc)
         return False
     return True
 
@@ -968,7 +969,7 @@ def signin_interactive(timeout_s: int = 90) -> tuple[bool, str]:
             return True, "Already signed in — your Apple Music session is captured."
         _engine.submit(_goto_music)  # bring up the window once
     except BrowserUnavailable as exc:
-        return False, str(exc)
+        return False, safe_text(exc)
 
     deadline = _time.monotonic() + timeout_s
     while _time.monotonic() < deadline:
@@ -1015,7 +1016,7 @@ def _cli_signin(timeout_s: int = 600) -> int:
             return 0
         _engine.submit(_goto_music)
     except BrowserUnavailable as exc:
-        print(f"Browser engine unavailable:\n{exc}", flush=True)
+        print(f"Browser engine unavailable:\n{safe_text(exc)}", flush=True)
         return 2
 
     print(
@@ -1050,7 +1051,7 @@ def _cli_add(song_id: str) -> int:
             print("Not signed in. Run: applemusic-mcp login", flush=True)
             return 1
     except BrowserUnavailable as exc:
-        print(f"Browser engine unavailable:\n{exc}", flush=True)
+        print(f"Browser engine unavailable:\n{safe_text(exc)}", flush=True)
         return 2
     ok, msg = add_catalog_track_to_library(song_id)
     print(("OK: " if ok else "FAIL: ") + msg, flush=True)

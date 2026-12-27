@@ -10,12 +10,13 @@ All IDs for the same entity point to shared metadata for maximum hit rate.
 """
 
 import json
-import logging
 import threading
 from pathlib import Path
 from typing import Optional
 
-logger = logging.getLogger(__name__)
+from .redaction import get_logger
+
+logger = get_logger(__name__)
 
 
 def get_cache_dir() -> Path:

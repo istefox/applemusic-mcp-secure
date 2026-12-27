@@ -22,6 +22,7 @@ import re
 import time
 
 from .applescript import run_applescript
+from .redaction import safe_text
 
 MUSIC_URL = "https://music.apple.com"
 
@@ -113,7 +114,7 @@ def media_user_token(open_tab: bool = True) -> tuple[bool, str]:
         return False, (
             _SETTING_OFF_MSG
             if _looks_like_js_blocked(out)
-            else (f"Couldn't read the session from Safari: {out}")
+            else (f"Couldn't read the session from Safari: {safe_text(out)}")
         )
     token = _parse_media_user_token(out)
     if not token:

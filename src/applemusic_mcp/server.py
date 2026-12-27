@@ -51,6 +51,7 @@ from . import applescript as asc
 from . import amp_api
 from .track_cache import get_track_cache, get_cache_dir
 from . import audit_log
+from . import redaction
 from . import __version__ as _pkg_version
 from . import paths
 from . import capabilities
@@ -1522,7 +1523,7 @@ def _api_error(e: Exception) -> str:
         amp_api.note_status(code, amp_api.API)
         if code == 429:
             return _SESSION_THROTTLED_MSG
-    return f"API Error: {e}"
+    return f"API Error: {redaction.safe_text(e)}"
 
 
 def _catalog_miss_reason(not_found_msg: str, rail: Optional[str] = None) -> str:
@@ -2955,9 +2956,9 @@ def _add_to_library_api(catalog_ids: list[str], content_type: str = "songs") -> 
             any(isinstance(arg, MaxRetryError) for arg in e.args)
             and not isinstance(e, requests.exceptions.SSLError)
         )
-        return False, str(e) if never_sent else _LIBRARY_ADD_UNANSWERED
+        return False, redaction.safe_text(e) if never_sent else _LIBRARY_ADD_UNANSWERED
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 def _add_songs_to_library(catalog_ids: list[str]) -> tuple[bool, str]:
@@ -3748,7 +3749,7 @@ def _rate_song_api(song_id: str, rating: str) -> tuple[bool, str]:
             )
         return False, f"API returned status {response.status_code}"
     except Exception as e:
-        return False, str(e)
+        return False, redaction.safe_text(e)
 
 
 # ============ PLAYLIST MANAGEMENT ============
@@ -3882,7 +3883,7 @@ def _playlist_list(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 # `playlist(action="tracks")` returns one page of this many tracks unless the
@@ -4354,7 +4355,7 @@ def _playlist_tracks(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _playlist_search(
@@ -4537,7 +4538,7 @@ def _playlist_create(name: str, description: str = "") -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _macos_only(action_name: str) -> Optional[str]:
@@ -5444,7 +5445,7 @@ def _add_songs(
         except requests.exceptions.RequestException as e:
             report.error = _api_error(e)
         except (FileNotFoundError, ValueError) as e:
-            report.error = f"Error: {e}"
+            report.error = f"Error: {redaction.safe_text(e)}"
         added = report.texts(_ADDED, _UNCONFIRMED)
         if added:
             audit_log.log_action(
@@ -6330,7 +6331,7 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _pin_tracks_to_replace(playlist_name: Optional[str], replace: str) -> tuple[list[str], str]:
@@ -6904,7 +6905,7 @@ def _library_search(
             # Capture so the API-fallback error path can surface what really
             # broke. Without this, an AS failure followed by missing-token
             # would only show "Developer token not found" — hiding the cause.
-            asc_error = as_err or "AppleScript search failed"
+            asc_error = redaction.safe_text(as_err or "AppleScript search failed")
         else:
             # AS succeeded with zero results — the song is genuinely not in
             # the user's library. On a tokenless macOS host, cascading to
@@ -6982,12 +6983,12 @@ def _library_search(
         return _with_clean_note(out, clean_note, format)
 
     except requests.exceptions.RequestException as e:
-        msg = f"API Error: {str(e)}"
+        msg = f"API Error: {redaction.safe_text(e)}"
         if asc_error:
             msg += f"\n\n(AppleScript also failed: {asc_error})"
         return msg
     except (FileNotFoundError, ValueError) as e:
-        msg = str(e)
+        msg = redaction.safe_text(e)
         if asc_error:
             msg += f"\n\n(AppleScript also failed: {asc_error})"
         return msg
@@ -7256,7 +7257,7 @@ def _library_recently_played(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 _REPLAY_KINDS = ("songs", "albums", "artists")
@@ -7387,7 +7388,7 @@ def _library_replay_recap(
     except amp_api.ReplayError as e:
         return _replay_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
     label = period["name"]
     attrs = summary["attributes"]
@@ -7520,7 +7521,7 @@ def _library_replay_add(year: str) -> str:
     except amp_api.ReplayError as e:
         return _replay_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
     if not periods:
         return _REPLAY_OFF_MSG
     targets = periods
@@ -7546,7 +7547,7 @@ def _library_replay_add(year: str) -> str:
             timeout=REQUEST_TIMEOUT,
         )
     except requests.exceptions.RequestException as e:
-        return f"Error adding Replay playlists: {e}"
+        return f"Error adding Replay playlists: {redaction.safe_text(e)}"
     if response.status_code in (401, 403):
         return (
             f"Error adding Replay playlists: not authorized ({response.status_code}). "
@@ -7857,7 +7858,7 @@ def _catalog_search(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 # ============ ISRC BATCH RESOLVE ============
@@ -7971,7 +7972,7 @@ def _catalog_resolve_isrc(isrcs: str, format: str = "text", full: bool = False) 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
     # "Asked and not returned" is a real absence; "never asked" is unknown. Folding
     # the second into the first would recreate the exact false-negative this whole
@@ -8268,7 +8269,7 @@ def _catalog_album_tracks(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _catalog_album_details(
@@ -8375,7 +8376,7 @@ def _catalog_album_details(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 # ============ LIBRARY BROWSING ============
@@ -8781,7 +8782,7 @@ def _library_browse(
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _library_favorites(
@@ -8870,7 +8871,7 @@ def _discover_recommendations(limit: int, format: str, export: str, full: bool) 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _discover_heavy_rotation(format: str, export: str, full: bool) -> str:
@@ -8915,7 +8916,7 @@ def _discover_heavy_rotation(format: str, export: str, full: bool) -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _library_recently_added(limit: int, format: str, export: str, full: bool) -> str:
@@ -8974,7 +8975,7 @@ def _library_recently_added(limit: int, format: str, export: str, full: bool) ->
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _discover_personal_station() -> str:
@@ -9012,7 +9013,7 @@ def _discover_personal_station() -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 @_tool(
@@ -9129,7 +9130,7 @@ def _discover_top_songs(artist: str, storefront: str = "") -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _discover_similar_artists(artist: str, storefront: str = "") -> str:
@@ -9197,7 +9198,7 @@ def _discover_similar_artists(artist: str, storefront: str = "") -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _discover_song_station(song_id: str, storefront: str = "") -> str:
@@ -9228,7 +9229,7 @@ def _discover_song_station(song_id: str, storefront: str = "") -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 # ============ RATINGS ============
@@ -9503,7 +9504,7 @@ def _catalog_song_details(song_id: str) -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _catalog_artist_details(artist: str) -> str:
@@ -9582,7 +9583,7 @@ def _catalog_artist_details(artist: str) -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _discover_charts(chart_type: str = "songs", storefront: str = "") -> str:
@@ -9621,7 +9622,7 @@ def _discover_charts(chart_type: str = "songs", storefront: str = "") -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _catalog_genres() -> str:
@@ -9649,7 +9650,7 @@ def _catalog_genres() -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 def _catalog_suggestions(term: str) -> str:
@@ -9678,7 +9679,7 @@ def _catalog_suggestions(term: str) -> str:
     except requests.exceptions.RequestException as e:
         return _api_error(e)
     except (FileNotFoundError, ValueError) as e:
-        return str(e)
+        return redaction.safe_text(e)
 
 
 @_tool(
@@ -9928,7 +9929,7 @@ def config(
                 )
                 return "\n".join(output)
             except Exception as e:
-                return f"Error listing storefronts: {e}"
+                return f"Error listing storefronts: {redaction.safe_text(e)}"
 
         # === CLEAR TRACK CACHE ===
         if action == "clear-tracks":
@@ -10046,7 +10047,7 @@ def config(
                 output.append(f"Track Metadata Cache: {num_tracks} entries, {size_str}")
             else:
                 output.append(f"Track Metadata Cache: {num_tracks} entries (not yet saved)")
-            output.append(f"  Location: {track_cache.cache_file}")
+            output.append(f"  Location: {redaction.display_file(track_cache.cache_file)}")
             if not read_only:
                 output.append(f"  Clear: config(action='clear-tracks')")
             output.append("")
@@ -10112,7 +10113,7 @@ def config(
                 output.append(f"Audit Log: {len(entries)}+ entries, {log_size_str}")
             else:
                 output.append("Audit Log: Empty (no operations logged yet)")
-            output.append(f"  Location: {log_path}")
+            output.append(f"  Location: {redaction.display_file(log_path)}")
             output.append(f"  View: config(action='audit-log')")
             if not read_only:
                 output.append(f"  Clear: config(action='clear-audit-log')")
@@ -10147,7 +10148,8 @@ def config(
         return f"Error: Unknown action '{action}'. Valid: {valid_actions}"
 
     except Exception as e:
-        return f"Error: {str(e)}"
+        # An I/O error names the file, and with it the user's home directory.
+        return f"Error: {redaction.safe_text(e)}"
 
 
 def _config_auth_status(mutation_status: "Optional[str]" = None) -> str:
@@ -10239,7 +10241,7 @@ def _config_auth_status(mutation_status: "Optional[str]" = None) -> str:
             else:
                 status.append(f"API Connection: FAILED ({response.status_code})")
         except Exception as e:
-            status.append(f"API Connection: ERROR - {str(e)}")
+            status.append(f"API Connection: ERROR - {redaction.safe_text(e)}")
 
     # Mutation path (catalog add, playlist edit, rate): amp-api + the harvested
     # web token. Reported separately because it can fail while the read path above
@@ -10701,7 +10703,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
             try:
                 ok, res = safari.media_user_token()
             except Exception as exc:  # noqa: BLE001
-                ok, res = False, str(exc)
+                ok, res = False, redaction.safe_text(exc)
             if ok:
                 save_user_token(res)
                 return (
@@ -10726,7 +10728,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
         try:
             ok, msg = browser.signin_interactive()
         except Exception as exc:  # noqa: BLE001
-            return f"Error: {exc}"
+            return f"Error: {redaction.safe_text(exc)}"
         if ok:
             return f"✓ {msg}"
         if msg == "still-waiting":
@@ -11606,9 +11608,9 @@ def _playback_play(
                     # Not in library — play it via the browser web player.
                     return _catalog_miss_play(album_name, album_artist, album_url, reveal)
         except requests.exceptions.RequestException as e:
-            return f"API Error searching catalog: {str(e)}"
+            return f"API Error searching catalog: {redaction.safe_text(e)}"
         except (FileNotFoundError, ValueError) as e:
-            return f"Error: {str(e)}"
+            return f"Error: {redaction.safe_text(e)}"
         return f"Album not found: {album}"
 
     # === TRACK ===
@@ -11673,11 +11675,11 @@ def _playback_play(
                         return ui_msg
                     return _catalog_miss_play(track_name, track_artist, song_url, reveal)
         except requests.exceptions.RequestException as e:
-            return f"Error looking up catalog ID {catalog_id}: {e}"
+            return f"Error looking up catalog ID {catalog_id}: {redaction.safe_text(e)}"
         except (FileNotFoundError, ValueError) as e:
-            return f"Error: {e}"
+            return f"Error: {redaction.safe_text(e)}"
         except Exception as e:  # noqa: BLE001 - surface, never swallow into "not found"
-            return f"Error looking up catalog ID {catalog_id}: {e}"
+            return f"Error looking up catalog ID {catalog_id}: {redaction.safe_text(e)}"
         # Reached only without an exception: a non-200/404 is a real API problem,
         # not a missing track — don't disguise it as "not found".
         if response.status_code not in (200, 404):

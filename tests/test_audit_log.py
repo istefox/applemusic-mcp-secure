@@ -11,6 +11,11 @@ import pytest
 from applemusic_mcp import audit_log
 
 
+def _recent() -> str:
+    """A timestamp inside the retention period; rows without one are not kept."""
+    return datetime.now(timezone.utc).isoformat()
+
+
 # Note: conftest.py provides mock_audit_log_for_all_tests (autouse) which
 # patches get_audit_log_path for all tests. We use that path directly.
 
@@ -18,8 +23,9 @@ from applemusic_mcp import audit_log
 class TestLogAction:
     """Tests for log_action function."""
 
-    def test_logs_basic_action(self, mock_audit_log_for_all_tests):
+    def test_logs_basic_action(self, mock_audit_log_for_all_tests, monkeypatch):
         """Should log a basic action with timestamp and details."""
+        monkeypatch.setenv(audit_log.NAMES_ENV, "1")
         audit_log.log_action("add_to_library", {"tracks": ["Song - Artist"], "mode": "catalog_ids"})
 
         assert mock_audit_log_for_all_tests.exists()
@@ -32,8 +38,9 @@ class TestLogAction:
         # Verify timestamp is valid ISO format
         datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00"))
 
-    def test_logs_action_with_undo_info(self, mock_audit_log_for_all_tests):
+    def test_logs_action_with_undo_info(self, mock_audit_log_for_all_tests, monkeypatch):
         """Should include undo_info when provided."""
+        monkeypatch.setenv(audit_log.NAMES_ENV, "1")
         audit_log.log_action(
             "delete_playlist",
             {"name": "My Playlist", "track_count": 10},
@@ -46,8 +53,9 @@ class TestLogAction:
         assert entry["undo_info"]["playlist_name"] == "My Playlist"
         assert len(entry["undo_info"]["tracks"]) == 2
 
-    def test_appends_multiple_entries(self, mock_audit_log_for_all_tests):
+    def test_appends_multiple_entries(self, mock_audit_log_for_all_tests, monkeypatch):
         """Should append multiple entries to the log file."""
+        monkeypatch.setenv(audit_log.NAMES_ENV, "1")
         audit_log.log_action("add_to_playlist", {"playlist": "Test", "tracks": ["A"]})
         audit_log.log_action("add_to_playlist", {"playlist": "Test", "tracks": ["B"]})
         audit_log.log_action("remove_from_playlist", {"playlist": "Test", "tracks": ["A"]})
@@ -104,9 +112,11 @@ class TestGetRecentEntries:
     def test_skips_invalid_json_lines(self, mock_audit_log_for_all_tests):
         """Should skip lines that are not valid JSON."""
         with open(mock_audit_log_for_all_tests, "w") as f:
-            f.write('{"action": "valid", "details": {}}\n')
+            f.write(json.dumps({"timestamp": _recent(), "action": "valid", "details": {}}) + "\n")
             f.write("not valid json\n")
-            f.write('{"action": "also_valid", "details": {}}\n')
+            f.write(
+                json.dumps({"timestamp": _recent(), "action": "also_valid", "details": {}}) + "\n"
+            )
 
         result = audit_log.get_recent_entries()
 

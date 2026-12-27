@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import itertools
 import json
-import logging
 import platform
 import threading
 
@@ -47,8 +46,9 @@ from .musickit_js import (
     _QUEUE_SET_JS,
     _SETTINGS_JS,
 )
+from .redaction import get_logger, safe_text
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # The kick/poll uses a `window.__amR` sentinel on the page, so two overlapping
 # MusicKit ops would stomp each other. Serialize them (no-op for the usual
@@ -213,7 +213,7 @@ def _run_musickit(
     if not ok:
         if safari._looks_like_js_blocked(out):
             return False, safari._SETTING_OFF_MSG
-        return False, f"Safari player error: {out}"
+        return False, f"Safari player error: {safe_text(out)}"
     out = (out or "").strip()
     if out == _NO_TAB:
         return False, _NO_TAB_MSG
@@ -222,7 +222,7 @@ def _run_musickit(
     try:
         data = json.loads(out)
     except Exception:
-        return False, f"Safari: unexpected response ({out[:120]})"
+        return False, f"Safari: unexpected response ({safe_text(out)[:120]})"
     if data.get("ok"):
         return True, data.get("v")
     err = str(data.get("e", ""))
@@ -231,7 +231,7 @@ def _run_musickit(
         return False, _NOT_AUTH_MSG
     if err == "musickit-not-ready" or "not-ready" in low or "not ready" in low:
         return False, _NOT_READY_MSG
-    return False, f"Safari player: {err}"
+    return False, f"Safari player: {safe_text(err)}"
 
 
 # -- public surface (drop-in parity with browser.py) ------------------------
@@ -338,7 +338,9 @@ def reveal_url(music_url: str) -> tuple[bool, str]:
 end tell"""
     ok, out = run_applescript(script)
     return (
-        (True, f"Showing in Safari: {music_url}") if ok else (False, f"Safari reveal failed: {out}")
+        (True, f"Showing in Safari: {music_url}")
+        if ok
+        else (False, f"Safari reveal failed: {safe_text(out)}")
     )
 
 
