@@ -1,0 +1,833 @@
+{
+  "applemusic_mcp_version": "0.25.1",
+  "configurations": {
+    "(no level)": {
+      "catalog": "8308bfda4c24",
+      "config": "213051455bec",
+      "discover": "33c130d75c16",
+      "library": "9a4523ad55c0",
+      "playback": "effaa5e52e29",
+      "playlist": "f7e5bfa969bf",
+      "queue": "0cc2a80afe4c"
+    },
+    "--level api": {
+      "catalog": "8308bfda4c24",
+      "config": "213051455bec",
+      "discover": "33c130d75c16",
+      "library": "9a4523ad55c0",
+      "playback": "effaa5e52e29",
+      "playlist": "f7e5bfa969bf"
+    },
+    "--level api --allow-ui": {
+      "catalog": "8308bfda4c24",
+      "config": "213051455bec",
+      "discover": "33c130d75c16",
+      "library": "9a4523ad55c0",
+      "playback": "effaa5e52e29",
+      "playlist": "f7e5bfa969bf"
+    },
+    "--level full": {
+      "catalog": "8308bfda4c24",
+      "config": "213051455bec",
+      "discover": "33c130d75c16",
+      "library": "9a4523ad55c0",
+      "playback": "effaa5e52e29",
+      "playlist": "f7e5bfa969bf",
+      "queue": "0cc2a80afe4c"
+    },
+    "--level music": {
+      "config": "213051455bec",
+      "library": "9a4523ad55c0",
+      "playback": "effaa5e52e29",
+      "playlist": "f7e5bfa969bf"
+    },
+    "--level music --allow-ui": {
+      "catalog": "8308bfda4c24",
+      "config": "213051455bec",
+      "library": "9a4523ad55c0",
+      "playback": "effaa5e52e29",
+      "playlist": "f7e5bfa969bf"
+    },
+    "--level web": {
+      "catalog": "8308bfda4c24",
+      "config": "213051455bec",
+      "discover": "33c130d75c16",
+      "library": "9a4523ad55c0",
+      "playback": "effaa5e52e29",
+      "playlist": "f7e5bfa969bf",
+      "queue": "0cc2a80afe4c"
+    }
+  },
+  "definitions": {
+    "catalog": {
+      "8308bfda4c24": {
+        "annotations": {
+          "destructiveHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": true,
+          "title": "Catalog search"
+        },
+        "description": "Apple Music catalog. Actions: search, resolve, album_tracks, album_details, song_details, artist_details, genres, suggestions.\n\n    `search` is discovery: one query in, a ranked list out, for browsing.\n\n    `resolve` is identification: N identifiers in, N verdicts out, writing nothing —\n    use it (never repeated `search`) to turn a track list into catalog IDs. It routes\n    on which identifier you have:\n\n    - `resolve(isrcs=...)` — exact, 25 per request. ISRCs come with Spotify/Rekordbox/\n      Plex exports; this is what keeps a large import under Apple's rate limit.\n    - `resolve(tracks=...)` — titles/artists, fuzzy, reporting how confident each match\n      is so a wrong edition gets caught before it's written. One request per track, so\n      it's capped at 25 (raise with `max_tracks`, not `limit`).\n\n    Either way the IDs come back ready for `playlist(action=\"add\", track=...)` (IDs not in\n    the user's library also need auto_add=True, which adds them to it) — or use\n    `playlist(action=\"add\", dry_run=True)` to preview against a specific playlist,\n    which also reports what's already in it.\n    ",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "default": "search",
+              "title": "Action",
+              "type": "string"
+            },
+            "album": {
+              "default": "",
+              "title": "Album",
+              "type": "string"
+            },
+            "artist": {
+              "default": "",
+              "title": "Artist",
+              "type": "string"
+            },
+            "chart_type": {
+              "default": "songs",
+              "title": "Chart Type",
+              "type": "string"
+            },
+            "clean_only": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Clean Only"
+            },
+            "export": {
+              "default": "none",
+              "title": "Export",
+              "type": "string"
+            },
+            "format": {
+              "default": "text",
+              "title": "Format",
+              "type": "string"
+            },
+            "full": {
+              "default": false,
+              "title": "Full",
+              "type": "boolean"
+            },
+            "isrcs": {
+              "default": "",
+              "title": "Isrcs",
+              "type": "string"
+            },
+            "limit": {
+              "default": 15,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "max_tracks": {
+              "default": 0,
+              "title": "Max Tracks",
+              "type": "integer"
+            },
+            "offset": {
+              "default": 0,
+              "title": "Offset",
+              "type": "integer"
+            },
+            "query": {
+              "default": "",
+              "title": "Query",
+              "type": "string"
+            },
+            "song_id": {
+              "default": "",
+              "title": "Song Id",
+              "type": "string"
+            },
+            "term": {
+              "default": "",
+              "title": "Term",
+              "type": "string"
+            },
+            "tracks": {
+              "default": "",
+              "title": "Tracks",
+              "type": "string"
+            },
+            "types": {
+              "default": "songs",
+              "title": "Types",
+              "type": "string"
+            }
+          },
+          "title": "catalogArguments",
+          "type": "object"
+        },
+        "name": "catalog",
+        "outputSchema": {
+          "properties": {
+            "result": {
+              "title": "Result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "catalogOutput",
+          "type": "object"
+        }
+      }
+    },
+    "config": {
+      "213051455bec": {
+        "annotations": {
+          "destructiveHint": true,
+          "openWorldHint": true,
+          "readOnlyHint": false,
+          "title": "Settings & auth"
+        },
+        "description": "Config, cache, and authentication.\n\n    Settings/cache actions: info, set-pref, list-storefronts, audit-log,\n    clear-tracks, clear-exports, clear-audit-log.\n\n    Auth actions (no terminal needed — just ask):\n    - auth-status (or status): which tokens are active, expiry/auto-renew, what works, next step\n    - signin: open a browser to sign in (any OS) and capture your session\n    - logout: sign out — clears your user token + browser session so you can switch accounts (needs confirm=True)\n    - reset: wipe ALL credentials for a clean slate or to drop a dev token for the web path; keeps your .p8 (needs confirm=True)\n    ",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "default": "info",
+              "title": "Action",
+              "type": "string"
+            },
+            "confirm": {
+              "default": false,
+              "title": "Confirm",
+              "type": "boolean"
+            },
+            "days_old": {
+              "default": 0,
+              "title": "Days Old",
+              "type": "integer"
+            },
+            "limit": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "preference": {
+              "default": "",
+              "title": "Preference",
+              "type": "string"
+            },
+            "string_value": {
+              "default": "",
+              "title": "String Value",
+              "type": "string"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Value"
+            }
+          },
+          "title": "configArguments",
+          "type": "object"
+        },
+        "name": "config",
+        "outputSchema": {
+          "properties": {
+            "result": {
+              "title": "Result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "configOutput",
+          "type": "object"
+        }
+      }
+    },
+    "discover": {
+      "33c130d75c16": {
+        "annotations": {
+          "destructiveHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": true,
+          "title": "Discover"
+        },
+        "description": "Personalized discovery. Actions: recommendations, heavy_rotation, personal_station, charts, top_songs, similar_artists, song_station.",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "default": "recommendations",
+              "title": "Action",
+              "type": "string"
+            },
+            "artist": {
+              "default": "",
+              "title": "Artist",
+              "type": "string"
+            },
+            "chart_type": {
+              "default": "songs",
+              "title": "Chart Type",
+              "type": "string"
+            },
+            "export": {
+              "default": "none",
+              "title": "Export",
+              "type": "string"
+            },
+            "format": {
+              "default": "text",
+              "title": "Format",
+              "type": "string"
+            },
+            "full": {
+              "default": false,
+              "title": "Full",
+              "type": "boolean"
+            },
+            "limit": {
+              "default": 50,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "song_id": {
+              "default": "",
+              "title": "Song Id",
+              "type": "string"
+            },
+            "storefront": {
+              "default": "",
+              "title": "Storefront",
+              "type": "string"
+            }
+          },
+          "title": "discoverArguments",
+          "type": "object"
+        },
+        "name": "discover",
+        "outputSchema": {
+          "properties": {
+            "result": {
+              "title": "Result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "discoverOutput",
+          "type": "object"
+        }
+      }
+    },
+    "library": {
+      "9a4523ad55c0": {
+        "annotations": {
+          "destructiveHint": true,
+          "openWorldHint": true,
+          "readOnlyHint": false,
+          "title": "Library"
+        },
+        "description": "Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). Signed in, it reads Apple directly and each year includes its Replay playlist's id; without the sign-in or at the music level it reads the \"Replay YYYY\" and \"Replay All Time\" playlists the user added to Music.app (top songs only, no play counts). replay_action='add' instead adds the Replay playlists to the library (year='' every one, or one year/'all-time'), skipping ones already there; it needs the sign-in. The Replay playlists then work like any playlist in the playlist tool. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (developer token — generated or harvested — plus a media-user-token from `signin`); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app). With track empty and artist set, action='rate' acts on the ARTIST (Favorite, the red star in Music's All Artists): rate_action 'love' favorites, 'clear' removes, 'get' says which; artist is a name or catalog artist ID; needs the sign-in (`applemusic-mcp login`).",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "default": "search",
+              "title": "Action",
+              "type": "string"
+            },
+            "album": {
+              "default": "",
+              "title": "Album",
+              "type": "string"
+            },
+            "artist": {
+              "default": "",
+              "title": "Artist",
+              "type": "string"
+            },
+            "clean_only": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Clean Only"
+            },
+            "export": {
+              "default": "none",
+              "title": "Export",
+              "type": "string"
+            },
+            "fetch_explicit": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Fetch Explicit"
+            },
+            "format": {
+              "default": "text",
+              "title": "Format",
+              "type": "string"
+            },
+            "full": {
+              "default": false,
+              "title": "Full",
+              "type": "boolean"
+            },
+            "item_type": {
+              "default": "songs",
+              "title": "Item Type",
+              "type": "string"
+            },
+            "limit": {
+              "default": 25,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "offset": {
+              "default": 0,
+              "title": "Offset",
+              "type": "integer"
+            },
+            "query": {
+              "default": "",
+              "title": "Query",
+              "type": "string"
+            },
+            "rate_action": {
+              "default": "",
+              "title": "Rate Action",
+              "type": "string"
+            },
+            "replay_action": {
+              "default": "",
+              "title": "Replay Action",
+              "type": "string"
+            },
+            "stars": {
+              "default": 0,
+              "title": "Stars",
+              "type": "integer"
+            },
+            "track": {
+              "default": "",
+              "title": "Track",
+              "type": "string"
+            },
+            "types": {
+              "default": "songs",
+              "title": "Types",
+              "type": "string"
+            },
+            "year": {
+              "default": "",
+              "title": "Year",
+              "type": "string"
+            }
+          },
+          "title": "libraryArguments",
+          "type": "object"
+        },
+        "name": "library",
+        "outputSchema": {
+          "properties": {
+            "result": {
+              "title": "Result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "libraryOutput",
+          "type": "object"
+        }
+      }
+    },
+    "playback": {
+      "effaa5e52e29": {
+        "annotations": {
+          "destructiveHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false,
+          "title": "Playback transport"
+        },
+        "description": "Playback transport. play/control/now_playing/settings run on the engine the\n    `mode` preference resolves to — native Music.app (macOS), the Safari web player\n    (macOS), or the Chrome web player (any OS). Override it for ONE call with\n    `engine=`: 'native', 'safari', 'chrome', 'web' (the web engine — Safari on macOS,\n    Chrome off-mac), or 'auto'. control/now_playing follow whichever engine is\n    actively playing (so after a Safari queue, pause/next reach Safari). Safari needs\n    a signed-in Safari + \"Allow JavaScript from Apple Events\"; Chrome needs a\n    signed-in Chrome (`applemusic-mcp login`) + a desktop session. reveal and airplay\n    are macOS-only. For the Up Next queue, use the separate `queue` tool.\n    Actions: play, control, now_playing, settings, reveal, airplay.",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "default": "now_playing",
+              "title": "Action",
+              "type": "string"
+            },
+            "add_to_library": {
+              "default": false,
+              "title": "Add To Library",
+              "type": "boolean"
+            },
+            "album": {
+              "default": "",
+              "title": "Album",
+              "type": "string"
+            },
+            "artist": {
+              "default": "",
+              "title": "Artist",
+              "type": "string"
+            },
+            "control": {
+              "default": "",
+              "title": "Control",
+              "type": "string"
+            },
+            "device_name": {
+              "default": "",
+              "title": "Device Name",
+              "type": "string"
+            },
+            "engine": {
+              "default": "",
+              "title": "Engine",
+              "type": "string"
+            },
+            "playlist": {
+              "default": "",
+              "title": "Playlist",
+              "type": "string"
+            },
+            "repeat": {
+              "default": "",
+              "title": "Repeat",
+              "type": "string"
+            },
+            "reveal": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reveal"
+            },
+            "seconds": {
+              "default": 0,
+              "title": "Seconds",
+              "type": "number"
+            },
+            "shuffle": {
+              "default": false,
+              "title": "Shuffle",
+              "type": "boolean"
+            },
+            "shuffle_mode": {
+              "default": "",
+              "title": "Shuffle Mode",
+              "type": "string"
+            },
+            "track": {
+              "default": "",
+              "title": "Track",
+              "type": "string"
+            },
+            "track_name": {
+              "default": "",
+              "title": "Track Name",
+              "type": "string"
+            },
+            "url": {
+              "default": "",
+              "title": "Url",
+              "type": "string"
+            },
+            "volume": {
+              "default": -1,
+              "title": "Volume",
+              "type": "integer"
+            }
+          },
+          "title": "playbackArguments",
+          "type": "object"
+        },
+        "name": "playback",
+        "outputSchema": {
+          "properties": {
+            "result": {
+              "title": "Result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "playbackOutput",
+          "type": "object"
+        }
+      }
+    },
+    "playlist": {
+      "f7e5bfa969bf": {
+        "annotations": {
+          "destructiveHint": true,
+          "openWorldHint": true,
+          "readOnlyHint": false,
+          "title": "Playlists & folders"
+        },
+        "description": "Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, sort, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) On macOS any playlist input also takes the playlist's ID from action='list' (16 hex characters), which picks exactly that one when names repeat. To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return \"added to your library — re-run to attach\"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost. On macOS a swap needs the playlist's name or its 16-character ID, not a p. ID, and stops before adding if `replace` matches no track or several. action='sort' orders a playlist by sort_by ('artist' — then album, disc, track; 'album'; 'title'; 'year'). By default it writes a NEW sorted copy ('<name> (sorted by artist)', or new_name) and leaves the original untouched. in_place=True reorders the original itself, which is a little destructive: Apple offers no way to reorder a playlist, so it first writes the sorted copy as a backup, then empties the original and refills it from the backup in order, checks the result, and only then deletes the backup; if any step fails the backup is kept and named. Side effects of in_place: each song's 'date added' to that playlist becomes today, and the change syncs to the user's devices and to anyone the playlist is shared with. Smart and Apple Music playlists can only be sorted as a copy. dry_run=True previews the new order without writing. Tell the user which mode ran. To just SHOW a playlist sorted (nothing written, no copy), use action='tracks' with sort_by; limit/offset page it. Prefer that when the user only wants to see the order.",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "default": "list",
+              "title": "Action",
+              "type": "string"
+            },
+            "album": {
+              "default": "",
+              "title": "Album",
+              "type": "string"
+            },
+            "allow_duplicates": {
+              "default": false,
+              "title": "Allow Duplicates",
+              "type": "boolean"
+            },
+            "artist": {
+              "default": "",
+              "title": "Artist",
+              "type": "string"
+            },
+            "auto_add": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Auto Add"
+            },
+            "description": {
+              "default": "",
+              "title": "Description",
+              "type": "string"
+            },
+            "dry_run": {
+              "default": false,
+              "title": "Dry Run",
+              "type": "boolean"
+            },
+            "export": {
+              "default": "none",
+              "title": "Export",
+              "type": "string"
+            },
+            "fetch_explicit": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Fetch Explicit"
+            },
+            "filter": {
+              "default": "",
+              "title": "Filter",
+              "type": "string"
+            },
+            "folder": {
+              "default": "",
+              "title": "Folder",
+              "type": "string"
+            },
+            "format": {
+              "default": "text",
+              "title": "Format",
+              "type": "string"
+            },
+            "full": {
+              "default": false,
+              "title": "Full",
+              "type": "boolean"
+            },
+            "in_place": {
+              "default": false,
+              "title": "In Place",
+              "type": "boolean"
+            },
+            "limit": {
+              "default": 500,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "name": {
+              "default": "",
+              "title": "Name",
+              "type": "string"
+            },
+            "new_name": {
+              "default": "",
+              "title": "New Name",
+              "type": "string"
+            },
+            "offset": {
+              "default": 0,
+              "title": "Offset",
+              "type": "integer"
+            },
+            "playlist": {
+              "default": "",
+              "title": "Playlist",
+              "type": "string"
+            },
+            "query": {
+              "default": "",
+              "title": "Query",
+              "type": "string"
+            },
+            "replace": {
+              "default": "",
+              "title": "Replace",
+              "type": "string"
+            },
+            "sort_by": {
+              "default": "",
+              "title": "Sort By",
+              "type": "string"
+            },
+            "source": {
+              "default": "",
+              "title": "Source",
+              "type": "string"
+            },
+            "track": {
+              "default": "",
+              "title": "Track",
+              "type": "string"
+            },
+            "verify": {
+              "default": true,
+              "title": "Verify",
+              "type": "boolean"
+            }
+          },
+          "title": "playlistArguments",
+          "type": "object"
+        },
+        "name": "playlist",
+        "outputSchema": {
+          "properties": {
+            "result": {
+              "title": "Result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "playlistOutput",
+          "type": "object"
+        }
+      }
+    },
+    "queue": {
+      "0cc2a80afe4c": {
+        "annotations": {
+          "destructiveHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false,
+          "title": "Up Next queue"
+        },
+        "description": "The Up Next play queue — the web player's own MusicKit state (the same Up Next\n    you see in the player). It runs on a web engine: Safari on macOS (no Chrome\n    needed) or Chrome elsewhere, picked by your `mode` (auto/safari/chrome) or a\n    per-call `engine=` ('safari' | 'chrome'). Using the queue makes it the active\n    playback engine, so transport controls reach it. Native (Music.app) mode has no\n    Up Next — set mode to safari/chrome or pass engine='safari'.\n\n    Actions:\n    - `list` — show Up Next (▶ marks the current item; indices are 0-based)\n    - `set` — replace the whole queue in order, one call (`track`=comma/newline-separated ids or names)\n    - `play_next` — insert a track right after the current one (`track`=name or catalog id, optional `artist`)\n    - `play_last` — append a track to the end of Up Next\n    - `remove` — remove the item at `index` (can't remove the currently-playing item — jump away first)\n    - `clear` — empty the queue\n    - `jump` — jump playback to a track: by `track` (name or catalog id — drift-proof, preferred since Up Next auto-advances) or by `index`\n    - `autoplay` — set Autoplay (∞: keep playing similar music when the queue ends); pass `enabled=true` or `enabled=false` (required)\n    ",
+        "inputSchema": {
+          "properties": {
+            "action": {
+              "default": "list",
+              "title": "Action",
+              "type": "string"
+            },
+            "artist": {
+              "default": "",
+              "title": "Artist",
+              "type": "string"
+            },
+            "enabled": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Enabled"
+            },
+            "engine": {
+              "default": "",
+              "title": "Engine",
+              "type": "string"
+            },
+            "index": {
+              "default": -1,
+              "title": "Index",
+              "type": "integer"
+            },
+            "track": {
+              "default": "",
+              "title": "Track",
+              "type": "string"
+            }
+          },
+          "title": "queueArguments",
+          "type": "object"
+        },
+        "name": "queue",
+        "outputSchema": {
+          "properties": {
+            "result": {
+              "title": "Result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "queueOutput",
+          "type": "object"
+        }
+      }
+    }
+  },
+  "mcp_sdk_version": "1.30.0",
+  "protocol_version": "2025-11-25"
+}
