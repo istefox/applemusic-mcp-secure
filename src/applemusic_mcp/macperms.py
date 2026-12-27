@@ -140,20 +140,24 @@ def _automation_rows(app: str, bundle_id: str, used_for: str, who: str) -> list[
     return rows
 
 
-def report_lines(level: Level, who: str) -> list[str]:
+def report_lines(level: Level, who: str, *, read_only: bool = False) -> list[str]:
     """Status lines for the permissions ``level`` needs. ``who`` names the app
-    macOS asks (e.g. "your terminal"). Empty off macOS."""
+    macOS asks (e.g. "your terminal"). Empty off macOS.
+
+    A ``read_only`` server never clicks or signs in, so the Accessibility rows
+    are left out and the others name only what it reads."""
     if sys.platform != "darwin":
         return []
     lines = [f"macOS permissions (granted to {who}):"]
-    lines += _automation_rows(
-        "Music", "com.apple.Music", "your library, playlists and playback in Music.app", who
-    )
+    music = "your library, playlists and playback in Music.app"
+    safari = "signing in, and the Safari web player"
+    if read_only:
+        music = "reading your library, playlists and what is playing in Music.app"
+        safari = "reading a Safari web player that is already open"
+    lines += _automation_rows("Music", "com.apple.Music", music, who)
     if level.web:
-        lines += _automation_rows(
-            "Safari", "com.apple.Safari", "signing in, and the Safari web player", who
-        )
-    if level.ui:
+        lines += _automation_rows("Safari", "com.apple.Safari", safari, who)
+    if level.ui and not read_only:
         trusted = accessibility()
         state = {True: "granted", False: "not granted"}.get(trusted, "couldn't check")
         lines += [

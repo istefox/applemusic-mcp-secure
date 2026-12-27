@@ -13,7 +13,7 @@ Fixes made here may also be proposed to upstream. The rule for each change:
 | Generic fix: a bug or weakness that affects any user | Lands here, and is a candidate for upstream |
 | Personal policy: stricter defaults, disabled features, repository settings | Stays here |
 
-**State on 2026-12-26:** the server code is identical to upstream 0.25.1. The protections below are planned, not implemented: the fork behaves exactly like upstream. Update this line and the table below when a work item lands.
+**State on 2026-12-27:** the server code is based on upstream 0.25.1. The MCP server is read-only (AM-004): each action is classified in `src/applemusic_mcp/policy.py`, and only reads are run. The protections marked "Planned" below are not implemented yet. Update this line and the table below when a work item lands.
 
 ## Risks
 
@@ -21,7 +21,7 @@ Fixes made here may also be proposed to upstream. The rule for each change:
 
 | Risk the fork targets | Status |
 |---|---|
-| **Wrong deletion target.** A delete or edit reaches a playlist, folder or track other than the intended one. Upstream already refuses some ambiguous and built-in targets; the fork aims to go further. | Planned: AM-006 (block destructive operations), AM-005A/B/C (preview and confirm writes) |
+| **Wrong deletion target.** A delete or edit reaches a playlist, folder or track other than the intended one. Upstream already refuses some ambiguous and built-in targets; the fork aims to go further. | In place: AM-004 (only reads are run). Planned: AM-006 (block destructive operations), AM-005A/B/C (preview and confirm writes) |
 | **Hostile instructions in names.** Text in a track, artist or playlist name is read by the assistant as a command. | Planned: AM-008B (treat music metadata as untrusted), AM-005A/B/C |
 | **Token exposure.** Apple Music credentials leak through files, logs or output. | Planned: AM-003A/B/C (credential storage), AM-008A (log redaction) |
 
@@ -42,7 +42,7 @@ Always set the level explicitly. Without `--level` the server runs unrestricted,
 
 Leaving out `--allow-ui` is not enough on its own: if the server inherits `APPLEMUSIC_ALLOW_UI=1` (or `true`, or `yes`) from its environment, clicking inside apps stays on. Set the variable to `0` in the MCP client config, as in the example below, and unset it in any shell where you run the server yourself.
 
-> **Levels limit the routes the server uses, not what it can delete.** At `music` it can still permanently delete playlists, folders and library tracks, remove tracks from playlists, and reorder a playlist in place. Keep your MCP client's confirmation prompt on for the `playlist` and `library` tools, and read each request before approving it.
+> **Levels limit the routes the server uses. Read-only mode limits what it does.** At every level the server runs only the actions classified as reads, and no tool, preference or level changes that.
 
 ## Install this fork's code
 

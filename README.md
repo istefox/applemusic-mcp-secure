@@ -13,6 +13,17 @@ MCP server for Apple Music. It gives any [MCP client](https://modelcontextprotoc
 
 *"Create a playlist called Road Trip and fill it with upbeat 90s alternative."* · *"Play my workout playlist on shuffle, and queue up Bohemian Rhapsody next."* · *"What have I been listening to lately, and what's topping the charts?"*
 
+## Read-only in this fork
+
+In this fork the assistant can only read. It can list and search playlists, folders and the library, look things up in the catalog, see what is playing and the Up Next queue, and check the server's settings and sign-in state. Every other action is refused before anything runs, at every `--level` and whatever preferences are saved: editing playlists or the library, ratings, playback and queue control, exports, new snapshots, changing settings, signing in or out.
+
+- The level still decides which services the reads may use. Catalog search needs `api` or higher; it no longer clicks in the Music app.
+- `queue` and `now_playing` can read Apple Music in Safari, only if a tab is already open and signed in. They never open one, and they don't read Chrome.
+- `queue` and `playback` are offered only on macOS, because everything they can read is there.
+- Signing in, signing out and resetting are done by you with the [CLI](#cli).
+
+The rest of this page comes from the original project and also describes the actions that this fork refuses.
+
 ## Choose how much it can reach
 
 You decide what this server may touch, in your MCP client's config. The assistant can't change it, and tools that need more than you allowed aren't offered to it at all.
