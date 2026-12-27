@@ -2084,12 +2084,14 @@ class TestUnifiedAutoSearchToPlaylist:
 
 
 class TestRateSongApi:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_invalid_rating(self):
         ok, msg = server._rate_song_api("song123", "neutral")
         assert ok is False
         assert "must be" in msg
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_love_success(self, mock_config_dir, mock_developer_token, mock_user_token):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses.add(
@@ -2102,6 +2104,7 @@ class TestRateSongApi:
         assert "love" in msg
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_dislike_success(self, mock_config_dir, mock_developer_token, mock_user_token):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses.add(
@@ -2113,6 +2116,7 @@ class TestRateSongApi:
         assert ok is True
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_unauthorized(self, mock_config_dir, mock_developer_token, mock_user_token):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses.add(
@@ -2125,6 +2129,7 @@ class TestRateSongApi:
         assert "401" in msg
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_other_error(self, mock_config_dir, mock_developer_token, mock_user_token):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         responses.add(
@@ -2630,6 +2635,7 @@ class TestAutoSearchAndAddException:
 class TestRateSongApiException:
     """server.py:2405-2406 — except branch when requests.put raises."""
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_exception_returns_error(self, mock_config_dir, mock_developer_token, mock_user_token):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         with patch("requests.put", side_effect=ConnectionError("timeout")):
@@ -2699,6 +2705,7 @@ def test_attach_error_translates_10006():
     assert server._attach_error("X", "boom") == "X: boom"
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_gc_exports_bounds_dir(tmp_path, monkeypatch):
     """_gc_exports drops old timestamped exports and caps count, but never touches
     cache.json / the audit log / snapshots."""
@@ -3367,6 +3374,7 @@ class TestThrottleHonesty:
         assert "action='match'" in result
         assert "USABC1234567" in result  # shows what an ISRC looks like
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_path_401_while_throttled_admits_it_cannot_tell(self, monkeypatch):
         """Same ambiguity as add — the remove path got the same fix."""
         monkeypatch.setattr(

@@ -88,13 +88,12 @@ Redirects are refused. Proxy settings and saved logins from the environment are 
 |---|---|
 | `~/.config/applemusic-mcp` | Preferences, tokens, the `.p8` key |
 | `~/.cache/applemusic-mcp` | Track cache, activity log, exports and snapshots |
-| `~/.applemusic-mcp` | A browser profile, only if an older version made one. It is never opened or deleted |
+| `~/.applemusic-mcp` | A browser profile, only if an older version made one. It is never opened. If it has no ownership file, `reset --all` refuses to delete anything, see [deleting local data](#deleting-local-data) |
 
 - Existing files in these folders keep working. New ones can be read only by you.
 - The `.p8` key must be in the config folder. If `config.json` names a key somewhere else, copy the key into the folder and update `private_key_path`.
 - Links are refused, both for files and for any folder on the way.
 - To move the folders set `APPLEMUSIC_MCP_HOME`, or one of `APPLEMUSIC_CONFIG_DIR`, `APPLEMUSIC_CACHE_DIR` and `APPLEMUSIC_DATA_DIR`. Each must be a full path to a folder used by nothing else. The home folder, shared folders and folders with other files in them stop the start.
-- `applemusic-mcp reset --all --force` deletes the files this server writes, the key included. Other files stay.
 - The server doesn't start on systems without the file protections this needs. Windows is one of them.
 
 ## Settings
@@ -104,3 +103,30 @@ Redirects are refused. Proxy settings and saved logins from the environment are 
 **`mode` preference:** `auto` (default) or `native` (Music.app). It picks between routes that are on, and never turns one on. A saved `api`, `safari`, `chrome` or `web` is ignored, and `config(action="info")` says so. In this fork the assistant can't change preferences: edit `config.json` in the config folder.
 
 **From source:** `git clone … && pip install -e .`, then point the config `command` at `<repo>/venv/bin/applemusic-mcp` or use `python -m applemusic_mcp`.
+
+## Deleting local data
+
+Only the command line deletes local data. The MCP server can't.
+
+- `applemusic-mcp logout` deletes the saved user token.
+- `applemusic-mcp reset --force` deletes the sign-ins and `config.json`, and keeps your `.p8` key. Neither of the two touches a browser profile left by an older version.
+- `applemusic-mcp reset --all --force` deletes everything below, including the `.p8`. Apple lets you download a key only once.
+
+| Directory | Default | Moved by | What it may contain |
+|---|---|---|---|
+| Config | `~/.config/applemusic-mcp` | `APPLEMUSIC_CONFIG_DIR` | `config.json`, `developer_token.json`, `music_user_token.json`, `harvested_token.json`, `auth.html`, `*.p8` |
+| Data | `~/.applemusic-mcp` | `APPLEMUSIC_DATA_DIR` | `chrome/` |
+| Cache | `~/.cache/applemusic-mcp` | `APPLEMUSIC_CACHE_DIR` | `cache.json`, `track_cache.json`, `audit_log.*`, exports such as `songs_20260101_120000.csv`, `snapshots/` |
+
+`APPLEMUSIC_MCP_HOME` moves all three at once. Set these variables before the first use.
+
+`reset --all` runs in a terminal and asks you to type a sentence. It checks every directory first, and if one doesn't pass, nothing is deleted:
+
+- The directory has the ownership file `applemusic-mcp-owner`, written when this version created it. Copying the file or the directory doesn't work, and neither does creating the directory yourself.
+- It contains only the names in the table. Anything else stops the reset, including the `.DS_Store` that Finder adds and a temporary file left by a write that was interrupted.
+- It belongs to you, other users can't write to it, and its path contains no links.
+- It isn't your home directory or one that contains it, and no directory is inside another.
+
+**If it refuses**, read the reason, look inside the directories, and delete them yourself. This is the normal case for directories made by an earlier version, moved to another disk, or restored from a backup, and on Windows, where `reset --all` isn't available.
+
+**If it stops halfway**, it says that the reset is incomplete and exits with code 2. What was deleted isn't restored, and nothing is tried again. Without the config directory, the sign-ins in the keychain are left alone.

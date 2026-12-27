@@ -149,6 +149,7 @@ class TestListStorefronts:
 
 
 class TestClearTracks:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_clear_tracks(self, mock_config_dir):
         mock_cache = MagicMock()
         mock_cache._cache = {"a": 1, "b": 2}
@@ -165,17 +166,20 @@ class TestClearTracks:
 
 
 class TestClearExports:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_cache_dir_does_not_exist(self, tmp_path):
         nonexistent = tmp_path / "does-not-exist"
         with patch.object(server, "get_cache_dir", return_value=nonexistent):
             out = server.config(action="clear-exports")
         assert "doesn't exist" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_no_export_files(self, tmp_path):
         with patch.object(server, "get_cache_dir", return_value=tmp_path):
             out = server.config(action="clear-exports")
         assert "No export files" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_clears_all_files(self, tmp_path):
         # Write a couple of export files
         (tmp_path / "playlist_1.csv").write_text("a,b,c")
@@ -190,6 +194,7 @@ class TestClearExports:
         # track_cache.json stays
         assert (tmp_path / "track_cache.json").exists()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_keeps_files_newer_than_days(self, tmp_path):
         # Create a file that is "fresh" (mtime = now)
         f = tmp_path / "playlist_fresh.csv"
@@ -200,6 +205,7 @@ class TestClearExports:
         assert f.exists()
         assert "Kept" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_reports_kb_size(self, tmp_path):
         # Write a file large enough to report in KB
         content = "x" * 1025
@@ -228,6 +234,7 @@ class TestAuditLog:
         mock_get.assert_called_once()
         mock_fmt.assert_called_once()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_clear_audit_log_success(self, mock_audit_log_for_all_tests):
         from applemusic_mcp import audit_log as al
 
@@ -239,6 +246,7 @@ class TestAuditLog:
         assert "Cleared audit log" in out
         assert "3 entries" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_clear_audit_log_failure(self, mock_audit_log_for_all_tests):
         from applemusic_mcp import audit_log as al
 
@@ -594,6 +602,7 @@ class TestGetBaseline:
 
 
 class TestSaveBaseline:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_saves_file_and_removes_old(self, snap_dir):
         old = snap_dir / "snapshot-20200101-000000-baseline.json"
         old.write_text("{}")
@@ -611,6 +620,7 @@ class TestSaveDiff:
         assert path.exists()
         assert "diff-" in path.name
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_rotates_old_diffs(self, snap_dir):
         # Create 51 diff files (one more than _DIFF_MAX_KEEP = 50)
         for i in range(51):
@@ -822,6 +832,7 @@ class TestLibrarySnapshotNew:
         # Verify file was written
         assert any(snap_dir.glob("snapshot-*-baseline.json"))
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_new_baseline_with_dirty_diff(self, snap_dir, monkeypatch):
         """Existing baseline + dirty diff → saves diff before new baseline."""
         old_baseline = snap_dir / "snapshot-20230101-000000-baseline.json"
@@ -849,6 +860,7 @@ class TestLibrarySnapshotNew:
         out = server._library_snapshot_new()
         assert "Error" in out and "fail" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_new_baseline_with_clean_diff(self, snap_dir, monkeypatch):
         """Existing baseline + clean diff → no diff file saved."""
         old_baseline = snap_dir / "snapshot-20230101-000000-baseline.json"
@@ -961,20 +973,24 @@ class TestLibrarySnapshotList:
 
 
 class TestLibrarySnapshotDelete:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_empty_filename(self, snap_dir):
         out = server._library_snapshot_delete("")
         assert "provide a filename" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_baseline_cannot_be_deleted(self, snap_dir):
         b = snap_dir / "snapshot-20240101-000000-baseline.json"
         b.write_text("{}")
         out = server._library_snapshot_delete("snapshot-20240101-000000-baseline.json")
         assert "Cannot delete baseline" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_file_not_found(self, snap_dir):
         out = server._library_snapshot_delete("diff-nonexistent.json")
         assert "not found" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_deletes_diff_file(self, snap_dir):
         d = snap_dir / "diff-20240110-120000.json"
         d.write_text("{}")
@@ -982,6 +998,7 @@ class TestLibrarySnapshotDelete:
         assert "Deleted" in out
         assert not d.exists()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_adds_json_extension_if_missing(self, snap_dir):
         d = snap_dir / "diff-20240110-120000.json"
         d.write_text("{}")
@@ -997,6 +1014,7 @@ class TestLibrarySnapshotDelete:
 
 
 class TestClearCredentials:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_removes_present_key(self, mock_config_dir):
         """Key is present and cleared → appears in 'removed' list."""
         (mock_config_dir / "music_user_token.json").write_text('{"music_user_token":"tok"}')
@@ -1004,12 +1022,14 @@ class TestClearCredentials:
         assert "music_user_token" in removed
         assert not failed
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_key_not_present(self, mock_config_dir):
         """Key not present at all → neither removed nor failed."""
         removed, failed = server._clear_credentials("music_user_token")
         assert not removed
         assert not failed
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_cleared_false_goes_to_failed(self, mock_config_dir):
         """secret_delete returns False → key goes to failed, not removed."""
         (mock_config_dir / "music_user_token.json").write_text('{"music_user_token":"tok"}')
@@ -1048,6 +1068,7 @@ class TestAuthActionGaps:
         assert "playwright not found" in out
         assert "Google Chrome installed" in out and "downloads itself" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_logout_failed_credentials(self, mock_config_dir, monkeypatch):
         """_clear_credentials returns non-empty failed → ⚠️ Partly signed out."""
         import applemusic_mcp.browser as browser
@@ -1058,6 +1079,7 @@ class TestAuthActionGaps:
         assert "Partly signed out" in out
         assert "music_user_token" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_reset_config_json_oserror(self, mock_config_dir, monkeypatch):
         """config.json exists but unlink raises OSError → goes to failed."""
         import applemusic_mcp.browser as browser
@@ -1072,6 +1094,7 @@ class TestAuthActionGaps:
         # failed now contains "config.json" → ⚠️ Partial reset
         assert "Partial reset" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_reset_partial_failed(self, mock_config_dir, monkeypatch):
         """_clear_credentials has failures → ⚠️ Partial reset."""
         import applemusic_mcp.browser as browser
@@ -1117,6 +1140,7 @@ class TestAuthActionGaps:
 class TestClearExportsMbSize:
     """Line 6230: clear-exports total_size >= 1MB → MB suffix."""
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_reports_mb_size(self, tmp_path):
         f = tmp_path / "playlist_huge.csv"
         f.write_bytes(b"x" * (1024 * 1024 + 1))
@@ -1277,6 +1301,7 @@ class TestSnapshotListKbSize:
 class TestSnapshotDeleteInvalidPath:
     """Line 6714: _library_snapshot_delete with path that resolves to empty name."""
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_root_slash_gives_invalid_filename(self, snap_dir):
         out = server._library_snapshot_delete("/")
         assert "Invalid filename" in out

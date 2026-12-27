@@ -328,6 +328,7 @@ def test_concurrent_writers_lose_nothing(log_path):
     assert len(audit_log.get_recent_entries(limit=100)) == 50
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_clear_removes_every_file(log_path):
     for path in (log_path, _copy(log_path), log_path.with_suffix(".jsonl.tmp")):
         path.write_text(HISTORIC)
@@ -337,6 +338,7 @@ def test_clear_removes_every_file(log_path):
 
 
 @pytest.mark.parametrize("stuck", ["audit_log.jsonl", "audit_log.jsonl.1"])
+@pytest.mark.usefixtures("upstream_bodies")
 def test_clear_reports_a_file_it_could_not_delete(stuck, log_path, monkeypatch):
     log_path.write_text(HISTORIC)
     _copy(log_path).write_text(HISTORIC)
@@ -354,11 +356,13 @@ def test_clear_reports_a_file_it_could_not_delete(stuck, log_path, monkeypatch):
     assert "Failed to clear" in server.config(action="clear-audit-log")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_clear_when_the_directory_is_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(audit_log, "get_audit_log_path", lambda: tmp_path / "no" / "a.jsonl")
     assert audit_log.clear_audit_log() is True
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_clear_when_the_lock_cannot_be_opened(log_path):
     log_path.with_suffix(".lock").mkdir()
     assert audit_log.clear_audit_log() is False
@@ -462,6 +466,7 @@ def _delete_answers(body, status=500):
 
 @pytest.mark.usefixtures("fake_auth")
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_apple_error_reports_only_the_allowed_fields(caplog):
     body = {
         "errors": [
@@ -495,6 +500,7 @@ def test_apple_error_reports_only_the_allowed_fields(caplog):
         None,
     ],
 )
+@pytest.mark.usefixtures("upstream_bodies")
 def test_apple_error_fields_with_another_shape_are_left_out(error, caplog):
     ok, msg = _delete_answers(json.dumps({"errors": [error]}))
     assert msg == "status 500"
@@ -509,6 +515,7 @@ def test_apple_error_fields_with_another_shape_are_left_out(error, caplog):
     ["<html>SENTINEL</html>", '{"errors": [{"title": "SENT', "[]", '{"errors": []}', "[" * 5000],
     ids=["html", "truncated", "list", "no-errors", "deep-nesting"],
 )
+@pytest.mark.usefixtures("upstream_bodies")
 def test_malformed_apple_error_falls_back_to_the_status(body, caplog):
     ok, msg = _delete_answers(body)
     assert not ok and msg == "status 500"
@@ -518,6 +525,7 @@ def test_malformed_apple_error_falls_back_to_the_status(body, caplog):
 @pytest.mark.usefixtures("fake_auth")
 @responses.activate
 @pytest.mark.parametrize("reason", ["Unable to set parent", "Unable to update tracks"])
+@pytest.mark.usefixtures("upstream_bodies")
 def test_conditions_the_server_recognises_are_still_reported(reason):
     body = json.dumps({"errors": [{"title": "Error", "detail": f"{reason}: Secret Song"}]})
     ok, msg = _delete_answers(body)
@@ -526,6 +534,7 @@ def test_conditions_the_server_recognises_are_still_reported(reason):
 
 @pytest.mark.usefixtures("fake_auth")
 @responses.activate
+@pytest.mark.usefixtures("upstream_bodies")
 def test_request_exception_is_redacted_in_the_response():
     error = requests.exceptions.InvalidHeader(f"Invalid header value 'SENTINEL {JWT}\\n'")
     responses.add(responses.DELETE, f"{amp_api.AMP}/me/library/playlists/p.x", body=error)
@@ -698,6 +707,7 @@ def _raise(error):
         lambda: server.discover(action="song_station", song_id="1440857781"),
     ],
 )
+@pytest.mark.usefixtures("upstream_bodies")
 def test_setup_error_keeps_the_cause_without_the_token(call, library_api, monkeypatch):
     fail = _raise(ValueError(FAILURE))
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -725,6 +735,7 @@ def test_setup_error_keeps_the_cause_without_the_token(call, library_api, monkey
     ],
     ids=["add-song", "add-album", "rate", "play-by-name"],
 )
+@pytest.mark.usefixtures("upstream_bodies")
 def test_failed_library_write_keeps_the_cause_without_the_token(call, error, play_api, monkeypatch):
     song = {"id": "1440857781", "attributes": {"name": "x", "artistName": "y"}}
     monkeypatch.setattr(server, "_can_use_library_api", lambda: True)

@@ -228,6 +228,7 @@ def test_get_album_by_name_miss_and_wrong_type(cache):
 # =====================================================================
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_clear(cache, cache_dir):
     cache.set_track_metadata("Yes", persistent_id="p1", name="N")
     cache.set_album_metadata(library_id="l.1", name="A")
@@ -236,6 +237,7 @@ def test_clear(cache, cache_dir):
     assert json.loads((cache_dir / "cache.json").read_text()) == cache._cache
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_clear_tracks(cache):
     cache.set_track_metadata("Yes", persistent_id="p1")
     cache.set_album_metadata(library_id="l.1", name="A")
@@ -244,6 +246,7 @@ def test_clear_tracks(cache):
     assert cache.get_stats()["album_count"] == 1
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_clear_albums(cache):
     cache.set_track_metadata("Yes", persistent_id="p1")
     cache.set_album_metadata(library_id="l.1", name="A")

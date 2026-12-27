@@ -148,7 +148,7 @@ applemusic-mcp login --dev           # your own Apple developer token (.p8)
 applemusic-mcp logout                # forget the saved user token
 applemusic-mcp status                # permission level, routes, macOS permissions needed
 applemusic-mcp reset --force         # wipe credentials (keeps your .p8 key file)
-applemusic-mcp reset --all --force   # full uninstall: also removes the .p8 and cache
+applemusic-mcp reset --all --force   # full uninstall: also removes the .p8, profile, and cache (asks first)
 ```
 
 ## Good to know

@@ -56,7 +56,7 @@ One module starts one program, `/usr/bin/osascript`, with separate arguments, wi
 
 ## Files (REQ-06)
 
-State lives in dedicated folders, by default `~/.config/applemusic-mcp`, `~/.cache/applemusic-mcp` and `~/.applemusic-mcp`, or in folders the user names at startup. They are fixed at startup. Shared folders, links and names that lead elsewhere are refused; folders and files are private to the user; files are replaced as a whole. `reset` deletes only what the server writes. On a system without the file operations this needs, Windows among them, the server does not start.
+State lives in dedicated folders, by default `~/.config/applemusic-mcp`, `~/.cache/applemusic-mcp` and `~/.applemusic-mcp`, or in folders the user names at startup. They are fixed at startup. Shared folders, links and names that lead elsewhere are refused; folders and files are private to the user; files are replaced as a whole. `reset` deletes only the sign-ins and `config.json`. `reset --all` deletes whole folders, a browser profile in them included, but only folders that this version created and marked and that hold nothing else; otherwise it deletes nothing. On a system without the file operations this needs, Windows among them, the server does not start.
 
 ## Replay and explicit labels (REQ-07)
 

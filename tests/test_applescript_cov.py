@@ -1058,6 +1058,7 @@ def test_get_playlist_tracks_matching_fails_if_the_playlist_changes(monkeypatch)
     assert total is None
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_copy_playlist_tracks_duplicates_in_chunks(monkeypatch):
     """Copying hands Music.app the source's own tracks a range at a time, so a
     1200-track copy is three calls, not 1200 name lookups."""
@@ -1079,6 +1080,7 @@ def test_copy_playlist_tracks_duplicates_in_chunks(monkeypatch):
         assert "set pos to endPos + 1" in s
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_copy_playlist_tracks_names_refused_tracks(monkeypatch):
     """A track Music.app refuses is counted and named, not hidden."""
     setrun(monkeypatch, Seq([(True, "600,499\nBlue"), (True, "600,598\nGreen")]))
@@ -1086,6 +1088,7 @@ def test_copy_playlist_tracks_names_refused_tracks(monkeypatch):
     assert asc.copy_playlist_tracks("PL", "ABC") == (True, (598, 600, ["Blue", "Green"]))
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_copy_playlist_tracks_resumes_after_a_refused_track(monkeypatch):
     """A range copy stops at the first refused track with the ones before it
     already copied. Copying the range again would duplicate them (live: a
@@ -1108,12 +1111,14 @@ def test_copy_playlist_tracks_resumes_after_a_refused_track(monkeypatch):
     assert '"track " & pos' in script
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_copy_playlist_tracks_fails_if_the_source_changes(monkeypatch):
     setrun(monkeypatch, Seq([(True, "1200,500"), (True, "900,900")]))
 
     assert asc.copy_playlist_tracks("PL", "ABC") == (False, asc._PLAYLIST_CHANGED)
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_copy_playlist_tracks_passes_errors_through(monkeypatch):
     setrun(monkeypatch, Seq([(True, "ERROR:Playlist not found: PL")]))
     assert asc.copy_playlist_tracks("PL", "ABC") == (False, "Playlist not found: PL")
@@ -1175,6 +1180,7 @@ def test_move_to_folder(monkeypatch):
     assert asc.move_to_folder("PL", "Dest") == (False, "Folder not found: Dest")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_move_to_root(monkeypatch):
     setrun(monkeypatch, const(True, "Moved 'X' to top level (playlist recreated)"))
     ok, msg = asc.move_to_root("X")
@@ -1190,6 +1196,7 @@ def test_get_playlist_path(monkeypatch):
     assert asc.get_playlist_path("PL") == (False, "Playlist not found")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_delete_folder_and_playlist_and_rename(monkeypatch):
     setrun(monkeypatch, const(True, "Deleted folder: F"))
     assert asc.delete_folder("F") == (True, "Deleted folder: F")
@@ -1257,6 +1264,7 @@ def test_add_track_by_id_never_falls_back_to_the_name(monkeypatch):
     assert "name contains \"Song\"" not in r.calls[-1]
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_remove_track_from_playlist(monkeypatch):
     assert asc.remove_track_from_playlist("PL") == (False, "Must provide track_name or track_id")
     setrun(monkeypatch, const(True, "Removed T by A from PL"))
@@ -1268,6 +1276,7 @@ def test_remove_track_from_playlist(monkeypatch):
     )
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_remove_from_library(monkeypatch):
     assert asc.remove_from_library() == (False, "Must provide track_name or track_id")
     setrun(monkeypatch, const(True, "Removed from library: T by A"))
@@ -1777,6 +1786,7 @@ def test_search_library_page_and_wrapper(monkeypatch):
 # ===========================================================================
 # Track metadata
 # ===========================================================================
+@pytest.mark.usefixtures("upstream_bodies")
 def test_love_dislike(monkeypatch):
     setrun(monkeypatch, const(True, "Loved: T"))
     assert asc.love_track("T")[0] is True
@@ -1788,6 +1798,7 @@ def test_love_dislike(monkeypatch):
     assert asc.dislike_track("T") == (False, "Track not found: T")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_rating(monkeypatch):
     setrun(monkeypatch, const(True, "60"))
     assert asc.get_rating("T") == (True, 60)
@@ -2345,6 +2356,7 @@ def test_open_catalog_song_still_opens_real_apple_urls(monkeypatch, url):
     assert ok and calls and calls[0].startswith("music://")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_remove_from_library_refuses_an_ambiguous_match(monkeypatch):
     """`whose name contains` plus `first track` deleted whichever track sorted
     first. Deletion is irreversible, so ambiguity must refuse."""
@@ -2355,6 +2367,7 @@ def test_remove_from_library_refuses_an_ambiguous_match(monkeypatch):
     assert "Aaliyah" in msg, "the candidates must be named"
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_delete_playlist_refuses_an_ambiguous_match(monkeypatch):
     """`delete "Alice"` could destroy "Alice & Bob"."""
     setrun(
@@ -2365,12 +2378,14 @@ def test_delete_playlist_refuses_an_ambiguous_match(monkeypatch):
     assert ok is False and "refusing to delete" in msg and "Alice & Bob" in msg
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_rename_playlist_refuses_an_ambiguous_match(monkeypatch):
     setrun(monkeypatch, const(True, "ERROR:AMBIGUOUS_PL:2:Work; Workout; "))
     ok, msg = asc.rename_playlist("Work", "New")
     assert ok is False and "refusing to rename" in msg
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_destructive_playlist_ops_do_not_use_the_partial_match_resolver(monkeypatch):
     """The read-path resolver falls back to `name contains`, which is fine for
     reads and unacceptable for delete/rename."""
@@ -2382,6 +2397,7 @@ def test_destructive_playlist_ops_do_not_use_the_partial_match_resolver(monkeypa
         assert "first user playlist whose name contains" not in script, fn.__name__
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_remove_track_from_playlist_refuses_both_kinds_of_ambiguity(monkeypatch):
     """This path was ambiguous twice over: the playlist was resolved by partial
     match AND the track was `first ... whose name contains`, so it could delete
@@ -2395,6 +2411,7 @@ def test_remove_track_from_playlist_refuses_both_kinds_of_ambiguity(monkeypatch)
     assert ok is False and "tracks in" in msg and "16" in msg
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_move_to_root_refuses_an_ambiguous_match(monkeypatch):
     """move_to_root deletes the playlist and recreates it -- the persistent ID
     changes -- so a partial match here is a destructive operation wearing the
@@ -2404,6 +2421,7 @@ def test_move_to_root_refuses_an_ambiguous_match(monkeypatch):
     assert ok is False and "refusing to move" in msg
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_every_destructive_native_path_enumerates_first(monkeypatch):
     """Guard against a new destructive path shipping with the old shape."""
     cases = [
@@ -2422,6 +2440,7 @@ def test_every_destructive_native_path_enumerates_first(monkeypatch):
         assert "AMBIGUOUS" in script, f"{fn.__name__} does not enumerate before acting"
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_exact_disambiguation_is_one_apple_event_not_one_per_match(monkeypatch):
     """Reading `name of t` per match is a round-trip each: 8478 matches took
     ~10s and a broad term hit the 30s timeout, failing precisely in the
@@ -2433,6 +2452,7 @@ def test_exact_disambiguation_is_one_apple_event_not_one_per_match(monkeypatch):
     assert 'whose name is "Love"' in script, "a single exact query instead"
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_exact_disambiguation_queries_the_right_container(monkeypatch):
     """The library path must query the library and the playlist path the
     playlist; swapping them yields 'variable targetPlaylist is not defined'."""
@@ -2545,6 +2565,7 @@ def test_jxa_mouse_refused_without_flag(monkeypatch, production_level, fn):
     assert fn() is False
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_destructive_playlist_ops_refuse_music_apps_built_in_playlists(monkeypatch):
     """Music.app's built-in "Music" playlist is a `user playlist` with a special
     kind, and it is your whole library: removing a track from it removes the
@@ -2568,6 +2589,7 @@ def test_destructive_playlist_ops_refuse_music_apps_built_in_playlists(monkeypat
         assert script.index(guard) < script.index(act), f"{fn.__name__} acts before the guard"
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_built_in_playlist_refusal_reaches_the_caller(monkeypatch):
     setrun(monkeypatch, const(True, "ERROR:'Music' is a built-in Music.app playlist"))
     ok, msg = asc.remove_track_from_playlist("Music", track_name="T")
@@ -2633,6 +2655,7 @@ def test_no_script_asks_system_events_whether_music_runs():
     assert "processes whose name" not in src and "name of processes" not in src
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_copy_playlist_tracks_unclear_stop_copies_one_by_one(monkeypatch):
     """When a repeated track hides where a refused range copy stopped, the
     copy takes back what that attempt added and copies the next stretch one

@@ -12,20 +12,38 @@ relocates all three under one base, else the platform default under ``$HOME``.
 ``Folder`` opens files relative to an open directory and never follows a link. A
 path is not checked first and opened afterwards: between the two steps another
 program could swap a folder for a link, and the check would mean nothing.
+
+A root that this server creates itself gets an ownership marker, the only proof
+``reset --all`` accepts before it deletes a whole folder (see ``full_reset``).
+Nothing else depends on the marker.
 """
 
 from __future__ import annotations
 
 import errno
 import fnmatch
+import json
 import os
 import stat
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Final, Iterator
+from typing import Any, Final, Iterator, Mapping
 
-# Names this server writes. ``reset --all`` deletes these and nothing else, and a
-# relocated root that holds anything else is somebody's folder, not ours.
+# No dot in the name: the export list shows every "*.*" file of the cache root.
+MARKER_NAME: Final = "applemusic-mcp-owner"
+_MARKER_VERSION: Final = 1
+_MARKER_MAX_BYTES: Final = 4096
+
+# The folder name of the default roots.
+_NAME: Final = "applemusic-mcp"
+# In the order of ``all_state_dirs``.
+ROLES: Final = ("config", "data", "cache")
+
+# 0 where the platform has no such flag; ``full_reset`` refuses to run there.
+OPEN_DIR_FLAGS: Final = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+# Names this server writes. A relocated root that holds anything else is somebody's
+# folder, not ours.
 _CONFIG_NAMES: Final = (
     "config.json",
     "config.json.tmp",
@@ -43,9 +61,8 @@ _CACHE_NAMES: Final = (
     "*_*.json",
     ".*.tmp",
 )
-_SNAPSHOT_NAMES: Final = ("snapshot-*.json", "diff-*.json", ".*.tmp")
 SNAPSHOTS: Final = "snapshots"
-# Signed-in browser data. The name is known only so that it can be left alone.
+# Signed-in browser data. The server knows the name and never opens the folder.
 _PROFILE: Final = "chrome"
 # macOS drops this in any folder that was opened in the Finder.
 _HARMLESS: Final = (".DS_Store",)
@@ -75,16 +92,14 @@ def _home() -> Path:
     return Path(base).expanduser() if base else Path.home()
 
 
-def _resolve_roots() -> tuple[Path, Path, Path]:
-    """The config, data and cache roots the environment asks for right now."""
-    config = os.environ.get("APPLEMUSIC_CONFIG_DIR")
-    data = os.environ.get("APPLEMUSIC_DATA_DIR")
-    cache = os.environ.get("APPLEMUSIC_CACHE_DIR")
-    return (
-        Path(config).expanduser() if config else _home() / ".config" / "applemusic-mcp",
-        Path(data).expanduser() if data else _home() / ".applemusic-mcp",
-        Path(cache).expanduser() if cache else _home() / ".cache" / "applemusic-mcp",
-    )
+def _resolve_root(variable: str, *default: str) -> Path:
+    """One root the environment asks for right now.
+
+    Each on its own: a wrong value for one must not break the code that needs
+    another, and part of that runs at import.
+    """
+    value = os.environ.get(variable)
+    return Path(value).expanduser() if value else _home().joinpath(*default)
 
 
 # The roots of this process. Written once by ``pin``; nothing resets them.
@@ -101,7 +116,10 @@ def pin() -> None:
     global _pinned
     if _pinned is not None:
         return
-    roots = _resolve_roots()
+    try:
+        roots = (config_dir(), data_dir(), cache_dir())
+    except RuntimeError:  # "~somebody" that does not exist
+        raise PathRefused("a storage folder has no usable home folder") from None
     relocated = (
         os.environ.get("APPLEMUSIC_CONFIG_DIR"),
         os.environ.get("APPLEMUSIC_DATA_DIR"),
@@ -109,7 +127,7 @@ def pin() -> None:
     )
     for root, moved in zip(roots, relocated):
         _check_root(root, dedicated=not moved)
-    for root in (roots[0], roots[2]):  # the data root is never opened
+    for root in (roots[0], roots[2]):  # the server never opens the data root
         try:
             with _open_dir(root, create=False):
                 pass
@@ -141,7 +159,7 @@ def _check_root(root: Path, *, dedicated: bool) -> None:
         raise PathRefused("a storage folder is shared with other programs")
     try:
         with _open_dir(root, create=False) as fd:
-            known = _CONFIG_NAMES + _CACHE_NAMES + _HARMLESS + (SNAPSHOTS, _PROFILE)
+            known = _CONFIG_NAMES + _CACHE_NAMES + _HARMLESS + (SNAPSHOTS, _PROFILE, MARKER_NAME)
             strangers = [n for n in os.listdir(fd) if not _matches(n, known)]
     except FileNotFoundError:
         return
@@ -156,17 +174,17 @@ def _check_shape(path: Path) -> None:
 
 def config_dir() -> Path:
     """Credentials + config.json + .p8 key."""
-    return (_pinned or _resolve_roots())[0]
+    return _pinned[0] if _pinned else _resolve_root("APPLEMUSIC_CONFIG_DIR", ".config", _NAME)
 
 
 def data_dir() -> Path:
-    """The profile of the browser player, which is disabled. Never opened."""
-    return (_pinned or _resolve_roots())[1]
+    """The profile of the browser player, which is disabled. Only ``reset --all`` opens it."""
+    return _pinned[1] if _pinned else _resolve_root("APPLEMUSIC_DATA_DIR", f".{_NAME}")
 
 
 def cache_dir() -> Path:
     """Regenerable state — track cache, exports, snapshots, audit log."""
-    return (_pinned or _resolve_roots())[2]
+    return _pinned[2] if _pinned else _resolve_root("APPLEMUSIC_CACHE_DIR", ".cache", _NAME)
 
 
 def all_state_dirs() -> list[Path]:
@@ -188,12 +206,16 @@ _SUPPORTED: Final = (
 
 
 @contextmanager
-def _open_dir(path: Path, *, create: bool) -> Iterator[int]:
+def _open_dir(
+    path: Path, *, create: bool, marks: Mapping[Path, str] | None = None
+) -> Iterator[int]:
     """Open a folder one component at a time, following no link.
 
     Args:
         path: Absolute path of the folder.
         create: Make missing components, private to this user.
+        marks: Folders that get an ownership marker of this role if they are made
+            here. One that was already there never gets it.
 
     Yields:
         A descriptor of the folder.
@@ -212,6 +234,7 @@ def _open_dir(path: Path, *, create: bool) -> Iterator[int]:
     try:
         for i, part in enumerate(path.parts[1:], start=2):
             last = i == len(path.parts)
+            made = False
             flags = _DIRECTORY if last else through
             try:
                 nxt = os.open(part, flags, dir_fd=fd)
@@ -220,6 +243,7 @@ def _open_dir(path: Path, *, create: bool) -> Iterator[int]:
                     raise
                 try:
                     os.mkdir(part, 0o700, dir_fd=fd)
+                    made = True
                 except FileExistsError:
                     pass  # another process of ours was faster
                 nxt = _open_component(part, flags, fd)
@@ -227,6 +251,13 @@ def _open_dir(path: Path, *, create: bool) -> Iterator[int]:
                 raise _component_error(exc) from None
             os.close(fd)
             fd = nxt
+            role = (marks or {}).get(Path(*path.parts[:i])) if made else None
+            if role:
+                try:
+                    _write_marker(fd, role)
+                except (OSError, NotImplementedError):
+                    # The folder works without it. Only ``reset --all`` refuses it.
+                    pass
         info = os.fstat(fd)
         if info.st_uid != os.geteuid():
             raise PathRefused("a storage folder belongs to another user")
@@ -293,7 +324,7 @@ class Folder:
             PathRefused: The folder cannot be used safely.
             OSError: It cannot be created.
         """
-        with _open_dir(self.path, create=True):
+        with _open_dir(self.path, create=True, marks=_root_roles()):
             return self.path
 
     @staticmethod
@@ -396,6 +427,35 @@ class Folder:
         except FileNotFoundError:
             pass
 
+    def create(self, name: str, data: bytes | str) -> Path:
+        """Write a new file, and never replace one.
+
+        Args:
+            name: File name, without folders.
+            data: The whole content. Text is written as UTF-8.
+
+        Returns:
+            The path of the file, for display.
+
+        Raises:
+            FileExistsError: The name is taken, by whatever it is.
+            PathRefused: The name is not a plain file name.
+            OSError: The disk refused the write; nothing is left behind.
+        """
+        raw = data.encode("utf-8") if isinstance(data, str) else data
+        with _open_dir(self.path, create=False) as directory:
+            fd = self._open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, directory)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(raw)
+            except BaseException:
+                try:
+                    os.unlink(name, dir_fd=directory)  # the part we have just made
+                except OSError:
+                    pass
+                raise
+        return self.path / name
+
     def append(self, name: str, data: bytes) -> None:
         """Add bytes to the end of a file, creating it when missing.
 
@@ -417,6 +477,11 @@ class Folder:
         with _open_dir(self.path, create=False) as directory:
             return self._open(name, os.O_RDWR | os.O_CREAT, directory)
 
+    def open_folder(self) -> int:
+        """Open the folder itself, to lock it. The caller closes the descriptor."""
+        with _open_dir(self.path, create=False) as directory:
+            return os.dup(directory)
+
     def rename(self, old: str, new: str) -> None:
         """Move a file over another name in this folder.
 
@@ -429,7 +494,7 @@ class Folder:
             self._check_target(self._name(new), directory)
             os.replace(old, new, src_dir_fd=directory, dst_dir_fd=directory)
 
-    def delete(self, name: str) -> bool:
+    def unlink(self, name: str) -> bool:
         """Delete a file.
 
         Args:
@@ -493,6 +558,17 @@ class Folder:
             return []
         return found
 
+    def names(self, *patterns: str) -> tuple[str, ...]:
+        """List every name that matches, sorted, whatever kind of entry it is.
+
+        For a check that must not miss anything. ``list`` is for the files we use.
+        """
+        try:
+            with _open_dir(self.path, create=False) as directory:
+                return tuple(n for n in sorted(os.listdir(directory)) if _matches(n, patterns))
+        except FileNotFoundError:
+            return ()
+
 
 def config() -> Folder:
     """The folder for credentials and preferences."""
@@ -509,28 +585,102 @@ def snapshots() -> Folder:
     return Folder(cache_dir() / SNAPSHOTS)
 
 
-def delete_state() -> tuple[int, int]:
-    """Delete every file this server is known to write, for ``reset --all``.
+# -- ownership ----------------------------------------------------------------
 
-    The folders stay when they hold anything else. The browser profile is neither
-    read nor deleted: it is browser data, and that access is disabled.
+
+def _marker_content(role: str, root: os.stat_result) -> dict[str, Any]:
+    """Return what the marker of ``root`` must say.
+
+    Device and inode tie it to one directory, so a copy of it proves nothing."""
+    return {
+        "version": _MARKER_VERSION,
+        "application": "applemusic-mcp",
+        "role": role,
+        "uid": root.st_uid,
+        "device": root.st_dev,
+        "inode": root.st_ino,
+    }
+
+
+def _root_roles() -> dict[Path, str]:
+    """The role of each root that can be resolved right now."""
+    roles: dict[Path, str] = {}
+    for role, root in zip(ROLES, (config_dir, data_dir, cache_dir)):
+        try:
+            roles[root()] = role
+        except RuntimeError:  # "~somebody" that does not exist: another root's problem
+            continue
+    return roles
+
+
+def ensure_root(root: Path, role: str) -> Path:
+    """Create a state folder if it is missing, and mark it as created here.
+
+    A folder that already exists is never marked, not even an empty one: that this
+    server uses it does not show that everything in it can be deleted.
+
+    Args:
+        root: The folder.
+        role: What it is for, one of ``ROLES``.
 
     Returns:
-        How many files were deleted, and how many could not be.
+        ``root``.
+
+    Raises:
+        PathRefused: The folder cannot be used safely.
+        FileExistsError: A file has its name.
+        OSError: The folder is missing and could not be created.
     """
-    deleted = failed = 0
-    for folder, patterns in (
-        (snapshots(), _SNAPSHOT_NAMES),
-        (cache(), _CACHE_NAMES),
-        (config(), _CONFIG_NAMES + (".*.tmp",)),
-    ):
-        for name, _ in folder.list(*patterns):
-            try:
-                deleted += folder.delete(name)
-            except OSError:
-                failed += 1
+    try:
+        with _open_dir(root, create=True, marks={root: role}):
+            return root
+    except PathRefused:
+        if root.is_file() and not root.is_symlink():
+            raise FileExistsError(errno.EEXIST, "a storage folder is a file") from None
+        raise
+
+
+def _write_marker(root_fd: int, role: str) -> None:
+    """Write the marker into an open folder that this process has just created."""
+    # Relative to the open folder, so the marker lands in the one it describes.
+    fd = os.open(
+        MARKER_NAME,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+        dir_fd=root_fd,
+    )
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(_marker_content(role, os.fstat(root_fd)), f)
+
+
+def has_valid_marker(root_fd: int, role: str) -> bool:
+    """Return whether an open directory was created by this application.
+
+    Args:
+        root_fd: Descriptor of the directory.
+        role: The role it must have been created for.
+    """
+    try:
+        fd = os.open(
+            MARKER_NAME,
+            # O_NONBLOCK: a pipe with this name must not hang the check.
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+            dir_fd=root_fd,
+        )
+    except (OSError, NotImplementedError):
+        return False
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        root = os.fstat(root_fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_uid != root.st_uid
+            or stat.S_IMODE(info.st_mode) & 0o077
+        ):
+            return False
         try:
-            os.rmdir(folder.path)  # works on an empty folder only, never on a link
-        except OSError:
-            pass
-    return deleted, failed
+            content = json.loads(f.read(_MARKER_MAX_BYTES))
+        except (OSError, ValueError, RecursionError):
+            return False
+    return bool(content == _marker_content(role, root))

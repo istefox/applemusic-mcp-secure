@@ -149,6 +149,7 @@ class TestPlaylistCreateApi:
 
 
 class TestPlaylistDeleteApi:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_success(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.del123")
         monkeypatch.setattr(server.amp_api, "delete_playlist", lambda pid: (True, "ok"))
@@ -157,6 +158,7 @@ class TestPlaylistDeleteApi:
         assert "Deleted" in result
         assert "My Playlist" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_not_found(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: None)
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
@@ -164,6 +166,7 @@ class TestPlaylistDeleteApi:
         assert "Error" in result
         assert "Ghost Playlist" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_delete_fails(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.del123")
         monkeypatch.setattr(server.amp_api, "delete_playlist", lambda pid: (False, "403 Forbidden"))
@@ -173,6 +176,7 @@ class TestPlaylistDeleteApi:
 
 
 class TestPlaylistRenameApi:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_success(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.r123")
         monkeypatch.setattr(server.amp_api, "rename_playlist", lambda pid, new: (True, "ok"))
@@ -181,12 +185,14 @@ class TestPlaylistRenameApi:
         assert "Old" in result
         assert "New" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_not_found(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: None)
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
         result = server._playlist_rename_api("Ghost", "New")
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_rename_fails(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.r123")
         monkeypatch.setattr(
@@ -203,6 +209,7 @@ class TestPlaylistRenameApi:
 
 
 class TestPlaylistRemoveApi:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_success_single_match(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(
@@ -215,6 +222,7 @@ class TestPlaylistRemoveApi:
         assert "Removed" in result
         assert "Hey Jude" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_success_multiple_matches_warns(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(
@@ -230,6 +238,7 @@ class TestPlaylistRemoveApi:
         assert "Removed" in result
         assert "other track" in result.lower() or "also matched" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_playlist_not_found(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: None)
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
@@ -237,6 +246,7 @@ class TestPlaylistRemoveApi:
         assert "Error" in result
         assert "Ghost PL" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_track_not_found(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(
@@ -248,6 +258,7 @@ class TestPlaylistRemoveApi:
         assert "Error" in result
         assert "not found" in result.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_fails(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(
@@ -260,6 +271,7 @@ class TestPlaylistRemoveApi:
         assert "Error" in result
         assert "remove failed" in result.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_artist_filter(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(
@@ -302,12 +314,14 @@ class TestFolderCreateApi:
 
 
 class TestFolderDeleteApi:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_not_found(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda name: None)
         result = server._folder_delete_api("Ghost Folder")
         assert "Error" in result
         assert "Ghost Folder" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_success(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda name: "f.folder1")
         monkeypatch.setattr(server.amp_api, "delete_folder", lambda fid: (True, "ok"))
@@ -315,6 +329,7 @@ class TestFolderDeleteApi:
         assert "Deleted" in result
         assert "Old Folder" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_delete_fails(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda name: "f.folder1")
         monkeypatch.setattr(server.amp_api, "delete_folder", lambda fid: (False, "403 Forbidden"))
@@ -329,6 +344,7 @@ class TestFolderDeleteApi:
 
 
 class TestPlaylistMoveApi:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_move_to_root(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(
@@ -337,6 +353,7 @@ class TestPlaylistMoveApi:
         result = server._playlist_move_api("My Playlist", "")
         assert "top level" in result.lower() or "Moved" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_move_to_root_explicit(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(
@@ -345,6 +362,7 @@ class TestPlaylistMoveApi:
         result = server._playlist_move_api("My Playlist", "root")
         assert "Moved" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_move_to_folder_exists(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda name: "f.folder1")
@@ -355,6 +373,7 @@ class TestPlaylistMoveApi:
         assert "Moved" in result
         assert "Summer" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_unable_to_set_parent_says_it_may_already_be_there(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda name: "f.folder1")
@@ -367,6 +386,7 @@ class TestPlaylistMoveApi:
         assert result.startswith("Error: Apple Music couldn't move 'Replay 2015'")
         assert "may already be in 'Replay'" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_move_to_folder_creates_folder(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda name: None)
@@ -380,6 +400,7 @@ class TestPlaylistMoveApi:
         assert "Moved" in result
         assert "New Folder" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_move_folder_create_fails(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda name: None)
@@ -390,12 +411,14 @@ class TestPlaylistMoveApi:
         assert "Error" in result
         assert "quota" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_playlist_not_found(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: None)
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
         result = server._playlist_move_api("Ghost", "Folder")
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_move_fails(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda name: "f.folder1")
@@ -405,6 +428,7 @@ class TestPlaylistMoveApi:
         result = server._playlist_move_api("My Playlist", "Summer")
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_move_to_root_fails(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
         monkeypatch.setattr(
@@ -503,10 +527,12 @@ class TestPlaylistAddApi:
 
 
 class TestLibraryRemoveApi:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_empty_track_error(self, monkeypatch):
         result = server._library_remove_api("")
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_not_found(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "search_library_songs", lambda term: [])
         monkeypatch.setattr(server.amp_api, "session_status", lambda: "ok")
@@ -514,6 +540,7 @@ class TestLibraryRemoveApi:
         assert "Error" in result
         assert "not found" in result.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_success(self, monkeypatch):
         monkeypatch.setattr(
             server.amp_api,
@@ -525,6 +552,7 @@ class TestLibraryRemoveApi:
         assert "Removed" in result
         assert "Hey Jude" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_fails(self, monkeypatch):
         monkeypatch.setattr(
             server.amp_api,
@@ -535,6 +563,7 @@ class TestLibraryRemoveApi:
         result = server._library_remove_api("Hey Jude")
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_multiple_matches_warns(self, monkeypatch):
         monkeypatch.setattr(
             server.amp_api,
@@ -1055,11 +1084,13 @@ class TestPlaylistMove:
 
 
 class TestPlaylistMoveToRoot:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_success(self, monkeypatch):
         monkeypatch.setattr(server.asc, "move_to_root", lambda name: (True, "Moved to root"))
         result = server._playlist_move_to_root("My Playlist")
         assert "root" in result.lower() or "Moved" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_failure(self, monkeypatch):
         monkeypatch.setattr(server.asc, "move_to_root", lambda name: (False, "not supported"))
         result = server._playlist_move_to_root("My Playlist")
@@ -1130,6 +1161,7 @@ class TestPlaylistMoveSubscription:
         server.playlist(action="move", playlist="Mix", folder="Replay")
         assert native.moved == ["Mix"]
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_move_to_top_level_goes_over_the_api_never_recreates(self, native, monkeypatch):
         monkeypatch.setattr(
             server, "_playlist_move_to_root", lambda *a: pytest.fail("recreated the playlist")
@@ -1137,6 +1169,7 @@ class TestPlaylistMoveSubscription:
         server.playlist(action="move", playlist="Replay 2018", allow_duplicates=True)
         native.api.assert_called_once_with("Replay 2018", "root", apple_music=True)
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_api_move_of_an_apple_music_playlist_is_exact_name_only(self, monkeypatch):
         monkeypatch.setattr(
             server.amp_api,
@@ -1150,6 +1183,7 @@ class TestPlaylistMoveSubscription:
         out = server._playlist_move_api("Replay 2018", "Replay", apple_music=True)
         assert "not found" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_api_move_skips_your_own_playlist_with_the_same_name(self, monkeypatch):
         monkeypatch.setattr(
             server.amp_api,
@@ -1169,6 +1203,7 @@ class TestPlaylistMoveSubscription:
         server._playlist_move_api("Replay 2018", "Replay", apple_music=True)
         assert moved == ["p.rp"]
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_api_move_refuses_two_apple_music_playlists_with_one_name(self, monkeypatch):
         two = {"name": "Replay 2018", "canEdit": False, "globalId": "pl.rp-1"}
         monkeypatch.setattr(
@@ -1190,6 +1225,7 @@ class TestPlaylistMoveSubscription:
 
 
 class TestPlaylistCreateInFolder:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_success_single_level_folder(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.fld"))
@@ -1202,6 +1238,7 @@ class TestPlaylistCreateInFolder:
         assert "My PL" in result
         assert "Summer" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_success_nested_folder(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.nested"))
@@ -1212,6 +1249,7 @@ class TestPlaylistCreateInFolder:
         result = server._playlist_create_in_folder("My PL", "Summer/Chill")
         assert "Created" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_folder_failure_creates_no_playlist(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(
@@ -1227,6 +1265,7 @@ class TestPlaylistCreateInFolder:
         assert result == "Error creating folder 'Summer': AppleScript timed out"
         assert created == []
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_create_fails(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.fld"))
@@ -1234,6 +1273,7 @@ class TestPlaylistCreateInFolder:
         result = server._playlist_create_in_folder("My PL", "Summer")
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_move_fails_rolls_back(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server.asc, "create_folder_path", lambda path: (True, "f.fld"))
@@ -1258,15 +1298,18 @@ class TestPlaylistCreateInFolder:
 
 
 class TestPlaylistDeleteFolder:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_no_name_error(self, monkeypatch):
         result = server._playlist_delete_folder("")
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_success(self, monkeypatch):
         monkeypatch.setattr(server.asc, "delete_folder", lambda name: (True, "Deleted folder"))
         result = server._playlist_delete_folder("Old Folder")
         assert "Deleted" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_failure(self, monkeypatch):
         monkeypatch.setattr(server.asc, "delete_folder", lambda name: (False, "not found"))
         result = server._playlist_delete_folder("Old Folder")
@@ -1274,16 +1317,19 @@ class TestPlaylistDeleteFolder:
 
 
 class TestPlaylistRenameFolder:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_no_folder_name_error(self, monkeypatch):
         result = server._playlist_rename_folder("", "New Name")
         assert "Error" in result
         assert "folder name" in result.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_no_new_name_error(self, monkeypatch):
         result = server._playlist_rename_folder("Old Folder", "")
         assert "Error" in result
         assert "new_name" in result.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_success(self, monkeypatch):
         monkeypatch.setattr(
             server.asc, "rename_playlist", lambda old, new: (True, f"Renamed {old} to {new}")
@@ -1291,6 +1337,7 @@ class TestPlaylistRenameFolder:
         result = server._playlist_rename_folder("Old Folder", "New Folder")
         assert "Renamed" in result or "New Folder" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_failure(self, monkeypatch):
         monkeypatch.setattr(server.asc, "rename_playlist", lambda old, new: (False, "not found"))
         result = server._playlist_rename_folder("Old", "New")
@@ -1710,11 +1757,13 @@ def _as_copy_source(monkeypatch, total, copied=None, copy_error=None, refused=()
 
 
 class TestPlaylistCopy:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_no_new_name_error(self, monkeypatch):
         result = server._playlist_copy("Source", "")
         assert "Error" in result
         assert "new_name" in result.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_applescript_success(self, monkeypatch):
         calls = _as_copy_source(monkeypatch, 2)
         result = server._playlist_copy("Source PL", "Copy PL")
@@ -1723,6 +1772,7 @@ class TestPlaylistCopy:
         assert "with 2 tracks" in result
         assert calls == [("id", "Source PL"), ("create", "Copy PL"), ("SRCPERSIST", "NEWPERSIST")]
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_applescript_empty_source(self, monkeypatch):
         calls = _as_copy_source(monkeypatch, 0)
         result = server._playlist_copy("Source PL", "Copy PL")
@@ -1730,6 +1780,7 @@ class TestPlaylistCopy:
         assert "empty" in result.lower()
         assert [c for c in calls if c[0] == "create"] == []
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_applescript_source_read_fails(self, monkeypatch):
         _as_copy_source(monkeypatch, 2)
         monkeypatch.setattr(
@@ -1738,6 +1789,7 @@ class TestPlaylistCopy:
         result = server._playlist_copy("Source PL", "Copy PL")
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_applescript_create_fails(self, monkeypatch):
         calls = _as_copy_source(monkeypatch, 1)
         monkeypatch.setattr(server.asc, "create_playlist", lambda name, desc="": (False, "error"))
@@ -1745,6 +1797,7 @@ class TestPlaylistCopy:
         assert "Error" in result
         assert calls == [("id", "Source PL")]
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_applescript_copy_to_the_same_name_copies_the_original(self, monkeypatch):
         """The source is pinned by persistent ID before the copy exists, so copying
         "Mix" to a new "Mix" can't pick the empty new one (Sourcery, PR #81)."""
@@ -1753,6 +1806,7 @@ class TestPlaylistCopy:
         assert calls[0] == ("id", "Source PL")
         assert calls[-1] == ("SRCPERSIST", "NEWPERSIST")
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_applescript_some_tracks_fail(self, monkeypatch):
         _as_copy_source(monkeypatch, 972, copied=971, refused=["Blue"])
         result = server._playlist_copy("Source PL", "Copy PL")
@@ -1760,6 +1814,7 @@ class TestPlaylistCopy:
         assert "with 971/972 tracks" in result
         assert "Music.app couldn't copy 1: Blue" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_applescript_unnamed_drops_are_not_passed_off_as_the_whole_list(self, monkeypatch):
         """Live, a 12,466-track copy lost 43 tracks and Music.app raised an error
         for one of them; the rest it dropped silently."""
@@ -1771,6 +1826,7 @@ class TestPlaylistCopy:
         result = server._playlist_copy("Source PL", "Copy PL")
         assert result.endswith("Music.app couldn't copy 2")
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_applescript_copy_fails_names_the_new_playlist(self, monkeypatch):
         """The playlist exists by the time copying fails; say so, with its ID, and
         log it so it can be found and undone."""
@@ -1785,6 +1841,7 @@ class TestPlaylistCopy:
         assert action == "copy_playlist" and details["error"]
         assert extra["undo_info"]["playlist_id"] == "NEWPERSIST"
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_no_applescript_for_name_error(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         monkeypatch.setattr(server, "_find_api_playlist_by_name", lambda name: (None, None))
@@ -1793,6 +1850,7 @@ class TestPlaylistCopy:
         assert "macOS" in result
 
     @responses_lib.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_api_mode_by_id_success(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -1825,6 +1883,7 @@ class TestPlaylistCopy:
         assert "1" in result
 
     @responses_lib.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_api_mode_404_pagination_ends(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -2184,6 +2243,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="create", folder="My Folder")
         assert "Created" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_create_folder_and_name(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "_engine", lambda: "native")
@@ -2284,12 +2344,14 @@ class TestPlaylistDispatcher:
         assert "Added" in result
 
     # --- copy ---
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_copy(self, monkeypatch):
         _as_copy_source(monkeypatch, 1)
         result = server.playlist(action="copy", source="Source PL", new_name="Copy PL")
         assert "Copy PL" in result
 
     # --- remove ---
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_remove_api_engine(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
@@ -2302,6 +2364,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="remove", playlist="My PL", track="Hey Jude")
         assert "Removed" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_remove_native_macos_only_error(self, monkeypatch):
         """Off macOS, remove now routes to the web rail (not a 'requires macOS' error)."""
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
@@ -2315,10 +2378,12 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="remove", playlist="My PL", track="Hey Jude")
         assert "Removed" in result and "macOS" not in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_delete_no_name_error(self, monkeypatch):
         result = server.playlist(action="delete")
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_delete_api_engine(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.del1")
@@ -2327,6 +2392,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="delete", name="Old Playlist")
         assert "Deleted" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_delete_folder_api(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
         monkeypatch.setattr(server.amp_api, "resolve_folder_id", lambda name: "f.fld1")
@@ -2334,6 +2400,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="delete", folder="Old Folder")
         assert "Deleted" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_delete_folder_native_macos_only(self, monkeypatch):
         """Off macOS, folder delete routes to the web rail."""
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
@@ -2342,6 +2409,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="delete", folder="Old Folder")
         assert "Deleted" in result and "macOS" not in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_delete_folder_native_success(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -2349,6 +2417,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="delete", folder="Old Folder")
         assert "Deleted" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_delete_native_success(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -2360,6 +2429,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="delete", name="Old PL")
         assert "Deleted" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_delete_native_macos_only_error(self, monkeypatch):
         """Off macOS, delete routes to the web rail."""
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
@@ -2369,15 +2439,18 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="delete", name="Old PL")
         assert "Deleted" in result and "macOS" not in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_rename_no_new_name_error(self, monkeypatch):
         result = server.playlist(action="rename", playlist="Old PL")
         assert "Error" in result
         assert "new_name" in result.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_rename_no_playlist_error(self, monkeypatch):
         result = server.playlist(action="rename", new_name="New PL")
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_rename_api_engine(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.r1")
@@ -2385,6 +2458,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="rename", playlist="Old PL", new_name="New PL")
         assert "Renamed" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_rename_folder_macos_only(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -2392,6 +2466,7 @@ class TestPlaylistDispatcher:
         assert "Error" in result
         assert "macOS" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_rename_folder_native_success(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -2401,6 +2476,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="rename", folder="Old Folder", new_name="New Folder")
         assert "Renamed" in result or "New Folder" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_rename_native_success(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -2410,6 +2486,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="rename", playlist="Old PL", new_name="New PL")
         assert "Renamed" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_rename_native_macos_only_error(self, monkeypatch):
         """Off macOS, rename routes to the web rail."""
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
@@ -2450,11 +2527,13 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="create_folder", name="Summer Folder")
         assert "Created" in result and "macOS" not in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_move_no_playlist_error(self, monkeypatch):
         result = server.playlist(action="move")
         assert "Error" in result
         assert "playlist" in result.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_move_api_engine(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
@@ -2473,6 +2552,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="move", playlist="My PL", name="Summer")
         assert "Moved" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_move_native_no_folder_needs_confirm(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -2480,6 +2560,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="move", playlist="My PL")
         assert "cannot move" in result.lower() or "allow_duplicates" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_move_native_no_folder_with_confirm(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -2488,6 +2569,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="move", playlist="My PL", allow_duplicates=True)
         assert "root" in result.lower() or "Moved" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_move_native_macos_only_error(self, monkeypatch):
         """Off macOS, move routes to the web rail."""
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
@@ -2528,6 +2610,7 @@ class TestPlaylistDispatcher:
         assert "Created" in result
 
     # --- delete with playlist param (not name) ---
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_delete_using_playlist_param(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.del1")
@@ -2537,6 +2620,7 @@ class TestPlaylistDispatcher:
         assert "Deleted" in result
 
     # --- move using folder param explicitly ---
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_move_using_folder_param(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
@@ -2548,6 +2632,7 @@ class TestPlaylistDispatcher:
         assert "Moved" in result
 
     # --- move API engine to root (empty folder) ---
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_move_api_engine_no_folder(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.abc")
@@ -2558,6 +2643,7 @@ class TestPlaylistDispatcher:
         assert "Moved" in result
 
     # --- rename via name param (not playlist) ---
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_rename_using_name_param(self, monkeypatch):
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda name, **k: "p.r1")
@@ -2692,6 +2778,7 @@ class TestPlaylistCopyLargeBatch:
     """Test copy with 25+ tracks to trigger batch logic."""
 
     @responses_lib.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_api_copy_large_batch(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -2733,6 +2820,7 @@ class TestPlaylistCopyLargeBatch:
 class TestPlaylistRemoveNativeDispatch:
     """Cover native _playlist_remove path in dispatcher."""
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_native_success(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -2751,6 +2839,7 @@ class TestPlaylistRemoveNativeDispatch:
 class TestPlaylistDeleteNativeDirect:
     """Cover _playlist_delete path via dispatcher."""
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_delete_native_calls_playlist_delete(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -3429,6 +3518,7 @@ class TestPlaylistAddApiMode:
 
 
 class TestPlaylistCopyEdgeCases:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_applescript_failures_audited(self, monkeypatch):
         logged = []
         monkeypatch.setattr(server.audit_log, "log_action", lambda a, d, **k: logged.append(d))
@@ -3439,6 +3529,7 @@ class TestPlaylistCopyEdgeCases:
         assert logged[0]["failed_count"] == 7 and logged[0]["track_count"] == 0
 
     @responses_lib.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_api_copy_empty_tracks_from_200(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -3462,6 +3553,7 @@ class TestPlaylistCopyEdgeCases:
         assert "0" in result
 
     @responses_lib.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_api_copy_pagination_100_then_1(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -3499,6 +3591,7 @@ class TestPlaylistCopyEdgeCases:
         assert "Big Copy" in result
 
     @responses_lib.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_api_copy_request_exception(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -3515,6 +3608,7 @@ class TestPlaylistCopyEdgeCases:
         result = server._playlist_copy("p.src", "Copy")
         assert "API Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_api_copy_no_token(self, mock_config_dir, monkeypatch):
         """Lines 3955-3956: FileNotFoundError -> str(e)."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -5037,6 +5131,7 @@ class TestPlaylistAddApiModeBranches:
 
 
 class TestPlaylistCopyEmptySource:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_empty_source_returns_error(self, monkeypatch):
         """Line 3819-3820: _resolve_playlist('') returns error."""
         result = server._playlist_copy("", "Copy PL")
@@ -6436,6 +6531,7 @@ class TestPickResolvedSong:
 class TestDryRunFidelity:
     """A dry run that doesn't predict the real run is worse than no dry run."""
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_replace_plus_dry_run_never_mutates(self, monkeypatch):
         """Ordering bug: `if replace:` ran BEFORE the dry_run check, so previewing a
         swap performed a real add AND a real destructive remove."""
@@ -6726,6 +6822,7 @@ class TestAddReportsWhatLanded:
         assert "Added 1 track(s)" in result
         assert "couldn't confirm" in result.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_unreadable_playlist_on_remove_is_not_reported_missing(self, monkeypatch):
         monkeypatch.setattr(server.amp_api, "resolve_playlist_id", lambda n, **k: "p.1")
         monkeypatch.setattr(
@@ -6934,6 +7031,7 @@ def test_playlist_tool_advertises_its_default_limit():
 
 
 class TestPlaylistCopyLongPlaylist:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_copy_copies_the_whole_source_not_the_first_500(self, monkeypatch):
         """A 1200-track copy reports all 1200. The copy used to stop at 500; the
         paging itself is covered by test_copy_playlist_tracks_duplicates_in_chunks
@@ -7102,6 +7200,7 @@ class TestLibrarySearchByTitle:
         assert "not in your library" not in result
         assert "Hey Jude" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_library_remove_finds_it(self, monkeypatch):
         self._apple_like_search(monkeypatch)
         monkeypatch.setattr(server.amp_api, "remove_from_library", lambda lid: (True, "ok"))

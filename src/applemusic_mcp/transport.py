@@ -28,7 +28,7 @@ import requests as _requests
 from requests import Response, exceptions
 from requests.adapters import HTTPAdapter
 
-from . import capabilities
+from . import capabilities, destructive
 
 __all__ = [
     "Response",
@@ -266,7 +266,8 @@ def patch(url: str, **options: Any) -> Response:
 
 
 def delete(url: str, **options: Any) -> Response:
-    """Refused by ``_check_target``: this server only reads."""
+    """Refused before anything is looked at, and by ``_check_target`` after that."""
+    destructive.deny()
     return _send("DELETE", url, **options)
 
 

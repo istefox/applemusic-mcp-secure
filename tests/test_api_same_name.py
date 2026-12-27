@@ -50,6 +50,7 @@ def test_web_play_refuses(two_mixes):
     wp.play_descriptor.assert_not_called()
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_swap_with_same_name_playlists_refuses_before_adding(two_mixes, monkeypatch):
     added = []
     monkeypatch.setattr(server, "_playlist_add", lambda *a, **k: added.append(1) or "Added")

@@ -12,15 +12,22 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from urllib3.exceptions import MaxRetryError
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 # mcp 2.0 (2026-07-28) renamed the module and the class; everything we use of it
 # — the constructor's positional name, `.tool(annotations=...)`, `.resource(uri)`,
@@ -62,6 +69,7 @@ from . import access_report
 from . import macperms
 from . import playlist_sort
 from . import policy
+from . import destructive
 
 # Check if AppleScript is available (macOS only)
 APPLESCRIPT_AVAILABLE = asc.is_available()
@@ -537,6 +545,7 @@ def _gc_exports(cache_dir: Path) -> None:
     the TTL and caps the total count. Matches only ``prefix_timestamp`` exports
     (see ``_export_files``) so it never touches ``cache.json``, the audit log, or
     the snapshots subdir."""
+    destructive.deny()
     try:
         files = _export_files(cache_dir)
     except OSError:
@@ -545,7 +554,7 @@ def _gc_exports(cache_dir: Path) -> None:
     for i, (name, info) in enumerate(files):
         try:
             if i >= _EXPORT_MAX_FILES or (now - info.st_mtime) > _EXPORT_TTL_S:
-                paths.Folder(cache_dir).delete(name)
+                paths.Folder(cache_dir).unlink(name)
         except OSError:
             pass
 
@@ -868,7 +877,7 @@ def format_output(
     # Handle file export
     if export in ("csv", "json"):
         cache_dir = get_cache_dir()
-        _gc_exports(cache_dir)  # bound the export dir before writing another file
+        # Old exports stay where they are: this release deletes no export on its own.
         # The prefix can hold words of the user: a file name takes no separators.
         file_name = re.sub(r"[/\\\0]", "_", file_prefix) + f"_{get_timestamp()}.{export}"
 
@@ -1012,7 +1021,11 @@ def _tool(*args, **kwargs):
                 )
                 with policy.read_only_call():
                     return fn(**checked)
-            except (policy.PolicyDenied, capabilities.CapabilityDenied) as e:
+            except (
+                destructive.DestructiveOperationDenied,
+                policy.PolicyDenied,
+                capabilities.CapabilityDenied,
+            ) as e:
                 return f"Error: {e}"
 
         register(level_safe)
@@ -1481,6 +1494,7 @@ def _resolve_playlist_for_write(name: str):
 
 
 def _playlist_delete_api(name: str) -> str:
+    destructive.deny()
     pl, err = _resolve_playlist_for_write(name)
     if err:
         return err
@@ -1494,6 +1508,7 @@ def _playlist_delete_api(name: str) -> str:
 
 
 def _playlist_rename_api(name: str, new_name: str) -> str:
+    destructive.deny()
     pl, err = _resolve_playlist_for_write(name)
     if err:
         return err
@@ -1614,6 +1629,7 @@ def _playlist_remove_api(
 ) -> str:
     """``track`` is a title or a library ID. ``playlist_id`` and ``song_id`` name the playlist
     and the song when already found."""
+    destructive.deny()
     pid = playlist_id or amp_api.resolve_playlist_id(playlist, api_created_only=False)
     if not pid:
         return _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
@@ -1704,6 +1720,7 @@ def _folder_create_api(name: str) -> str:
 
 
 def _folder_delete_api(name: str) -> str:
+    destructive.deny()
     fid = amp_api.resolve_folder_id(name)
     if not fid:
         return f"Error: folder {name!r} not found"
@@ -1717,6 +1734,7 @@ def _folder_delete_api(name: str) -> str:
 def _playlist_move_api(playlist: str, folder: str, apple_music: bool = False) -> str:
     """Move over the web API. ``apple_music`` moves only the Apple Music
     playlist (such as Replay) with exactly this name, never one of your own."""
+    destructive.deny()
     if apple_music:
         matches = [
             p
@@ -1813,6 +1831,7 @@ def _search_or_empty(search, *args) -> list[dict]:
 def _library_remove_api(track: str, artist: str = "") -> str:
     """Remove track(s) from the user's library over the API (cross-platform):
     find matching library songs, then DELETE each by its library-song id."""
+    destructive.deny()
     if not track:
         return "Error: Provide track parameter"
     # By title alone: Apple's library search finds nothing for "title artist".
@@ -3779,6 +3798,7 @@ def _rate_song_api(song_id: str, rating: str) -> tuple[bool, str]:
     Returns:
         Tuple of (success, message)
     """
+    destructive.deny()
     rating_value = {"love": 1, "dislike": -1}.get(rating.lower())
     if rating_value is None:
         return False, "rating must be 'love' or 'dislike'"
@@ -4685,6 +4705,7 @@ def _playlist_move(playlist_name: str, folder_name: str) -> str:
 
 def _playlist_move_to_root(playlist_name: str) -> str:
     """Internal: Move a playlist out of its folder to the top level."""
+    destructive.deny()
     success, result = asc.move_to_root(playlist_name)
     if success:
         audit_log.log_action(
@@ -4697,6 +4718,7 @@ def _playlist_move_to_root(playlist_name: str) -> str:
 
 def _playlist_create_in_folder(name: str, folder: str, description: str = "") -> str:
     """Internal: Create a playlist inside a folder. Creates the folder if it doesn't exist."""
+    destructive.deny()
     # Off-mac there's no AppleScript — route through the web API (folder create +
     # playlist create + move). The native branch below would silently fail every
     # osascript call and then falsely claim the playlist was removed.
@@ -4746,6 +4768,7 @@ def _playlist_create_in_folder(name: str, folder: str, description: str = "") ->
 
 def _playlist_delete_folder(folder_name: str) -> str:
     """Internal: Delete a folder via AppleScript."""
+    destructive.deny()
     if not folder_name:
         return "Error: folder name required"
     success, result = asc.delete_folder(folder_name)
@@ -4760,6 +4783,7 @@ def _playlist_delete_folder(folder_name: str) -> str:
 
 def _playlist_rename_folder(folder_name: str, new_name: str) -> str:
     """Internal: Rename a folder via AppleScript."""
+    destructive.deny()
     if not folder_name:
         return "Error: folder name required"
     if not new_name:
@@ -5882,6 +5906,8 @@ def _playlist_sort(
 
     In place never empties the original until a complete sorted backup exists,
     and keeps that backup whenever a later step fails."""
+    if in_place:
+        destructive.deny()
     if not playlist:
         return "Error: playlist is required for sort"
     if in_place and new_name:
@@ -5901,6 +5927,8 @@ def _playlist_sort(
 def _playlist_sort_native(
     playlist: str, sort_by: str, new_name: str, in_place: bool, dry_run: bool
 ) -> str:
+    if in_place:
+        destructive.deny()
     resolved = _resolve_playlist(playlist)
     if resolved.error:
         return resolved.error
@@ -6057,6 +6085,8 @@ def _api_order_matches(pid: str, rows: list[dict]) -> bool:
 def _playlist_sort_api(
     playlist: str, sort_by: str, new_name: str, in_place: bool, dry_run: bool
 ) -> str:
+    if in_place:
+        destructive.deny()
     if not _can_use_library_api():
         return (
             "Error: sorting over the web API needs the web sign-in. Run "
@@ -6202,6 +6232,7 @@ def _playlist_sorted_view(
 
 def _playlist_copy(source: str = "", new_name: str = "") -> str:
     """Internal: Copy playlist."""
+    destructive.deny()
     # Validate inputs
     if not new_name:
         return "Error: new_name is required"
@@ -6470,6 +6501,7 @@ def _playlist_swap(
     revert, or an amp-api write that didn't stick — the old track is KEPT, so a swap
     never silently loses an artist (the Coltrane bug). On macOS the add helpers verify
     against native truth; off-mac we re-read the playlist over the API."""
+    destructive.deny()
     if not track or not replace:
         return "Error: swap needs both `track` (new) and `replace` (old to remove)"
     new_tracks = _resolve_track(track, artist)
@@ -6595,6 +6627,17 @@ def playlist(
 ) -> str:
     """Playlist and folder operations. Actions: list, folders (macOS — show the folder tree; folders are NOT in `list`), tracks, search, create, add, copy, sort, move, path (macOS), remove, delete, rename. (move/remove/delete/rename work on every OS — via Music.app on macOS, via the web API on Windows/Linux. Only folders/path are macOS-only.) On macOS any playlist input also takes the playlist's ID from action='list' (16 hex characters), which picks exactly that one when names repeat. To find a playlist by name, use action='list' with filter='alice' (loose name match) rather than action='search', which searches the TRACKS inside a given playlist and needs a playlist param. action='tracks' returns one page: limit (default 500; 0 = every track) caps the tracks returned, offset pages through longer playlists, and the text header shows 'start-end of total' with a note when more remain; filter (loose match on track name or artist) is applied across the whole playlist, then paged. Folders support slash-separated paths (e.g. 'Summer/Chill/Deep'). Apple Music playlists in the library, such as 'Replay 2025', work here like any playlist; for the Replay stats or to add the Replay playlists, use library(action='replay'). For action='add', `track` accepts a song NAME, a catalog song id (a numeric id like '1440857781' — pins the EXACT edition, avoiding name/album version mismatches), or a library id; set auto_add=True to find tracks not already in the user's library — this is required to add catalog songs the user doesn't own. Note: adding a not-yet-owned catalog track to a Music.app-made playlist is two-step — it's added to the library over the API, then attached locally once iCloud syncs it down (usually seconds). If the sync is slow it may return "added to your library — re-run to attach"; just re-run the same add. Rarely, if the sync stalls past ~20s, Music.app briefly flashes to the foreground as a last-resort sync nudge — expected, not a glitch. To SWAP one track for another, use action='add' with `replace`=<the old track to remove>: it adds the new track, confirms it actually persisted, and only THEN removes the old one — so if the add silently reverts (a Music.app bug), the old track is kept rather than lost. On macOS a swap needs the playlist's name or its 16-character ID, not a p. ID, and stops before adding if `replace` matches no track or several. action='sort' orders a playlist by sort_by ('artist' — then album, disc, track; 'album'; 'title'; 'year'). By default it writes a NEW sorted copy ('<name> (sorted by artist)', or new_name) and leaves the original untouched. in_place=True reorders the original itself, which is a little destructive: Apple offers no way to reorder a playlist, so it first writes the sorted copy as a backup, then empties the original and refills it from the backup in order, checks the result, and only then deletes the backup; if any step fails the backup is kept and named. Side effects of in_place: each song's 'date added' to that playlist becomes today, and the change syncs to the user's devices and to anyone the playlist is shared with. Smart and Apple Music playlists can only be sorted as a copy. dry_run=True previews the new order without writing. Tell the user which mode ran. To just SHOW a playlist sorted (nothing written, no copy), use action='tracks' with sort_by; limit/offset page it. Prefer that when the user only wants to see the order."""
     action = action.lower().strip().replace("-", "_")
+
+    # Excluded from this release. Decided here, before a route is chosen and before
+    # dry_run, and not by asking ``policy``: this is the second, separate barrier.
+    if (
+        action in ("copy", "remove", "delete", "rename")
+        or (action == "add" and replace)
+        or (action == "sort" and in_place)
+        or (action == "create" and folder and name)
+        or (action == "move" and (folder or name or "").strip().lower() in ("", "root"))
+    ):
+        destructive.deny()
 
     if action == "list":
         return _playlist_list(format, export, full, filter, limit, offset)
@@ -6823,10 +6866,13 @@ def library(
             return err
         return _library_favorites(limit, offset, format, export, full, fetch_explicit, clean_only)
     elif action == "rate":
+        if rate_action.lower().strip() in _RATING_CHANGES:
+            destructive.deny()
         if not rate_action:
             return "Error: rate_action required (love, dislike, clear, get, set)"
         return _library_rate(rate_action, track, artist, stars)
     elif action == "remove":
+        destructive.deny()
         rail = _write_rail("remove")
         if rail == "web":
             return _label_write(_library_remove_api(track, artist), rail)
@@ -6834,6 +6880,8 @@ def library(
             return err
         return _label_write(_library_remove(track, artist), rail)
     elif action == "snapshot":
+        if (query or "").lower().split()[:1] == ["delete"]:
+            destructive.deny()
         if err := _macos_only("snapshot"):
             return err
         sub = query.strip() if query else ""
@@ -9394,8 +9442,14 @@ def _find_catalog_artists(artist: str) -> list[tuple[str, str, str]]:
     return by_id + [m for m in by_name if m[0] not in seen]
 
 
+# Rating actions that change something, for songs and artists alike.
+_RATING_CHANGES = ("love", "dislike", "set", "clear")
+
+
 def _rate_artist(action: str, artist: str) -> str:
     """Favorite an artist (the red star in Music's All Artists): love, clear, get."""
+    if action.lower().strip() in _RATING_CHANGES:
+        destructive.deny()
     if action not in ("love", "clear", "get"):
         return "Error: artists can only be loved (favorited) or cleared; get shows which"
     # Favorite artists exist only in the web player's own service.
@@ -9439,6 +9493,8 @@ def _library_rate(
     """Rate tracks. Actions: love, dislike, get, set. get/set require macOS.
     With no track and an artist, acts on the artist instead (see _rate_artist)."""
     action = action.lower().strip()
+    if action in ("love", "dislike", "set", "clear"):
+        destructive.deny()
 
     if not track and artist:
         return _rate_artist(action, artist)
@@ -9940,9 +9996,12 @@ def config(
     - logout: sign out — clears your user token + browser session so you can switch accounts (needs confirm=True)
     - reset: wipe ALL credentials for a clean slate or to drop a dev token for the web path; keeps your .p8 (needs confirm=True)
     """
+    action = action.lower().strip().replace("_", "-")
+    # These delete files or credentials. Signing out and resetting are done on the command
+    # line. Outside the ``try``: its broad handler would make this an ordinary error.
+    if action in ("clear-tracks", "clear-exports", "clear-audit-log", "logout", "reset"):
+        destructive.deny()
     try:
-        action = action.lower()
-
         # === SET PREFERENCE ===
         if action == "set-pref":
             bool_prefs = ["fetch_explicit", "clean_only", "auto_add"]
@@ -10072,7 +10131,7 @@ def config(
 
             for name, info in export_files:
                 if days_old == 0 or info.st_mtime < cutoff:
-                    paths.Folder(cache_dir).delete(name)
+                    paths.Folder(cache_dir).unlink(name)
                     deleted.append(name)
                     total_size += info.st_size
                 else:
@@ -10245,6 +10304,8 @@ def config(
         )
         return f"Error: Unknown action '{action}'. Valid: {valid_actions}"
 
+    except destructive.DestructiveOperationDenied:
+        raise
     except Exception as e:
         # An I/O error names the file, and with it the user's home directory.
         return f"Error: {redaction.safe_text(e)}"
@@ -10366,10 +10427,31 @@ def _config_auth_status(mutation_status: "Optional[str]" = None) -> str:
 
 _DIFF_MAX_KEEP = 50
 
+_snapshot_lock = threading.Lock()
+
 
 def _get_snapshot_dir() -> Path:
     """Get the snapshot storage directory."""
     return paths.snapshots().ensure()
+
+
+@contextmanager
+def _snapshots_locked(snap_dir: Path) -> Iterator[None]:
+    """Let one writer at a time look at the snapshot files and add one.
+
+    Several servers can share the directory. The lock is on the directory itself, so it
+    leaves no file behind. It only keeps the count right: what protects an existing file
+    is that a new one is created exclusively and that every deletion follows the guard."""
+    with _snapshot_lock:
+        if fcntl is None:  # pragma: no cover - Windows
+            yield
+            return
+        fd = paths.Folder(snap_dir).open_folder()
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)  # also releases the lock
 
 
 def _get_baseline() -> Optional[tuple[dict, Path]]:
@@ -10388,26 +10470,50 @@ def _get_baseline() -> Optional[tuple[dict, Path]]:
 def _save_baseline(snapshot: dict) -> Path:
     """Save a new baseline snapshot, removing any previous baselines."""
     folder = paths.Folder(_get_snapshot_dir())
-    old = [name for name, _ in folder.list("snapshot-*-baseline.json")]
+    text = json.dumps(snapshot, indent=2, default=str)
+    with _snapshots_locked(folder.path):
+        # Listed once: a baseline that appears later is not in the list, so it is never deleted.
+        # Every kind of entry counts, a link too.
+        previous = folder.names("snapshot-*-baseline.json")
+        if previous:
+            destructive.deny()  # they would be deleted
 
-    ts = time.strftime("%Y%m%d-%H%M%S")
-    path = folder.write(f"snapshot-{ts}-baseline.json", json.dumps(snapshot, indent=2, default=str))
-    # Last, so that a failed write leaves the previous baseline in place.
-    for name in old:
-        if name != path.name:
-            folder.delete(name)
+        # Remove old baselines to prevent accumulation
+        for old in previous:
+            folder.unlink(old)
+
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        try:
+            path = folder.create(f"snapshot-{ts}-baseline.json", text)
+        except FileExistsError:  # only where the lock is not available
+            destructive.deny()
+            raise
     return path
 
 
 def _save_diff(diff: dict) -> Path:
     """Save a diff from baseline. Rotates old diffs."""
     folder = paths.Folder(_get_snapshot_dir())
-    ts = time.strftime("%Y%m%d-%H%M%S")
-    path = folder.write(f"diff-{ts}.json", json.dumps(diff, indent=2, default=str))
+    text = json.dumps(diff, indent=2, default=str)
+    with _snapshots_locked(folder.path):
+        # Listed once, before writing: only these can be deleted, and only after the guard.
+        diff_files = folder.names("diff-*.json")
+        surplus = diff_files[: max(0, len(diff_files) + 1 - _DIFF_MAX_KEEP)]
+        if surplus:
+            destructive.deny()  # one more would push the oldest out
 
-    # Rotate: keep last _DIFF_MAX_KEEP diffs
-    for name, _ in folder.list("diff-*.json")[:-_DIFF_MAX_KEEP]:
-        folder.delete(name)
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        name, n = f"diff-{ts}.json", 1
+        while True:
+            try:
+                path = folder.create(name, text)
+                break
+            except FileExistsError:  # another one in the same second
+                name, n = f"diff-{ts}-{n}.json", n + 1
+
+        # Rotate: keep last _DIFF_MAX_KEEP diffs
+        for old in surplus:
+            folder.unlink(old)
 
     return path
 
@@ -10500,12 +10606,16 @@ def _library_snapshot_default() -> str:
 
 def _library_snapshot_new() -> str:
     """Take a new baseline snapshot."""
+    # Before the library is read: with a baseline in place this would replace it.
+    if paths.Folder(_get_snapshot_dir()).names("snapshot-*-baseline.json"):
+        destructive.deny()
     ok, snapshot = asc.library_snapshot()
     if not ok:
         return f"Error: Failed to take snapshot: {snapshot.get('error', 'unknown')}"
 
     existing = _get_baseline()
     if existing:
+        destructive.deny()  # saved by someone else while the library was read
         baseline_data, baseline_path = existing
         diff = asc.library_diff(baseline_data, snapshot)
         if not diff["is_clean"]:
@@ -10601,6 +10711,7 @@ def _library_snapshot_list() -> str:
 
 def _library_snapshot_delete(filename: str) -> str:
     """Delete a specific snapshot or diff file."""
+    destructive.deny()
     if not filename:
         return "Error: provide a filename. See library(action='snapshot', query='list')"
 
@@ -10618,7 +10729,7 @@ def _library_snapshot_delete(filename: str) -> str:
     if "-baseline" in name:
         return "Error: Cannot delete baseline. Use query='new' to replace it instead."
 
-    folder.delete(name)
+    folder.unlink(name)
     return f"Deleted: {name}"
 
 
@@ -10635,6 +10746,7 @@ def _clear_credentials(*keys: str) -> tuple[list[str], list[str]]:
     and disk. Returns (removed, failed) — ``failed`` lists secrets that were
     present but couldn't be fully cleared (e.g. a locked keychain), so logout/
     reset never report success while a credential survives."""
+    destructive.deny()
     removed: list[str] = []
     failed: list[str] = []
     for key in keys:
@@ -10657,6 +10769,8 @@ def _read_only_auth_status() -> str:
 
 def _auth_action(action: str = "status", confirm: bool = False) -> str:
     """Auth management, exposed through ``config`` (status/signin/logout/reset)."""
+    if action.lower().strip().replace("-", "_") in ("logout", "reset"):
+        destructive.deny()
     action = action.lower().strip().replace("-", "_")
 
     if action in ("status", "info") and policy.in_read_only_call():
@@ -10818,7 +10932,7 @@ def _auth_action(action: str = "status", confirm: bool = False) -> str:
         )
         # config.json is plain config (team_id/key_id/prefs), not a keychain secret.
         try:
-            if paths.Folder(get_config_dir()).delete("config.json"):
+            if paths.Folder(get_config_dir()).unlink("config.json"):
                 removed.append("config.json")
         except OSError:
             failed.append("config.json")
@@ -11969,6 +12083,7 @@ def _playlist_remove(
 
     ``persistent_ids`` replaces ``track``: one with no letters would read as a catalog ID there.
     ``target`` is ``playlist`` when already resolved."""
+    destructive.deny()
     # Resolve playlist (name-based only for removal)
     resolved = target or _resolve_playlist(playlist)
     if resolved.error:
@@ -12102,6 +12217,7 @@ def _library_remove(
     verify: bool = True,
 ) -> str:
     """Remove track(s) from your library entirely (macOS). PERMANENT deletion."""
+    destructive.deny()
     if not track:
         return "Error: Provide track parameter"
 
@@ -12215,6 +12331,7 @@ def _library_remove(
 
 def _playlist_delete(playlist_name: str) -> str:
     """Delete a playlist entirely (macOS). PERMANENT, cannot be undone."""
+    destructive.deny()
     # Get track count before deletion for audit log
     track_count = 0
     track_names = []
@@ -12247,6 +12364,7 @@ def _playlist_delete(playlist_name: str) -> str:
 
 def _playlist_rename(playlist_name: str, new_name: str) -> str:
     """Rename a playlist (macOS)."""
+    destructive.deny()
     if not playlist_name:
         return "Error: playlist name required"
     if not new_name:

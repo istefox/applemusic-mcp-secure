@@ -48,7 +48,7 @@ The setting applies when a row is written and again when it is shown. Turning it
 
 **Access.** On macOS and Linux the directory has mode `0700` and the files `0600` from the moment they are created. Files from earlier versions are corrected on the next read or write. On Windows the permissions of your user profile apply.
 
-**Deletion.** `config(action="clear-audit-log")` deletes the current file and the copy, and reports a failure if either can't be deleted. An empty `audit_log.lock` file, used to coordinate processes, may remain.
+**Deletion.** MCP cannot clear the audit log. Automatic expiry and rotation continue on normal audit access. A refused operation produces a fixed diagnostic on stderr, subject to filtering and client retention. It adds no audit row.
 
 ## For contributors
 

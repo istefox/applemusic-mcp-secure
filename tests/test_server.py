@@ -200,6 +200,7 @@ class TestCreatePlaylist:
 class TestRenamePlaylist:
     """Tests for rename_playlist function (AppleScript path)."""
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_renames_playlist_successfully(self, monkeypatch):
         """Should rename playlist via AppleScript."""
 
@@ -216,6 +217,7 @@ class TestRenamePlaylist:
         assert "Old Name" in result
         assert "New Name" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_off_macos_routes_to_web(self, monkeypatch):
         """Off macOS, rename routes to the web rail (no longer a macOS-only error)."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -227,6 +229,7 @@ class TestRenamePlaylist:
 
         assert "Renamed" in result and "macOS" not in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_requires_new_name(self, monkeypatch):
         """Should error when new_name not provided."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -295,6 +298,7 @@ class TestMoveToFolder:
         assert "My Playlist" in result
         assert "My Folder" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_off_macos_routes_to_web(self, monkeypatch):
         """Off macOS, move routes to the web rail (no longer a macOS-only error)."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -317,6 +321,7 @@ class TestMoveToFolder:
 
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_move_to_root_requires_confirmation(self, monkeypatch):
         """Should explain limitation and require confirmation when no folder."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -678,6 +683,7 @@ class TestAuthTool:
         out = server.config(action="signin")
         assert "finish signing in" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_logout_requires_confirm(self, mock_config_dir, mock_developer_token, mock_user_token):
         self._tokens(mock_config_dir, mock_developer_token, mock_user_token)
         out = server.config(action="logout")
@@ -685,6 +691,7 @@ class TestAuthTool:
         # nothing deleted without confirm
         assert (mock_config_dir / "music_user_token.json").exists()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_logout_clears_user_session(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -702,12 +709,14 @@ class TestAuthTool:
         assert (mock_config_dir / "developer_token.json").exists()
         assert cleared.get("done") is True
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_reset_requires_confirm(self, mock_config_dir, mock_developer_token, mock_user_token):
         self._tokens(mock_config_dir, mock_developer_token, mock_user_token)
         out = server.config(action="reset")
         assert "confirm=True" in out
         assert (mock_config_dir / "developer_token.json").exists()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_reset_wipes_everything(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -2681,6 +2690,7 @@ class TestApiModeReadRouting:
         mock_asc.get_library_songs.assert_not_called()
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_love_by_name_in_api_mode_uses_catalog_rating(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -2734,6 +2744,7 @@ class TestApiModeReadRouting:
         mock_asc.get_rating.assert_not_called()
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_in_api_mode_deletes_via_api(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -2804,6 +2815,7 @@ class TestApiModeReadRouting:
         assert body["data"][0] == {"id": "i.lib1", "type": "library-songs"}
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_in_api_mode_never_fans_out(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -3176,6 +3188,7 @@ class TestUserJourneyPowerUser:
         assert "Dark Side" in result or "Added" in result.lower() or "Album" in result
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_copy_playlist_workflow(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -4312,6 +4325,7 @@ class TestLibraryRateGatedFallthrough:
     These tests use the public ``rating`` MCP tool to exercise the full
     code path including _resolve_track, which simplifies setup."""
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_environmental_error_blocks_cascade(self, monkeypatch):
         from applemusic_mcp import applescript as real_asc
 
@@ -4338,6 +4352,7 @@ class TestLibraryRateGatedFallthrough:
         )
         assert "Automation permission denied" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_logic_error_allows_cascade(self, monkeypatch):
         """When AS fails with a non-environmental error (e.g. track not
         in library), cascade to API is allowed."""
@@ -5193,6 +5208,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         ids=["live", "other-album", "both", "persistent-id", "all-digit-id"],
     )
     @pytest.mark.parametrize("requested", ["1095574708", "i.1095574708"])
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_swap_removes_the_old_track_whatever_the_new_one_is_called(
         self, requested, before, replace, rig
     ):
@@ -5215,6 +5231,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         ],
         ids=["one-missing", "only-the-new-track-matches", "ambiguous", "id-of-another-edition"],
     )
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_swap_changes_nothing_when_the_old_track_is_unclear(self, before, replace, rig):
         self._library_has_editions(rig, "1095574708")
         music = FakeMusicApp([self.IN_MUSIC_APP], playlist=before)
@@ -5239,6 +5256,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         ],
         ids=["comma", "outer-spaces", "ends-in-a-newline", "one-title-per-line", "punctuation"],
     )
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_swap_removes_only_the_titles_named(self, titles, replace, kept, rig):
         self._library_has_editions(rig, "1095574708")
         before = [track(title, "Someone") for title in titles]
@@ -5250,6 +5268,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Swapped" in result
         assert [t["name"] for t in music.playlist] == [*kept, self.IN_MUSIC_APP["name"]]
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_swap_stays_in_one_playlist_when_music_app_stops_listing_them(self, rig):
         self._library_has_editions(rig, "1095574708")
         rig.asc.get_playlist_names.side_effect = [(True, ["Test"]), *[(False, "Timed out")] * 9]
@@ -5273,6 +5292,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert written_to == ["Test"]
         assert music.playlist == [self.IN_MUSIC_APP]
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_swap_keeps_the_old_track_when_music_app_reverts_a_second_copy(self, rig):
         """The copy already there must not pass for the one just added."""
         self._library_has_editions(rig, "1095574708")
@@ -5297,6 +5317,7 @@ class TestCatalogIdAddRespectsAutoAdd:
     @pytest.mark.parametrize(
         "new", ["Hello", '[{"name": "Hello", "artist": "Adele"}]'], ids=["name", "json"]
     )
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_swap_by_name_does_not_take_the_old_track_for_the_new_one(
         self, new, reverted_adds, left, rig
     ):
@@ -5315,6 +5336,7 @@ class TestCatalogIdAddRespectsAutoAdd:
 
         assert [t["album"] for t in music.playlist] == [left]
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_swap_does_not_count_a_copy_that_was_there_before(self, rig):
         wanted, old = track("Hello", "Adele"), track("Farewell", "Adele")
         music = FakeMusicApp([wanted], playlist=[wanted, old], reverted_adds=2)
@@ -5331,6 +5353,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert music.playlist == [wanted, wanted]
 
     @pytest.mark.parametrize("album", ["", "Live"])
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_swap_does_not_take_a_short_number_for_an_id(self, album, rig):
         old, live = track("Old", "Prince"), track("1999 (Live)", "Prince", "Live")
         music = FakeMusicApp([live], playlist=[old]).install(rig.monkeypatch, rig.asc)
@@ -5367,6 +5390,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Could not check your library" in result
         assert self._writes(rig) == []
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_swap_keeps_a_track_that_only_looks_like_the_old_one(self, rig):
         self._library_has_editions(rig, "1095574708")
         library = [self.CLEAN, self.EXPLICIT, self.OTHER_SONG]
@@ -5379,6 +5403,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "looks the same" in result
         assert music.playlist == [self.CLEAN]
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_swap_reports_a_removal_music_app_reverted(self, rig):
         self._library_has_editions(rig, "1095574708")
         music = FakeMusicApp([self.IN_MUSIC_APP], playlist=[self.LIVE])
@@ -5574,6 +5599,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         assert "Philippe Entremont (Satie) (library search failed)" in result
         assert "Could not look up 'Hey Jude': library search failed: status 500" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_failed_library_search_does_not_block_a_swap(self, rig):
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         self._apple_says_owned(rig, "i.mine")
@@ -5612,6 +5638,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         ],
         ids=["play", "queue", "rate", "remove"],
     )
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_failed_search_does_not_crash_the_other_tools(self, call, rig):
         rig.monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
         rig.asc.search_library.return_value = (True, [])
@@ -5860,6 +5887,7 @@ class TestCatalogIdAddRespectsAutoAdd:
         [{"json": {"data": [{"id": "i.a"}]}}, {"status": 404}, {"status": 500}],
         ids=["dropped", "empty", "unreadable"],
     )
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_off_macos_album_swap_keeps_the_old_song_unless_the_new_one_landed(
         self, reread, one_song_playlist
     ):
@@ -5911,6 +5939,7 @@ class TestPlaylistCopyNoTokenLeakOnAsFailure:
         mock_asc.ERROR_TIMEOUT = real_asc.ERROR_TIMEOUT
         mock_asc.ERROR_SYNTAX = real_asc.ERROR_SYNTAX
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_as_mode_by_name_does_not_call_get_headers(self, monkeypatch):
         from applemusic_mcp import applescript as real_asc
 
@@ -5954,6 +5983,7 @@ class TestPlaylistCopyNoTokenLeakOnAsFailure:
         assert "Created" in result and "Destination" in result
         assert "Developer token not found" not in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_as_mode_failure_surfaces_formatted_error(self, monkeypatch):
         """When AS fails inside copy on macOS, surface the formatted error
         (Music.app isn't running, Automation denied, etc.) — not a raw

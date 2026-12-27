@@ -157,6 +157,7 @@ class TestLibraryDispatcher:
         assert called
         assert "OK" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_routes_to_api_when_engine_api(self, monkeypatch):
         called = []
 
@@ -171,6 +172,7 @@ class TestLibraryDispatcher:
         assert called
         assert "Removed" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_off_macos_routes_to_web(self, monkeypatch):
         """Off macOS, library remove routes to the web rail (not a macOS error)."""
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "web")
@@ -201,6 +203,7 @@ class TestLibraryDispatcher:
         result = server.library(action="snapshot", query="list")
         assert "list result" == result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_snapshot_delete_routes_correctly(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(server, "get_user_preferences", lambda: _default_prefs())
@@ -230,6 +233,7 @@ class TestLibraryDispatcher:
         assert called
         assert "recently added result" == result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_native_path(self, monkeypatch):
         """library(action='remove') on macOS routes to _library_remove (native rail)."""
         monkeypatch.setattr(server, "_write_rail", lambda *a, **k: "native")
@@ -2298,6 +2302,7 @@ class TestLibraryRecentlyAdded:
 
 
 class TestLibraryRate:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_no_track_returns_error(self):
         result = server._library_rate(action="love", track="")
         assert "Error" in result
@@ -2309,6 +2314,7 @@ class TestLibraryRate:
         assert "smash" in result
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_catalog_id_love_via_api(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -2323,6 +2329,7 @@ class TestLibraryRate:
         assert "1234567890" in result
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_catalog_id_dislike_via_api(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -2341,6 +2348,7 @@ class TestLibraryRate:
         result = server._library_rate(action="get", track="1234567890")
         assert "native" in result.lower() or "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_catalog_id_set_not_native_returns_error(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "api")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -2367,6 +2375,7 @@ class TestLibraryRate:
         assert "★" in result or "Catalog Song" in result
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_catalog_id_set_native_success(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -2401,16 +2410,19 @@ class TestLibraryRate:
         result = server._library_rate(action="get", track="1234567890")
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_persistent_id_returns_error(self):
         # Persistent ID: 12+ hex chars
         result = server._library_rate(action="love", track="ABC123DEF456")
         assert "Persistent ID" in result or "not supported" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_library_id_returns_error(self):
         # Library ID starts with "i."
         result = server._library_rate(action="love", track="i.ABC123")
         assert "Library ID" in result or "not supported" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_name_love_native_success(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -2427,6 +2439,7 @@ class TestLibraryRate:
         result = server._library_rate(action="get", track="Song A", artist="Artist A")
         assert "★" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_name_set_native_success(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -2440,6 +2453,7 @@ class TestLibraryRate:
         result = server._library_rate(action="get", track="Song A")
         assert "native" in result.lower() or "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_name_set_not_native_returns_error(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "api")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -2447,6 +2461,7 @@ class TestLibraryRate:
         assert "native" in result.lower() or "Error" in result
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_name_love_native_as_fail_api_fallback_success(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -2477,6 +2492,7 @@ class TestLibraryRate:
         assert "Loved" in result or "loved" in result.lower()
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_name_love_as_env_error_no_cascade(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -2494,6 +2510,7 @@ class TestLibraryRate:
         assert "Error" in result
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_name_love_not_found_in_catalog(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -2513,6 +2530,7 @@ class TestLibraryRate:
         result = server._library_rate(action="love", track="Ghost Song")
         assert "not found" in result.lower() or "Track not found" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_name_dislike_native_success(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -2531,6 +2549,7 @@ class TestLibraryRate:
         result = server._library_rate(action="get", track="Missing Song")
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_name_set_native_error(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
@@ -2540,6 +2559,7 @@ class TestLibraryRate:
         result = server._library_rate(action="set", track="Missing Song", stars=3)
         assert "Error" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_invalid_json_track_produces_error(self, monkeypatch):
         """Malformed JSON track → r.error → 'Error: <msg>' (line 5652)."""
         monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
@@ -2548,6 +2568,7 @@ class TestLibraryRate:
         assert "Error" in result
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_catalog_id_love_api_failure(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):
@@ -2583,6 +2604,7 @@ class TestLibraryRate:
         assert "Error" in result
 
     @responses.activate
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_name_love_api_fallback_api_rate_failure(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
     ):

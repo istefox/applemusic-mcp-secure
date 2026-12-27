@@ -13,7 +13,7 @@ from urllib.parse import parse_qs
 
 import jwt
 
-from . import capabilities, paths, redaction
+from . import capabilities, destructive, paths, policy, redaction
 from . import transport as requests  # the only network route of this package
 
 logger = redaction.get_logger(__name__)
@@ -76,7 +76,7 @@ def _secret_file(key: str) -> Path:
 
 
 def _delete_secret_file(key: str) -> None:
-    _folder().delete(f"{key}.json")
+    _folder().unlink(f"{key}.json")
 
 
 def secret_set(key: str, value: str) -> None:
@@ -87,7 +87,10 @@ def secret_set(key: str, value: str) -> None:
     ``secret_get``, this prevents a stale keychain value from shadowing a newer
     file token (the SSH-writes-file / GUI-writes-keychain flap)."""
     redaction.register_secret_blob(value)  # so no log line or error can repeat it
-    if _keyring_ok():
+    # During a client's read an existing file is updated where it is: it wins over the
+    # keychain, and switching to the keychain would delete it.
+    keep_places = policy.in_read_only_call() and _folder().stat(f"{key}.json") is not None
+    if _keyring_ok() and not keep_places:
         try:
             _keyring.set_password(_KEYRING_SERVICE, key, value)
             _delete_secret_file(key)
@@ -97,14 +100,18 @@ def secret_set(key: str, value: str) -> None:
     # File path: drop any now-stale keychain copy so reads don't shadow this write.
     # Check the opt-out itself, not _keyring_ok(): that is also False on macOS and
     # Linux, where this cleanup still has to run.
-    if _keyring is not None and os.environ.get("APPLEMUSIC_NO_KEYRING") != "1":
+    if (
+        _keyring is not None
+        and os.environ.get("APPLEMUSIC_NO_KEYRING") != "1"
+        and not policy.in_read_only_call()  # the file wins, so the old copy is harmless
+    ):
         try:
             _keyring.delete_password(_KEYRING_SERVICE, key)
         except Exception:  # pragma: no cover
             pass
     # On Windows the secret SHOULD live in the Credential Locker; if we're here, that
     # backend was unavailable and we're writing a plain file — say so, don't hide it.
-    if sys.platform == "win32":
+    if sys.platform == "win32" and not keep_places:
         logger.warning(
             "Windows Credential Locker unavailable — storing %r in a local file "
             "(%s) instead of the OS keychain.",
@@ -133,7 +140,9 @@ def _read_secret(key: str) -> Optional[str]:
     except (OSError, UnicodeDecodeError):
         data = None
     if data is not None:
-        if _keyring_ok():  # migrate the newer file value into the keychain
+        # Migrate the newer file value into the keychain. Moving it deletes the file,
+        # and a read asked for by a client deletes nothing.
+        if _keyring_ok() and not policy.in_read_only_call():
             try:
                 _keyring.set_password(_KEYRING_SERVICE, key, data)
                 _delete_secret_file(key)
@@ -152,6 +161,8 @@ def secret_delete(key: str) -> bool:
     """Forget a secret from both the keychain and the file. Returns True only if
     the secret is actually gone afterward (so logout/reset can't report success
     while a locked keychain still holds it)."""
+    if policy.in_read_only_call():
+        destructive.deny()
     if _keyring_ok():
         try:
             _keyring.delete_password(_KEYRING_SERVICE, key)
@@ -159,6 +170,33 @@ def secret_delete(key: str) -> bool:
             pass
     _delete_secret_file(key)
     return secret_get(key) is None
+
+
+def keychain_delete(key: str) -> bool:
+    """Forget the keychain copy of a secret, without touching any file.
+
+    ``reset --all`` deletes the files itself, together with their directory.
+
+    Args:
+        key: Name of the secret.
+
+    Returns:
+        True only if the keychain no longer holds it, or is not in use here.
+
+    Raises:
+        DestructiveOperationDenied: A client's call led here.
+    """
+    if policy.in_read_only_call():
+        destructive.deny()
+    if not _keyring_ok():
+        return True
+    try:
+        if _keyring.get_password(_KEYRING_SERVICE, key) is None:
+            return True
+        _keyring.delete_password(_KEYRING_SERVICE, key)
+        return _keyring.get_password(_KEYRING_SERVICE, key) is None
+    except Exception:  # locked or failing: what is left there is unknown
+        return False
 
 
 def has_user_token() -> bool:
@@ -346,7 +384,7 @@ def get_config_dir() -> Path:
     """Get or create the config directory (0700 — it holds tokens and the .p8)."""
     config_dir = DEFAULT_CONFIG_DIR
     try:
-        return paths.Folder(config_dir).ensure()
+        return paths.ensure_root(config_dir, "config")
     except OSError as exc:
         # A clear, actionable message beats a raw traceback (e.g. an unwritable
         # APPLEMUSIC_MCP_HOME, or a root-owned mount under a non-root user).
@@ -840,7 +878,7 @@ def run_auth_server(port: int = 8765) -> Optional[str]:
         server.server_close()
         # Remove auth.html — it contains the developer token
         try:
-            paths.Folder(auth_file.parent).delete(auth_file.name)
+            paths.Folder(auth_file.parent).unlink(auth_file.name)
         except OSError:
             pass
 

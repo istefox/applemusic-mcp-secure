@@ -14,6 +14,7 @@ from .fake_music_app import FakeMusicApp, track
 # -- HIGH: destructive web ops must not destroy the wrong playlist ----------
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_playlist_delete_ambiguous_refuses(monkeypatch):
     monkeypatch.setattr(
         server.amp_api,
@@ -26,6 +27,7 @@ def test_playlist_delete_ambiguous_refuses(monkeypatch):
     assert "Jazz Favorites" in out and "Jazz Vibes" in out
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_playlist_delete_echoes_resolved_name(monkeypatch):
     deleted = {}
     monkeypatch.setattr(
@@ -39,6 +41,7 @@ def test_playlist_delete_echoes_resolved_name(monkeypatch):
     assert "Deleted playlist: Jazz Favorites" in out  # the RESOLVED name, not "Jazz"
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_playlist_delete_exact_wins(monkeypatch):
     monkeypatch.setattr(
         server.amp_api,
@@ -50,6 +53,7 @@ def test_playlist_delete_exact_wins(monkeypatch):
     assert "Deleted playlist: Jazz" in out and "Favorites" not in out
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_playlist_rename_ambiguous_refuses(monkeypatch):
     monkeypatch.setattr(
         server.amp_api,
@@ -333,6 +337,7 @@ def test_pause_that_sticks_reports_paused(monkeypatch):
 # -- dev-session: transactional swap never loses the old track --------------
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_swap_aborts_when_add_not_confirmed(monkeypatch):
     """If the new track's add can't be confirmed (Music.app revert), the OLD track is
     NOT removed — the Coltrane data-loss case."""
@@ -349,6 +354,7 @@ def test_swap_aborts_when_add_not_confirmed(monkeypatch):
     assert "aborted" in out.lower() and removed == []  # old track kept
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_swap_removes_old_only_after_add_confirms(monkeypatch):
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     old = track("Old Song", "Somebody")
@@ -362,6 +368,7 @@ def test_swap_removes_old_only_after_add_confirms(monkeypatch):
     assert "Swapped" in out and music.playlist == []
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_swap_aborts_when_strict_confirm_fails(monkeypatch):
     """The add reports success but the STRICT confirm can't find the exact track (a
     reverted add hiding behind a similar title) → old track kept. The substring-verify
@@ -412,6 +419,7 @@ def _fake_resolved(api_id="p.1", name="Jazz"):
 
 
 @pytest.mark.parametrize("track", ["Coltrane", "i.abc"])
+@pytest.mark.usefixtures("upstream_bodies")
 def test_offmac_swap_aborts_when_confirm_fails(track, monkeypatch):
     """Off-mac there's no native verify; if the strict confirm can't find the exact
     track, the old track is NOT removed."""
@@ -430,6 +438,7 @@ def test_offmac_swap_aborts_when_confirm_fails(track, monkeypatch):
     assert "aborted" in out.lower() and removed == [] and asked
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_offmac_swap_removes_old_after_confirm(monkeypatch):
     store = _WebPlaylistStore(monkeypatch, ("i.old", "1", "Old Song", "Somebody"))
 
@@ -479,6 +488,7 @@ class _WebPlaylistStore:
     [("Hurt (Live)", "Hurt"), ("Hurt", "Hurt"), ("Hurt (Live)", "Hurt (Live)")],
 )
 @pytest.mark.parametrize("new", ["1440650428", "Hurt"])
+@pytest.mark.usefixtures("upstream_bodies")
 def test_offmac_swap_never_removes_the_song_it_just_added(new, old, replace, monkeypatch):
     store = _WebPlaylistStore(monkeypatch, ("i.old", "1", old, "Nine Inch Nails"))
     hurt = {"id": "1440650428", "name": "Hurt", "artist": "Johnny Cash"}
@@ -504,6 +514,7 @@ def test_offmac_swap_never_removes_the_song_it_just_added(new, old, replace, mon
     ],
     ids=["missing", "part-of-two-titles", "two-artists"],
 )
+@pytest.mark.usefixtures("upstream_bodies")
 def test_offmac_swap_changes_nothing_when_the_old_song_is_unclear(
     in_playlist, replace, monkeypatch
 ):
@@ -520,6 +531,7 @@ def test_offmac_swap_changes_nothing_when_the_old_song_is_unclear(
     assert [(r["name"], r["artist"]) for r in store.rows] == in_playlist
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_offmac_swap_takes_the_exact_title_over_a_longer_one(monkeypatch):
     rows = [("i.0", "0", "Hurt (Live)", "Leona Lewis"), ("i.1", "1", "Hurt", "Nine Inch Nails")]
     store = _WebPlaylistStore(monkeypatch, *rows)
@@ -530,6 +542,7 @@ def test_offmac_swap_takes_the_exact_title_over_a_longer_one(monkeypatch):
     assert [r["relationship_id"] for r in store.rows] == ["i.0", "i.1440650428"]
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_offmac_swap_keeps_a_song_swapped_for_itself(monkeypatch):
     """Apple can accept a second copy without storing one; the first must not pass for it."""
     store = _WebPlaylistStore(monkeypatch, ("i.old", "1440650428", "Hurt", "Johnny Cash"))
@@ -569,6 +582,7 @@ OTHER_VERSION = "a similar song was already in the playlist: Hurt (Live) - Johnn
 
 
 @pytest.mark.parametrize("allow_duplicates", [False, True])
+@pytest.mark.usefixtures("upstream_bodies")
 def test_offmac_add_flags_another_version_and_its_id_removes_it(allow_duplicates, monkeypatch):
     rows = [("i.x", "1", "Hurt", "Leona Lewis"), ("i.old", "2", "Hurt (Live)", "Johnny Cash")]
     store = _WebPlaylistStore(monkeypatch, *rows)
@@ -587,6 +601,7 @@ def test_offmac_add_flags_another_version_and_its_id_removes_it(allow_duplicates
     assert [r["relationship_id"] for r in store.rows] == ["i.x", "i.old"]
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_a_flagged_add_still_counts_as_landed(monkeypatch):
     """Swapping one version for another must not be blocked by the flag."""
     store = _WebPlaylistStore(monkeypatch, ("i.old", "2", "Hurt (Live)", "Johnny Cash"))

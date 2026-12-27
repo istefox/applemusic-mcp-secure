@@ -1719,6 +1719,7 @@ class TestPlaybackSettings:
 
 
 class TestPlaylistRemove:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_playlist_resolve_error(self, monkeypatch):
         """Lines 7655-7656: _resolve_playlist returns error."""
         monkeypatch.setattr(
@@ -1729,6 +1730,7 @@ class TestPlaylistRemove:
         out = server._playlist_remove(playlist="Bad", track="Strobe")
         assert "playlist not found" in out.lower() or "Error" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_no_applescript_name_error(self, monkeypatch):
         """Lines 7659-7660: resolved playlist has no applescript_name."""
         monkeypatch.setattr(
@@ -1739,6 +1741,7 @@ class TestPlaylistRemove:
         out = server._playlist_remove(playlist="Rock", track="Song")
         assert "Error" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_no_track_error(self, monkeypatch):
         """Lines 7662-7663: track param empty."""
         monkeypatch.setattr(
@@ -1749,6 +1752,7 @@ class TestPlaylistRemove:
         out = server._playlist_remove(playlist="Rock", track="")
         assert "track" in out.lower() and "Error" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_by_name_success_verified(self, monkeypatch):
         """Lines 7748-7752: remove NAME type, verify succeeds."""
         monkeypatch.setattr(
@@ -1772,6 +1776,7 @@ class TestPlaylistRemove:
         out = server._playlist_remove(playlist="Rock", track="Strobe", verify=True)
         assert "removed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_verify_still_present(self, monkeypatch):
         """Lines 7686-7693: remove succeeds but verify says track still there."""
         monkeypatch.setattr(
@@ -1793,6 +1798,7 @@ class TestPlaylistRemove:
         out = server._playlist_remove(playlist="Rock", track="Strobe", verify=True)
         assert "still" in out.lower() or "revert" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_no_verify(self, monkeypatch):
         """Line 7681-7682: verify=False path."""
         monkeypatch.setattr(
@@ -1813,6 +1819,7 @@ class TestPlaylistRemove:
         out = server._playlist_remove(playlist="Rock", track="Strobe", verify=False)
         assert "removed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_asc_fails(self, monkeypatch):
         """Lines 7678-7679: asc.remove_track_from_playlist fails."""
         monkeypatch.setattr(
@@ -1833,6 +1840,7 @@ class TestPlaylistRemove:
         out = server._playlist_remove(playlist="Rock", track="Strobe", verify=False)
         assert "failed" in out.lower() or "Track not found" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_resolved_track_error(self, monkeypatch):
         """Line 7699: ResolvedInput has error."""
         monkeypatch.setattr(
@@ -1848,6 +1856,7 @@ class TestPlaylistRemove:
         out = server._playlist_remove(playlist="Rock", track="badtrack")
         assert "failed" in out.lower() or "Bad input" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_by_persistent_id(self, monkeypatch):
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
         monkeypatch.setattr(
@@ -1871,6 +1880,7 @@ class TestPlaylistRemove:
         out = server._playlist_remove(playlist="Rock", track="ABC123DEF456", verify=True)
         assert "removed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_by_catalog_id_in_cache(self, monkeypatch):
         """Lines 7710-7724: CATALOG_ID in track cache."""
         monkeypatch.setattr(
@@ -1895,6 +1905,7 @@ class TestPlaylistRemove:
         out = server._playlist_remove(playlist="Rock", track="1234567890", verify=True)
         assert "removed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_by_catalog_id_not_in_cache(self, monkeypatch):
         """Line 7727: CATALOG_ID not in cache."""
         monkeypatch.setattr(
@@ -1913,6 +1924,7 @@ class TestPlaylistRemove:
         out = server._playlist_remove(playlist="Rock", track="1234567890")
         assert "Not in cache" in out or "failed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_by_library_id_in_cache(self, monkeypatch):
         """Lines 7729-7745: LIBRARY_ID type in cache."""
         monkeypatch.setattr(
@@ -1937,6 +1949,7 @@ class TestPlaylistRemove:
         out = server._playlist_remove(playlist="Rock", track="i.ABC123", verify=True)
         assert "removed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_by_library_id_not_in_cache(self, monkeypatch):
         """Line 7746: LIBRARY_ID not in cache."""
         monkeypatch.setattr(
@@ -1962,11 +1975,13 @@ class TestPlaylistRemove:
 
 
 class TestLibraryRemove:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_no_track_error(self):
         """Lines 7774-7775: no track param."""
         out = server._library_remove(track="")
         assert "Error" in out and "track" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_by_name_no_verify(self, monkeypatch):
         """Lines 7806-7807: verify=False -> skip _verify_gone."""
         monkeypatch.setattr(
@@ -1984,6 +1999,7 @@ class TestLibraryRemove:
         out = server._library_remove(track="Strobe", verify=False)
         assert "removed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_verify_track_gone(self, monkeypatch):
         """Lines 7808-7809: verify=True, _verify_gone returns True (track gone)."""
         monkeypatch.setattr(
@@ -2003,6 +2019,7 @@ class TestLibraryRemove:
         out = server._library_remove(track="Strobe", verify=True)
         assert "removed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_verify_track_still_there(self, monkeypatch):
         """Lines 7811-7817: verify=True, _verify_gone returns False (still in library)."""
         monkeypatch.setattr(
@@ -2027,6 +2044,7 @@ class TestLibraryRemove:
         out = server._library_remove(track="Strobe", artist="deadmau5", verify=True)
         assert "still" in out.lower() or "failed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_verify_gone_search_fails(self, monkeypatch):
         """Line 7786: search_library returns ok=False -> _verify_gone returns True."""
         monkeypatch.setattr(
@@ -2045,6 +2063,7 @@ class TestLibraryRemove:
         out = server._library_remove(track="Strobe", verify=True)
         assert "removed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_verify_gone_artist_mismatch(self, monkeypatch):
         """Lines 7789-7795: track_artist set, but lib_results artist doesn't match -> True."""
         monkeypatch.setattr(
@@ -2068,6 +2087,7 @@ class TestLibraryRemove:
         out = server._library_remove(track="Strobe", artist="deadmau5", verify=True)
         assert "removed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_asc_fails(self, monkeypatch):
         """Lines 7803-7805: asc.remove_from_library fails."""
         monkeypatch.setattr(
@@ -2083,6 +2103,7 @@ class TestLibraryRemove:
         out = server._library_remove(track="Strobe", verify=False)
         assert "failed" in out.lower() or "Not found" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_resolved_error(self, monkeypatch):
         """Line 7823-7825: ResolvedInput has error."""
         monkeypatch.setattr(
@@ -2093,6 +2114,7 @@ class TestLibraryRemove:
         out = server._library_remove(track="badtrack")
         assert "failed" in out.lower() or "Bad input" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_by_persistent_id(self, monkeypatch):
         """Lines 7827-7831: PERSISTENT_ID, verify skipped (name=None)."""
         monkeypatch.setattr(
@@ -2110,6 +2132,7 @@ class TestLibraryRemove:
         out = server._library_remove(track="ABC123DEF456", verify=True)
         assert "removed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_by_catalog_id_in_cache(self, monkeypatch):
         """Lines 7833-7846: CATALOG_ID in track cache."""
         monkeypatch.setattr(
@@ -2129,6 +2152,7 @@ class TestLibraryRemove:
         out = server._library_remove(track="1234567890", verify=True)
         assert "removed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_by_catalog_id_not_in_cache(self, monkeypatch):
         """Line 7848: CATALOG_ID not in cache."""
         monkeypatch.setattr(
@@ -2142,6 +2166,7 @@ class TestLibraryRemove:
         out = server._library_remove(track="1234567890")
         assert "Not in cache" in out or "failed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_by_library_id_in_cache(self, monkeypatch):
         """Lines 7850-7863: LIBRARY_ID in cache."""
         monkeypatch.setattr(
@@ -2161,6 +2186,7 @@ class TestLibraryRemove:
         out = server._library_remove(track="i.ABC123", verify=True)
         assert "removed" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_remove_by_library_id_not_in_cache(self, monkeypatch):
         """Line 7865: LIBRARY_ID not in cache."""
         monkeypatch.setattr(
@@ -2181,6 +2207,7 @@ class TestLibraryRemove:
 
 
 class TestPlaylistDelete:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_success(self, monkeypatch):
         """Lines 7893-7910: successful deletion."""
         monkeypatch.setattr(
@@ -2198,6 +2225,7 @@ class TestPlaylistDelete:
         out = server._playlist_delete("Rock Classics")
         assert "Deleted Rock Classics" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_get_tracks_fails_but_delete_succeeds(self, monkeypatch):
         """Lines 7893-7910: the track read fails -> track_count=0, but delete ok."""
         monkeypatch.setattr(
@@ -2207,6 +2235,7 @@ class TestPlaylistDelete:
         out = server._playlist_delete("Rock Classics")
         assert "Deleted" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_delete_failure(self, monkeypatch):
         """Line 7911: delete_playlist fails."""
         monkeypatch.setattr(
@@ -2216,6 +2245,7 @@ class TestPlaylistDelete:
         out = server._playlist_delete("Nonexistent")
         assert "Error" in out and "not found" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_many_tracks_truncated(self, monkeypatch):
         """Lines 7895-7896: >20 tracks, track_names is sliced to 20."""
         tracks = [{"name": f"T{i}", "artist": "A"} for i in range(30)]
@@ -2230,6 +2260,7 @@ class TestPlaylistDelete:
 
 
 class TestPlaylistDeleteAuditLog:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_logs_the_real_track_count_for_a_long_playlist(self, monkeypatch):
         """Deleting is permanent, so the audit entry has to say how much was lost:
         it used to log at most 500, and a count of the tracks read would be 20."""
@@ -2263,16 +2294,19 @@ class TestPlaylistDeleteAuditLog:
 
 
 class TestPlaylistRename:
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_no_playlist_name_error(self):
         """Line 7916: empty playlist name."""
         out = server._playlist_rename("", "New Name")
         assert "Error" in out and "name" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_no_new_name_error(self):
         """Line 7918: empty new_name."""
         out = server._playlist_rename("Old Name", "")
         assert "Error" in out and "new_name" in out.lower()
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_rename_success(self, monkeypatch):
         """Lines 7920-7928: successful rename."""
         monkeypatch.setattr(
@@ -2281,6 +2315,7 @@ class TestPlaylistRename:
         out = server._playlist_rename("Old Name", "New Name")
         assert "Renamed to New Name" in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_rename_failure(self, monkeypatch):
         """Line 7929: rename_playlist fails."""
         monkeypatch.setattr(server.asc, "rename_playlist", lambda n, new: (False, "Not found"))

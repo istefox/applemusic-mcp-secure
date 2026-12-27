@@ -14,7 +14,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
-from . import paths
+from . import destructive, paths
 from .redaction import get_logger
 
 logger = get_logger(__name__)
@@ -301,16 +301,19 @@ class TrackCache:
 
     def clear(self) -> None:
         """Clear entire cache (for testing/maintenance)."""
+        destructive.deny()
         self._cache = {"tracks": {}, "albums": {}, "name_index": {}}
         self._save()
 
     def clear_tracks(self) -> None:
         """Clear only track cache."""
+        destructive.deny()
         self._cache["tracks"] = {}
         self._save()
 
     def clear_albums(self) -> None:
         """Clear only album cache."""
+        destructive.deny()
         self._cache["albums"] = {}
         self._save()
 

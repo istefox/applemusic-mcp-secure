@@ -29,7 +29,7 @@ import requests
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from applemusic_mcp import auth, capabilities, policy, server
+from applemusic_mcp import auth, capabilities, destructive, policy, server
 from applemusic_mcp.policy import Access
 
 SERVER_SOURCE = Path(server.__file__).read_text(encoding="utf-8")
@@ -264,6 +264,35 @@ def _refused() -> list[tuple[str, dict[str, Any]]]:
     return calls
 
 
+# Refused with one fixed answer in every mode. Written out here instead of asking
+# ``policy``, so that an operation dropped from its list fails these tests.
+EXCLUDED_ACTIONS = {
+    "playlist": {"delete", "remove", "rename", "copy", "move"},
+    "library": {"remove"},
+    "config": {"clear-tracks", "clear-exports", "clear-audit-log", "logout", "reset"},
+}
+EXCLUDED_SUBS = {"rate_action": {"love", "dislike", "set", "clear"}, "query": {"delete"}}
+
+
+def _is_excluded(tool: str, arguments: dict[str, Any]) -> bool:
+    action = arguments["action"].strip().lower().replace("_", "-")
+    if action in EXCLUDED_ACTIONS.get(tool, set()):
+        return True
+    return action in ("rate", "snapshot") and any(
+        str(arguments.get(name, "")).split()[:1] == [value]
+        for name, values in EXCLUDED_SUBS.items()
+        for value in values
+    )
+
+
+def _assert_refused(tool: str, arguments: dict[str, Any], answer: str) -> None:
+    if _is_excluded(tool, arguments):
+        assert answer == f"Error: {destructive.MESSAGE}", (tool, arguments)
+        return
+    assert answer.startswith("Error: "), (tool, arguments, answer)
+    assert "read-only" in answer or "never available" in answer or "nothing was run" in answer
+
+
 def _full_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     call = inspect.signature(getattr(server, tool)).bind(**arguments)
     call.apply_defaults()
@@ -335,7 +364,10 @@ def test_empty_export_is_no_export() -> None:
 
 
 def _message(tool: str, arguments: dict[str, Any]) -> str:
-    with pytest.raises(policy.PolicyDenied) as refusal:
+    expected: type[Exception] = policy.PolicyDenied
+    if _is_excluded(tool, arguments):
+        expected = destructive.DestructiveOperationDenied
+    with pytest.raises(expected) as refusal:
         policy.authorize(tool, _full_arguments(tool, arguments))
     return str(refusal.value)
 
@@ -343,7 +375,10 @@ def _message(tool: str, arguments: dict[str, Any]) -> str:
 @pytest.mark.parametrize("tool,arguments", _refused(), ids=str)
 def test_refusals_name_the_pair_and_no_way_around(tool: str, arguments: dict[str, Any]) -> None:
     text = _message(tool, arguments)
-    assert tool in text
+    if _is_excluded(tool, arguments):
+        assert text == destructive.MESSAGE  # fixed: it repeats nothing of the call
+    else:
+        assert tool in text
     for hint in ("--", "applemusic-mcp", "APPLEMUSIC", "config.json", "set-pref ", "login"):
         if hint == "login" and arguments["action"] == "login":
             continue
@@ -358,8 +393,11 @@ def test_refusal_text() -> None:
         "config action 'login' was not run (credentials capability): it is never available "
         "to an assistant."
     )
-    assert "library action 'snapshot delete'" in _message(
-        "library", {"action": "snapshot", "query": "delete a.json"}
+    assert "library action 'snapshot new'" in _message(
+        "library", {"action": "snapshot", "query": "new"}
+    )
+    assert _message("library", {"action": "snapshot", "query": "delete a.json"}) == (
+        "This operation is excluded from this release. Perform it manually in Music.app."
     )
 
 
@@ -547,9 +585,7 @@ def test_refused_calls_have_no_effect(
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     for tool, arguments in _refused():
         served, _ = server._registered_tools[tool]
-        answer = served(**arguments)
-        assert answer.startswith("Error: "), (tool, arguments, answer)
-        assert "read-only" in answer or "never available" in answer or "nothing was run" in answer
+        _assert_refused(tool, arguments, served(**arguments))
     assert effects == []
 
 
@@ -572,7 +608,9 @@ def test_positional_calls_are_checked(effects: list[str]) -> None:
 
 def test_the_registered_function_is_the_checked_one() -> None:
     result = asyncio.run(server.mcp.call_tool("playlist", {"action": "delete", "name": "x"}))
-    assert "playlist action 'delete' was not run" in str(result)
+    assert destructive.MESSAGE in str(result)
+    result = asyncio.run(server.mcp.call_tool("playlist", {"action": "create", "name": "x"}))
+    assert "playlist action 'create' was not run" in str(result)
 
 
 # -- reads with a second route ------------------------------------------------
@@ -1106,9 +1144,18 @@ def test_refused_calls_over_stdio(
     # A tool with no read at this level isn't offered, so it can't be called at all.
     offered = _offered(level, sys.platform == "darwin" and osascript is not None)
     assert len(answers) == sum(tool in offered for tool, _ in _refused()) > 0
+    excluded = f"Error: {destructive.MESSAGE}"
+    assert answers.count(excluded) == sum(
+        _is_excluded(*call) for call in _refused() if call[0] in offered
+    )
     for answer in answers:
         assert answer.startswith("Error: ")
-        assert "read-only" in answer or "never available" in answer or "nothing was run" in answer
+        assert (
+            answer == excluded
+            or "read-only" in answer
+            or "never available" in answer
+            or "nothing was run" in answer
+        )
     assert not log.exists()  # no AppleScript
     assert connections == []  # no HTTP
     assert saved.read_text() == before

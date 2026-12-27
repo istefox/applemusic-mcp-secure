@@ -34,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from . import paths, redaction
+from . import destructive, paths, redaction
 
 try:
     import fcntl
@@ -276,12 +276,12 @@ def _apply_retention(path: Path) -> None:
     if result == data:
         return
     if not result:
-        folder.delete(path.name)
+        folder.unlink(path.name)
         return
     # Written beside the original and moved over it, so a crash leaves one of the
     # two complete. The fixed name lets ``_maintain`` find what a crash left behind.
     temp = _temp_path(path if path.suffix == ".jsonl" else path.with_suffix(""))
-    folder.delete(temp.name)
+    folder.unlink(temp.name)
     folder.write(path.name, result, temp=temp.name)
 
 
@@ -293,7 +293,7 @@ def _maintain(log_path: Path) -> None:
     """
     try:
         # Left behind only by a crash; it would otherwise escape retention.
-        _folder(log_path).delete(_temp_path(log_path).name)
+        _folder(log_path).unlink(_temp_path(log_path).name)
     except OSError as e:
         logger.warning("Failed to apply audit log retention: %s", e)
     for path in (log_path, _copy_path(log_path)):
@@ -569,6 +569,7 @@ def clear_audit_log() -> bool:
     Returns:
         True only if nothing is left, False if any file couldn't be deleted.
     """
+    destructive.deny()
     try:
         log_path = get_audit_log_path()
         if not log_path.parent.exists():
@@ -577,7 +578,7 @@ def clear_audit_log() -> bool:
         with _locked(log_path):
             for path in (log_path, _copy_path(log_path), _temp_path(log_path)):
                 try:
-                    _folder(log_path).delete(path.name)
+                    _folder(log_path).unlink(path.name)
                 except OSError as e:
                     # Go on: one file that stays is no reason to keep the others.
                     logger.warning("Failed to clear audit log: %s", e)

@@ -360,50 +360,40 @@ def test_dunder_main_entrypoint(monkeypatch):
         runpy.run_module("applemusic_mcp.cli", run_name="__main__")
 
 
-def test_reset_all_wipes_all_state_dirs(tmp_path, monkeypatch, capsys):
-    """reset --all --force removes every file this server writes, and nothing else."""
-    import types
+def test_reset_all_wipes_all_state_dirs(tmp_path, monkeypatch):
+    """reset --all --force removes every state root (full uninstall), once a person
+    confirms it. test_reset_ownership.py covers what it refuses."""
+    # Not tmp_path itself: a fixture already made an unmarked cache directory there.
+    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path / "home"))
+    from applemusic_mcp import browser, paths
 
-    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path))
-    from applemusic_mcp import auth, browser, paths
-
-    monkeypatch.setattr(browser, "clear_session", lambda: pytest.fail("profile touched"))
-    monkeypatch.setattr(auth, "secret_delete", lambda k: None)
-    ours = [
-        paths.config_dir() / "config.json",
-        paths.config_dir() / "AuthKey_X.p8",
-        paths.cache_dir() / "track_cache.json",
-        paths.cache_dir() / "songs_1.csv",
-        paths.cache_dir() / "audit_log.jsonl",
-        paths.cache_dir() / "snapshots" / "snapshot-1-baseline.json",
-    ]
-    profile = paths.data_dir() / "chrome" / "Cookies"
-    for f in (*ours, profile):
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text("x")
+    monkeypatch.setattr(browser._engine, "shutdown", lambda: None)
+    monkeypatch.setattr(cli, "_is_terminal", lambda stream: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: cli._FULL_RESET_PHRASE)
+    for role, root in zip(paths.ROLES, paths.all_state_dirs()):
+        paths.ensure_root(root, role)
+    (paths.config_dir() / "AuthKey_TEST.p8").write_text("x")
     rc = cli.cmd_reset(types.SimpleNamespace(force=True, all=True))
     assert rc == 0
-    # Both roots held only our files, so they go too.
-    assert not paths.config_dir().exists() and not paths.cache_dir().exists()
-    assert profile.read_text() == "x"
-    out = capsys.readouterr().out
-    assert f"{len(ours)} files deleted" in out and "not touched" in out
+    assert all(not d.exists() for d in paths.all_state_dirs())
 
 
-def test_reset_all_keeps_files_of_other_programs(tmp_path, monkeypatch):
-    import types
+def test_reset_all_keeps_files_of_other_programs(tmp_path, monkeypatch, capsys):
+    """One foreign file stops the whole reset: ours next to it stay as well."""
+    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path / "home"))
+    from applemusic_mcp import paths
 
-    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(tmp_path))
-    from applemusic_mcp import auth, paths
-
-    monkeypatch.setattr(auth, "secret_delete", lambda k: None)
-    paths.cache_dir().mkdir(parents=True)
-    (paths.cache_dir() / "songs_1.csv").write_text("x")
+    monkeypatch.setattr(cli, "_is_terminal", lambda stream: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("asked"))
+    paths.ensure_root(paths.cache_dir(), "cache")
+    ours = paths.cache_dir() / "songs_20260101_101010.csv"
+    ours.write_text("x")
     other = paths.cache_dir() / "notes.txt"
     other.write_text("mine")
-    assert cli.cmd_reset(types.SimpleNamespace(force=True, all=True)) == 0
-    assert other.read_text() == "mine"
-    assert not (paths.cache_dir() / "songs_1.csv").exists()
+    assert cli.cmd_reset(types.SimpleNamespace(force=True, all=True)) == 1
+    out = capsys.readouterr().out
+    assert "Nothing was deleted" in out and "'notes.txt'" in out
+    assert other.read_text() == "mine" and ours.read_text() == "x"
 
 
 def test_status_web_session_not_misreported(monkeypatch, tmp_path, capsys, production_level):

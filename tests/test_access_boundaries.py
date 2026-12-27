@@ -35,6 +35,8 @@ from applemusic_mcp import (
     auth,
     capabilities,
     cli,
+    destructive,
+    full_reset,
     macperms,
     paths,
     policy,
@@ -983,13 +985,29 @@ def test_ac4_any_other_address_is_refused_before_it_is_looked_up(
     assert transport.get(f"{OFFICIAL}/storefronts", headers=held).status_code == 200
 
 
-@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
+@pytest.mark.parametrize("method", ["post", "put", "patch"])
 def test_ac4_only_reads_are_sent(
     production_level: Callable[..., capabilities.Level], wire: Wire, method: str
 ) -> None:
     production_level("api")
     with pytest.raises(transport.TransportRefused, match="only reads"):
         getattr(transport, method)(f"{OFFICIAL}/me/library", headers={"Authorization": "x"})
+    assert wire.sent == []
+
+
+def test_ac4_a_delete_request_is_refused_twice(
+    production_level: Callable[..., capabilities.Level],
+    wire: Wire,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    production_level("api")
+    held = {"Authorization": "x"}
+    with pytest.raises(destructive.DestructiveOperationDenied):
+        transport.delete(f"{OFFICIAL}/me/library", headers=held)
+    # Without the first barrier the method check still refuses it.
+    monkeypatch.setattr(destructive, "deny", lambda: None)
+    with pytest.raises(transport.TransportRefused, match="only reads"):
+        transport.delete(f"{OFFICIAL}/me/library", headers=held)
     assert wire.sent == []
 
 
@@ -1267,6 +1285,7 @@ def test_ac5_the_source_starts_programs_in_known_places_only() -> None:
             "_post_mouse",
             "open_catalog_song",
             "open_catalog_song",
+            "post",  # the same call as _post_mouse, which it is nested in
         ],
         "browser.py": ["_install_playwright_chromium", "_profile_in_use"],
         "macperms.py": ["_start_hidden"],
@@ -1323,8 +1342,8 @@ def test_ac6_current_and_older_data_make_the_round_trip(
     assert cache.read_text("songs_20250101_120000.json") == "[]"
     assert cache.read_bytes("audit_log.jsonl") == b"{}\n{}\n"
     assert (folder / "audit_log.jsonl").stat().st_mode & 0o077 == 0
-    assert cache.delete("songs_20250101_120000.json") is True
-    assert cache.delete("songs_20250101_120000.json") is False
+    assert cache.unlink("songs_20250101_120000.json") is True
+    assert cache.unlink("songs_20250101_120000.json") is False
 
 
 def _attempts(name: str) -> list[Callable[[paths.Folder], Any]]:
@@ -1332,7 +1351,7 @@ def _attempts(name: str) -> list[Callable[[paths.Folder], Any]]:
         lambda folder: folder.read_bytes(name),
         lambda folder: folder.write(name, "changed"),
         lambda folder: folder.append(name, b"changed"),
-        lambda folder: folder.delete(name),
+        lambda folder: folder.unlink(name),
         lambda folder: folder.stat(name),
         lambda folder: folder.open_lock(name),
         lambda folder: folder.rename(name, "moved_1.csv"),
@@ -1485,20 +1504,87 @@ def test_ac6_a_client_reads_exports_only(home: Path, sentinel: Path, name: str) 
 
 
 def test_ac6_a_full_reset_deletes_our_files_only(home: Path, sentinel: Path) -> None:
-    _store(home, 2)
-    folder = _cache(home)
-    (folder / "songs_1.csv").symlink_to(sentinel)
-    (folder / "letter.txt").write_text("not ours")
+    """Folders this version made go as a whole. Anything else stops it before it starts."""
+    for folder in (paths.config(), paths.snapshots()):
+        folder.ensure()
+    paths.config().write("config.json", "{}")
+    paths.cache().write("songs_20260101_101010.csv", "ours")
     profile = home / ".applemusic-mcp" / "chrome"
-    profile.mkdir(parents=True)
+    profile.mkdir(parents=True)  # by an older version, so without a marker
     (profile / "Cookies").write_text("browser data")
-    deleted, failed = paths.delete_state()
-    assert (deleted, failed) == (2, 0)
-    assert not (home / ".config" / "applemusic-mcp").exists()
-    assert (folder / "letter.txt").read_text() == "not ours"
-    assert (folder / "songs_1.csv").is_symlink()
+    link = _cache(home) / "songs_20260101_101011.csv"
+    link.symlink_to(sentinel)
+
+    def reset() -> None:
+        with full_reset.checked_targets(full_reset.snapshot()) as targets:
+            for target in targets:
+                full_reset.remove(target)
+
+    before = _snapshot(home)
+    with pytest.raises(full_reset.UnsafeTarget, match="no valid ownership marker"):
+        reset()
+    assert _snapshot(home) == before
+
+    profile.parent.rename(home / "old-profile")
+    letter = _cache(home) / "letter.txt"
+    letter.write_text("not ours")
+    before = _snapshot(home)
+    with pytest.raises(full_reset.UnsafeTarget, match="did not put there"):
+        reset()
+    assert _snapshot(home) == before
+
+    letter.rename(home / "letter.txt")
+    reset()
+    assert not any(root.exists() for root in paths.all_state_dirs())
+    assert sentinel.read_text() == "private"  # the link went, not what it leads to
+    assert (home / "letter.txt").read_text() == "not ours"
+    assert (home / "old-profile" / "chrome" / "Cookies").read_text() == "browser data"
+
+
+@pytest.mark.parametrize("first", ["root", "subfolder"])
+def test_ac6_a_folder_is_marked_only_when_it_is_made_here(
+    home: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    root = home / "relocated"
+    monkeypatch.setenv("APPLEMUSIC_CACHE_DIR", str(root))
+    (paths.cache() if first == "root" else paths.snapshots()).ensure()
+    with paths._open_dir(root, create=False) as fd:
+        assert paths.has_valid_marker(fd, "cache")
+        assert not paths.has_valid_marker(fd, "config")
+    assert not (root / paths.SNAPSHOTS / paths.MARKER_NAME).exists()
+    paths.pin()  # the marker is ours, so the folder is still accepted
+    assert paths.cache_dir() == root
+
+
+def test_ac6_a_folder_that_was_there_gets_no_marker(home: Path) -> None:
+    folder = _cache(home)
+    paths.cache().ensure()
+    paths.snapshots().ensure()
+    assert not (folder / paths.MARKER_NAME).exists()
+
+
+def test_ac6_a_new_file_never_replaces_another(home: Path, sentinel: Path) -> None:
+    cache = paths.cache()
+    folder = cache.ensure()
+    cache.create("songs_1.csv", "first")
+    (folder / "songs_2.csv").symlink_to(sentinel)
+    for name in ("songs_1.csv", "songs_2.csv"):
+        with pytest.raises(FileExistsError):
+            cache.create(name, "second")
+    assert cache.read_text("songs_1.csv") == "first"
     assert sentinel.read_text() == "private"
-    assert (profile / "Cookies").read_text() == "browser data"
+    # A link is not one of our files, and a check that decides on names still sees it.
+    assert [name for name, _ in cache.list("songs_*.csv")] == ["songs_1.csv"]
+    assert cache.names("songs_*.csv") == ("songs_1.csv", "songs_2.csv")
+
+
+@pytest.mark.parametrize("kind", ["CONFIG", "DATA", "CACHE"])
+def test_ac6_a_root_of_an_unknown_user_is_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.setenv(f"APPLEMUSIC_{kind}_DIR", "~nobody-7f3a/state")
+    with pytest.raises(paths.PathRefused, match="no usable home"):
+        paths.pin()
 
 
 # ----------------------------------------------------------------------- AC7
