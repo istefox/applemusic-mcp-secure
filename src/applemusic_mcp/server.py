@@ -66,6 +66,7 @@ from . import macperms
 from . import playlist_sort
 from . import policy
 from . import destructive
+from . import legacy
 from .credential_store import PRIVATE_KEY, USER_TOKEN, CredentialMissing, StoreError
 
 # Check if AppleScript is available (macOS only)
@@ -12285,6 +12286,10 @@ def main():
         )
     apply_level(mcp)
     describe_tools(mcp)
+    if legacy.may_have_residues():
+        # The command and nothing else. It is for the person who starts the server, so it is
+        # not a tool, and stdout belongs to the protocol.
+        print(legacy.COMMAND, file=sys.stderr)
     with developer_token_lifetime():  # it ends with the server
         mcp.run()
 

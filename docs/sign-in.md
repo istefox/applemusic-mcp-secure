@@ -28,15 +28,18 @@ Recently played, recommendations and the library without a Mac need a sign-in as
 
 ## If you were signed in with an earlier version
 
-Token files from earlier versions are not read and not deleted, and neither is a token in `APPLEMUSIC_USER_TOKEN`: remove the variable from your configuration. Import your private key for the catalog.
+Token files from earlier versions are not used, and a token in `APPLEMUSIC_USER_TOKEN` isn't either: remove the variable from your configuration. None of them can be moved to the keychain. Import your private key for the catalog.
+
+To see what was left in files, run `applemusic-mcp migrate-legacy` in a terminal. With `--apply` it asks about each credential and removes the ones you confirm. See [credentials left by an earlier version](configuration.md#credentials-left-by-an-earlier-version).
 
 ## Remove credentials
 
 - `applemusic-mcp logout` deletes the Music User Token. The private key stays.
 - `applemusic-mcp reset` deletes both credentials and `config.json`, after a confirmation. If you deleted the `.p8` file, the keychain may hold the only copy.
 - `applemusic-mcp reset --all --force` is the full uninstall. It deletes both credentials only if the config directory still exists, see [Deleting local data](configuration.md#deleting-local-data).
+- `applemusic-mcp migrate-legacy --apply` removes credentials that an earlier version left in files, one by one.
 
-Deleting a credential here does not make it invalid with Apple. Both commands say how to revoke what they deleted.
+Deleting a credential here does not make it invalid with Apple. The commands say how to revoke what they deleted.
 
 ## Which service answers
 

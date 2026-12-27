@@ -88,9 +88,9 @@ class Sandbox:
             "TERM": "dumb",
         }
         base = self.home
-        self.config = base / ".config" / "applemusic-mcp"
-        self.data = base / ".applemusic-mcp"
-        self.cache = base / ".cache" / "applemusic-mcp"
+        self.config = base / ".config" / "applemusic-mcp-secure"
+        self.data = base / ".applemusic-mcp-secure"
+        self.cache = base / ".cache" / "applemusic-mcp-secure"
 
     @property
     def roots(self) -> tuple[Path, Path, Path]:
@@ -353,6 +353,7 @@ def _put(root: str, name: str) -> Callable[[Sandbox], None]:
 
 NO_PROOF = "no valid ownership marker"
 FOREIGN = "did not put there"
+UPSTREAM = "default directory of the original project"
 
 DAMAGE: list[tuple[str, Callable[[Sandbox], object], str]] = [
     ("no marker", lambda s: (s.cache / paths.MARKER_NAME).unlink(), NO_PROOF),
@@ -414,8 +415,12 @@ def test_one_bad_directory_stops_everything(
         ("APPLEMUSIC_CACHE_DIR", "{home}/..", "contains '..'"),
         ("APPLEMUSIC_CACHE_DIR", "{home}/Documents", NO_PROOF),
         ("APPLEMUSIC_CACHE_DIR", "{home}/Documents/thesis.txt", "not a directory"),
-        ("APPLEMUSIC_CACHE_DIR", "{home}/.config/applemusic-mcp", "the same one"),
-        ("APPLEMUSIC_CACHE_DIR", "{home}/.applemusic-mcp/chrome", "is inside"),
+        ("APPLEMUSIC_CACHE_DIR", "{home}/.config/applemusic-mcp-secure", "the same one"),
+        ("APPLEMUSIC_CACHE_DIR", "{home}/.applemusic-mcp-secure/chrome", "is inside"),
+        ("APPLEMUSIC_CACHE_DIR", "{home}/.config/applemusic-mcp", UPSTREAM),
+        ("APPLEMUSIC_CACHE_DIR", "{home}/.applemusic-mcp/chrome", UPSTREAM),
+        ("APPLEMUSIC_CONFIG_DIR", "{home}/.CONFIG/AppleMusic-MCP", UPSTREAM),
+        ("APPLEMUSIC_MCP_HOME", "{home}", UPSTREAM),
         ("APPLEMUSIC_CACHE_DIR", "{home}/.config", "is inside"),
         ("APPLEMUSIC_CACHE_DIR", "~nobody-7f3a/cache", ""),
     ],
@@ -596,7 +601,7 @@ def test_order_of_the_steps(sandbox: Sandbox) -> None:
     assert code == 0, output
     steps = _trace(output)
     assert steps[:5] == ["engine", *ITEMS]
-    assert steps[5] == "rmdir applemusic-mcp" and steps[-1] == "rmdir applemusic-mcp"
+    assert steps[5] == steps[-1] == "rmdir applemusic-mcp-secure"
     assert "clear_session" not in steps
     assert "ONLY copy" in output.split(PROMPT)[0]  # said before the question
     assert "To revoke" in output.split(PROMPT)[1]
@@ -699,7 +704,7 @@ def test_a_missing_or_closed_stream_is_no_terminal(stream: object) -> None:
 @pytest.fixture
 def here(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     """The sandbox for a reset that runs in this process."""
-    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(sandbox.home))
+    monkeypatch.delenv("APPLEMUSIC_MCP_HOME")
     monkeypatch.setenv("HOME", str(sandbox.home))
     monkeypatch.setattr(cli, "_is_terminal", lambda stream: True)
     monkeypatch.setattr(browser._engine, "shutdown", lambda *a, **k: None)

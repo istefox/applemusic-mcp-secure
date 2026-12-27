@@ -9,11 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Changes made in this fork.
 
+### Added
+
+- **`applemusic-mcp migrate-legacy`** shows the credentials that an earlier version left in files, without changing anything. With `--apply` it asks about each one and removes those you confirm. It needs a terminal. See [the documentation](docs/configuration.md#credentials-left-by-an-earlier-version).
+
 ### Changed
 
 - **Credentials are kept only in the macOS login keychain.** `applemusic-mcp import-key` stores your MusicKit private key there, and the server makes short-lived developer tokens from it in memory. There is no file and no fallback. On Windows and Linux, the tools that need no credential keep working.
 - **`login`, `logout` and `reset` belong to the command line.** `reset` now deletes the private key too, with `config.json`, and asks first. `status` sends nothing to Apple and, at level `music`, doesn't open the keychain. `reset --all` leaves the keychain alone if the config directory doesn't exist, and names `reset` as the way to delete its items.
-- **Token files from earlier versions** are no longer read. They are not deleted.
+- **Token files from earlier versions** are no longer read. `applemusic-mcp migrate-legacy` can remove them.
+- **This fork has folders of its own**, `~/.config/applemusic-mcp-secure`, `~/.cache/applemusic-mcp-secure` and `~/.applemusic-mcp-secure`. Preferences, cache, activity log and exports in the old folders stay there and are not copied. The variables that move the folders work as before, but can't point to the default folders of the original project.
 
 ### Removed
 

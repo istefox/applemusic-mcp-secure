@@ -590,3 +590,23 @@ def test_status_explains_an_invalid_setting(monkeypatch, capsys, production_leve
     monkeypatch.setenv("APPLEMUSIC_LEVEL", "apis")
     assert cli.cmd_status(None) == 0
     assert "Permission level: invalid (Unknown level 'apis'" in capsys.readouterr().out
+
+
+# --- migrate-legacy ----------------------------------------------------------
+
+
+def test_migrate_legacy_runs_before_the_folders_are_prepared(monkeypatch, capsys):
+    """It has to work when the settings stop the server, and it must not create folders."""
+
+    def refuse():
+        raise AssertionError("pin creates folders and changes their mode")
+
+    monkeypatch.setattr(cli.paths, "pin", refuse)
+    stdin(monkeypatch)
+    assert run(monkeypatch, "migrate-legacy") == 2
+    assert "needs a person at a terminal" in capsys.readouterr().err
+
+
+def test_an_unknown_argument_of_another_command_is_still_named(monkeypatch, capsys):
+    assert run(monkeypatch, "status", "--unknown") == 2
+    assert "unrecognized arguments: --unknown" in capsys.readouterr().err

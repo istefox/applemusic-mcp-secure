@@ -153,3 +153,33 @@ def test_api_only_action_at_music_returns_refusal_text(args, tool, arguments, tm
     assert not is_error, text
     assert text.startswith("Error: library action 'browse' was not run (network capability): ")
     assert "network access is off at level 'music'" in text and "--level" not in text
+
+
+@pytest.mark.parametrize("args", [["--level", "music"], ["--level", "api"]])
+@pytest.mark.parametrize("left", [True, False])
+def test_the_hint_about_old_files_is_not_for_the_client(args, left, tmp_path):
+    """It is one line on stderr. The tools and their schemas are the same with and
+    without it, and no call runs the command."""
+    if left:
+        _config_file(tmp_path).parent.mkdir(parents=True)
+        (_config_file(tmp_path).parent / "developer_token.json").write_text("{}")
+    env = {**os.environ, "APPLEMUSIC_MCP_HOME": str(tmp_path)}
+    env.pop("APPLEMUSIC_LEVEL", None)
+    env.pop("APPLEMUSIC_ALLOW_UI", None)
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", "applemusic_mcp", "serve", *args], env=env
+    )
+
+    async def talk(errlog):
+        async with stdio_client(params, errlog=errlog) as streams, ClientSession(*streams) as s:
+            await s.initialize()
+            tools = (await s.list_tools()).model_dump_json()
+            return tools, await _call(s, "config", {"action": "migrate-legacy"})
+
+    with open(tmp_path / "stderr", "w+", encoding="utf-8") as errlog:
+        tools, answer = asyncio.run(talk(errlog))
+        errlog.seek(0)
+        lines = errlog.read().splitlines()
+    assert lines.count("applemusic-mcp migrate-legacy") == (1 if left else 0)
+    assert "migrate" not in tools and "legacy" not in tools
+    assert "developer_token" not in answer and "Error" in answer

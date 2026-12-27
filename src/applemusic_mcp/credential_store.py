@@ -693,6 +693,17 @@ class CredentialStore:
                 raise  # nothing was stored before, and nothing is now
             raise self._replace_failed(kind, old, left, failure) from None
 
+    def check_ready(self) -> None:
+        """Check that an item could be saved now. No item is looked up or changed.
+
+        ``get_store`` has made the checks at start, so both together say whether the
+        store can be used.
+
+        Raises:
+            StoreLocked, StoreStateUnknown: It cannot.
+        """
+        self._require_ready()
+
     def _require_ready(self) -> None:
         """Stop unless the default keychain is the login one and is unlocked."""
         unlocked = self._security.unlocked()

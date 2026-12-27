@@ -1,12 +1,14 @@
 """Where this server keeps its files, and the only way it opens them (REQ-06).
 
 Three roots, matching the three things the tool stores:
-  - config  (~/.config/applemusic-mcp)    : config.json (credentials: login keychain)
-  - data    (~/.applemusic-mcp)            : the profile of the disabled browser player
-  - cache   (~/.cache/applemusic-mcp)      : track cache, exports, snapshots, audit log
+  - config  (~/.config/applemusic-mcp-secure)  : config.json (credentials: login keychain)
+  - data    (~/.applemusic-mcp-secure)         : the profile of the disabled browser player
+  - cache   (~/.cache/applemusic-mcp-secure)   : track cache, exports, snapshots, audit log
 
 Precedence per root: the root-specific env var wins, else ``APPLEMUSIC_MCP_HOME``
 relocates all three under one base, else the platform default under ``$HOME``.
+The defaults of the original project have the same names without ``-secure``. They
+are refused, however they are reached: only ``legacy`` looks there, when asked.
 ``pin`` settles them at startup, so a later change of the environment moves nothing.
 
 ``Folder`` opens files relative to an open directory and never follows a link. A
@@ -25,6 +27,7 @@ import fnmatch
 import json
 import os
 import stat
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, Iterator, Mapping
@@ -34,8 +37,11 @@ MARKER_NAME: Final = "applemusic-mcp-owner"
 _MARKER_VERSION: Final = 1
 _MARKER_MAX_BYTES: Final = 4096
 
-# The folder name of the default roots.
+# The folder name of the original project. A base in ``APPLEMUSIC_MCP_HOME`` belongs to
+# this server alone, so the folders below it keep the names they always had.
 _NAME: Final = "applemusic-mcp"
+# The folder name of the default roots, which are ours and not shared with it.
+_DEFAULT_NAME: Final = f"{_NAME}-secure"
 # In the order of ``all_state_dirs``.
 ROLES: Final = ("config", "data", "cache")
 
@@ -102,6 +108,67 @@ def _resolve_root(variable: str, *default: str) -> Path:
     return Path(value).expanduser() if value else _home().joinpath(*default)
 
 
+def _name() -> str:
+    return _NAME if os.environ.get("APPLEMUSIC_MCP_HOME") else _DEFAULT_NAME
+
+
+def upstream_default(role: str, home: Path | None = None) -> Path:
+    """Where the original project keeps the files of one role when nothing moves them.
+
+    Args:
+        role: One of ``ROLES``.
+        home: The home folder. The one of this process when missing.
+    """
+    parts = {"config": (".config", _NAME), "data": (f".{_NAME}",), "cache": (".cache", _NAME)}
+    return (home or Path.home()).joinpath(*parts[role])
+
+
+def _upstream_defaults() -> list[Path]:
+    homes = []
+    try:
+        homes.append(Path.home())
+    except RuntimeError:  # no HOME and no account: then there is no default either
+        pass
+    try:
+        import pwd
+
+        # HOME can be changed for one command, the account's own folder cannot.
+        homes.append(Path(pwd.getpwuid(os.geteuid()).pw_dir))
+    except (ImportError, KeyError):  # Windows, or a user without an account
+        pass
+    return [upstream_default(role, home) for home in homes for role in ROLES]
+
+
+def fold(path: Path) -> tuple[str, ...]:
+    """The parts of a path as a disk that ignores case and accent forms compares them."""
+    return tuple(unicodedata.normalize("NFD", part).casefold() for part in path.parts)
+
+
+def is_upstream(root: Path) -> bool:
+    """Whether a folder is a default one of the original project, or is inside one.
+
+    By name, so that it holds before the folder exists, and by identity, for another
+    spelling of the same place. Nothing is opened, changed or created.
+
+    Args:
+        root: An absolute path. It does not have to exist.
+    """
+    defaults = _upstream_defaults()
+    wanted = fold(root)
+    if any(wanted[: len(place)] == place for place in map(fold, defaults)):
+        return True
+    known = {_place(default) for default in defaults} - {None}
+    return any(_place(place) in known for place in (root, *root.parents))
+
+
+def _place(path: Path) -> tuple[int, int] | None:
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return info.st_dev, info.st_ino
+
+
 # The roots of this process. Written once by ``pin``; nothing resets them.
 _pinned: tuple[Path, Path, Path] | None = None
 
@@ -125,6 +192,13 @@ def pin() -> None:
         os.environ.get("APPLEMUSIC_DATA_DIR"),
         os.environ.get("APPLEMUSIC_CACHE_DIR"),
     )
+    # All of them before the first one is opened, which can already change its mode.
+    for root in roots:
+        _check_shape(root)
+        if is_upstream(root):
+            raise PathRefused(
+                "a storage folder is the default one of the original project. Choose another"
+            )
     for root, moved in zip(roots, relocated):
         _check_root(root, dedicated=not moved)
     for root in (roots[0], roots[2]):  # the server never opens the data root
@@ -136,15 +210,15 @@ def pin() -> None:
     _pinned = roots
 
 
-def _check_root(root: Path, *, dedicated: bool) -> None:
-    """Refuse a root that is not a folder for this server alone.
+def check_location(root: Path, *, dedicated: bool) -> None:
+    """Refuse a root by its path alone. The folder is not opened.
 
     Args:
         root: The folder to check. It does not have to exist.
         dedicated: Whether the last part of the path is our own name.
 
     Raises:
-        PathRefused: See ``pin``.
+        PathRefused: It is relative, the home folder, or shared with other programs.
     """
     _check_shape(root)
     home = Path.home()
@@ -157,6 +231,21 @@ def _check_root(root: Path, *, dedicated: bool) -> None:
     shared |= {home / n for n in ("Desktop", "Documents", "Downloads", "Library", "Music")}
     if root in shared or len(root.parts) < 3 or home / "Library" == root.parent:
         raise PathRefused("a storage folder is shared with other programs")
+
+
+def _check_root(root: Path, *, dedicated: bool) -> None:
+    """Refuse a root that is not a folder for this server alone.
+
+    Args:
+        root: The folder to check. It does not have to exist.
+        dedicated: Whether the last part of the path is our own name.
+
+    Raises:
+        PathRefused: See ``pin``.
+    """
+    check_location(root, dedicated=dedicated)
+    if dedicated:
+        return
     try:
         with _open_dir(root, create=False) as fd:
             known = _CONFIG_NAMES + _CACHE_NAMES + _HARMLESS + (SNAPSHOTS, _PROFILE, MARKER_NAME)
@@ -174,17 +263,17 @@ def _check_shape(path: Path) -> None:
 
 def config_dir() -> Path:
     """config.json. Credentials are in the login keychain, see ``credential_store``."""
-    return _pinned[0] if _pinned else _resolve_root("APPLEMUSIC_CONFIG_DIR", ".config", _NAME)
+    return _pinned[0] if _pinned else _resolve_root("APPLEMUSIC_CONFIG_DIR", ".config", _name())
 
 
 def data_dir() -> Path:
     """The profile of the browser player, which is disabled. Only ``reset --all`` opens it."""
-    return _pinned[1] if _pinned else _resolve_root("APPLEMUSIC_DATA_DIR", f".{_NAME}")
+    return _pinned[1] if _pinned else _resolve_root("APPLEMUSIC_DATA_DIR", f".{_name()}")
 
 
 def cache_dir() -> Path:
     """Regenerable state — track cache, exports, snapshots, audit log."""
-    return _pinned[2] if _pinned else _resolve_root("APPLEMUSIC_CACHE_DIR", ".cache", _NAME)
+    return _pinned[2] if _pinned else _resolve_root("APPLEMUSIC_CACHE_DIR", ".cache", _name())
 
 
 def all_state_dirs() -> list[Path]:

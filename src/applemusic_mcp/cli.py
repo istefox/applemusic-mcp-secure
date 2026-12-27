@@ -6,6 +6,7 @@
     applemusic-mcp logout             remove the sign-in (switch accounts)
     applemusic-mcp status             show what the server may reach
     applemusic-mcp reset              remove every stored credential and config.json
+    applemusic-mcp migrate-legacy     find credentials left in files by an earlier version
 
 Only this command line saves or deletes credentials. The server just reads them.
 """
@@ -14,9 +15,9 @@ import argparse
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Optional, TextIO
+from typing import NoReturn, Optional, TextIO
 
-from . import access_report, auth, capabilities, paths, redaction, sign_in
+from . import access_report, auth, capabilities, legacy, paths, redaction, sign_in
 from .auth import get_config_dir
 from .credential_store import KINDS, PRIVATE_KEY, USER_TOKEN, StoreError, get_store
 
@@ -318,6 +319,142 @@ def cmd_reset(args: argparse.Namespace) -> int:
     return 0
 
 
+# What is true for each kind after its file is gone. None of it can be done from here.
+_LEGACY_REVOKE = {
+    legacy.DEVELOPER: (
+        "It works until it expires. To stop it sooner, revoke the key that signed it in your\n"
+        "    Apple Developer account. First replace that key wherever else it is used."
+    ),
+    legacy.USER: (
+        "Music app, profile button, Privacy & Access, Apps with Access: remove the app there.\n"
+        "    If it is not listed, there is no known way to end this one alone."
+    ),
+    legacy.HARVESTED: "It works until it expires. There is no known way to end it sooner.",
+    legacy.SESSION: "The session may stay valid with Apple. There is no known way to end it alone.",
+}
+_LEGACY_WORD = "remove"
+
+
+def _legacy_store_check() -> None:
+    get_store().check_ready()
+
+
+def cmd_migrate_legacy(args: argparse.Namespace) -> int:
+    """Show credentials that were left in files and, with ``--apply``, offer to remove them.
+
+    Every text here is fixed: what is in the files, how the folders are called and what
+    an error says are never printed.
+
+    Returns:
+        0 when it did all that was asked, 1 when something could not be judged or
+        removed, 2 when there is no person at a terminal.
+    """
+    if not (_is_terminal(sys.stdin) and _is_terminal(sys.stdout)):
+        print("migrate-legacy needs a person at a terminal. Nothing was read.", file=sys.stderr)
+        return 2
+    if not legacy.is_supported():
+        print("migrate-legacy is not available on this system. Check the files by hand.")
+        return 1
+    try:
+        found = legacy.inspect(legacy.roots())
+        _print_legacy(found)
+        if not args.apply:
+            print("\nNothing was changed.")
+            if found.residues:
+                print(f"To choose what to remove: {legacy.COMMAND} --apply")
+            return 1 if found.problems else 0
+        complete = _remove_legacy(found)
+    except (EOFError, KeyboardInterrupt):
+        print("\nStopped. What was not reported as removed may still be there.")
+        print(f"To see what is left: {legacy.COMMAND}")
+        return 1
+    except Exception:  # noqa: BLE001 - its text may hold a path or a token
+        print("\nStopped by an unexpected error. What was not reported as removed may still")
+        print(f"be there. To see what is left: {legacy.COMMAND}")
+        return 1
+    return 0 if complete and not found.problems else 1
+
+
+def _print_legacy(found: legacy.Inventory) -> None:
+    if not found.residues:
+        print("No credentials that can be recognised were found in the old files.")
+    else:
+        print("Credentials left in files:")
+        for item in found.residues:
+            print(f"  - {item.kind}: {item.place}")
+            if item.blocked:
+                print(f"    It can't be removed here: {item.blocked}.")
+        print("They can't be moved to the keychain. This program does not use them any more.")
+    if found.problems:
+        print("\nNot judged, so check these by hand:")
+        for problem in found.problems:
+            print(f"  - {problem.kind}: {problem.place}")
+            print(f"    Reason: {problem.why}.")
+    print("\nPrivate key files (.p8) are never listed or removed.")
+
+
+def _remove_legacy(found: legacy.Inventory) -> bool:
+    """Ask about every credential, and remove file by file what was confirmed.
+
+    Returns:
+        Whether everything that a person wanted removed is gone.
+    """
+    complete = not any(item.blocked for item in found.residues)
+    removed: list[str] = []
+    for group in legacy.by_file([item for item in found.residues if not item.blocked]):
+        # All the answers about one file first: it is changed once, or not at all.
+        chosen = [item for item in group if _wants_removal(item)]
+        if not chosen:
+            continue
+        try:
+            legacy.remove(chosen, _legacy_store_check)
+        except legacy.Refused as why:
+            complete = False
+            print(f"  NOT removed: {why}.")
+            if isinstance(why, legacy.NotReady):
+                print("  Unlock the login keychain, check it with `applemusic-mcp status`, retry.")
+                break
+            continue
+        for item in chosen:
+            print(f"  Removed: {item.kind}, {item.place}")
+            removed.append(item.kind)
+    _print_legacy_revocation(removed)
+    return complete
+
+
+def _wants_removal(item: legacy.Residue) -> bool:
+    print(f"\n{item.kind}: {item.place}")
+    if item.is_session:
+        print("  This removes every cookie of the browser profile made for this program, for")
+        print("  all sites. Your own browser is not touched. First close that browser window")
+        print("  and turn the network off, and keep both so until the end.")
+    elif item.in_settings:
+        print("  Only this field is removed. Your other settings stay.")
+    answer = input(f"  Type {_LEGACY_WORD} to remove it, or press Enter to leave it: ")
+    if answer == _LEGACY_WORD:
+        return True
+    print("  Left as it is.")
+    return False
+
+
+def _print_legacy_revocation(kinds: list[str]) -> None:
+    if not kinds:
+        print("\nNothing was removed.")
+        return
+    print("\nRemoved here is not revoked with Apple:")
+    for kind in dict.fromkeys(kinds):
+        if kind in _LEGACY_REVOKE:
+            print(f"  - {kind}: {_LEGACY_REVOKE[kind]}")
+    print("Copies can remain in Time Machine, other backups and synced folders, and on the disk.")
+    print("To set up this version: applemusic-mcp import-key")
+
+
+def _legacy_usage(message: str) -> NoReturn:
+    # The usual text quotes the argument, which can be a token pasted by mistake.
+    print(f"usage: {legacy.COMMAND} [--apply]", file=sys.stderr)
+    sys.exit(2)
+
+
 def cmd_status(args):
     """Show what a server started with these settings may reach, and why not more.
 
@@ -423,7 +560,33 @@ def main():
         help="Full uninstall: delete the state directories too (config, browser profile, cache)",
     )
 
-    args = parser.parse_args()
+    migrate = sub.add_parser(
+        "migrate-legacy",
+        help="Find credentials left in files by an earlier version, and remove them if you say so",
+        description="Find credentials that an earlier version or the original project left in "
+        "files. Nothing is changed and nothing is moved to the keychain. It needs a terminal.",
+        epilog="Exit code: 0 done, 1 something could not be judged or removed, 2 wrong use or no "
+        "terminal.",
+        allow_abbrev=False,
+    )
+    migrate.add_argument(
+        "--apply",
+        action="store_true",
+        help="Ask about each one, and remove it only if you type the word. The default is to "
+        "leave it",
+    )
+    migrate.error = _legacy_usage  # type: ignore[method-assign]
+
+    args, unknown = parser.parse_known_args()
+    if unknown:
+        if args.command == "migrate-legacy":
+            _legacy_usage("")
+        parser.error(f"unrecognized arguments: {' '.join(unknown)}")
+
+    if args.command == "migrate-legacy":
+        # Before ``pin``, which creates the folders of this version and makes them private.
+        # Not through ``_run``, which prints the text of an unexpected error.
+        sys.exit(cmd_migrate_legacy(args))
 
     if args.command == "reset" and args.all and args.force:
         # Before ``pin``, which makes a folder private: the full reset must see the

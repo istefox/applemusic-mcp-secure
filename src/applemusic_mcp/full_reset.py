@@ -120,6 +120,10 @@ def snapshot() -> list[tuple[str, Path]]:
             raise UnsafeTarget(f"{path} is not an absolute path")
         if ".." in path.parts:
             raise UnsafeTarget(f"{path} contains '..'")
+        if paths.is_upstream(path):
+            raise UnsafeTarget(
+                f"{path} is a default directory of the original project; choose another"
+            )
     return wanted
 
 
