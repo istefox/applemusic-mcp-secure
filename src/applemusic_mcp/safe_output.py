@@ -296,6 +296,7 @@ _DATE_RE = re.compile(
     r"[0-9]{4}(?:-[0-9]{2}(?:-[0-9]{2}"
     r"(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?)?)?)?"
 )
+_PRINTABLE_RE = re.compile(r"[!-~]+")  # ASCII, without spaces and controls
 _LINK_HOSTS = frozenset({"music.apple.com", "geo.music.apple.com"})
 _LINK_PATH_RE = re.compile(r"/[A-Za-z0-9%._~/-]*")
 _RATINGS = MappingProxyType(
@@ -447,6 +448,10 @@ def _link(value: Any) -> tuple[Optional[str], bool]:
         raise OutputRefused("a link holds another type")
     if len(value) > FIELD_LIMIT:
         return None, True
+    # urlsplit drops some characters before it splits. Without them, what is checked
+    # below is what is sent.
+    if not _PRINTABLE_RE.fullmatch(value):
+        return None, False
     try:
         parts = urlsplit(value)
         port = parts.port

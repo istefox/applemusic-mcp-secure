@@ -1155,6 +1155,20 @@ def test_a_script_error_is_not_quoted(
     assert "synthetic-person" not in answer
 
 
+@pytest.mark.parametrize("hidden", ["", "\t", "\n", "\r", "\x00", "\u200b"], ids=ascii)
+def test_a_catalog_link_is_sent_only_if_it_is_clean(
+    hidden: str, twin: Callable[[str, int], _TwinMusic], wire: Wire
+) -> None:
+    twin("api", 1)
+    song = _twin_song(1)
+    link = f"https://music.apple.com/us/song/aurora{hidden}-line/1001"
+    song["attributes"]["url"] = link
+    wire.body = {"data": [song]}
+    [row] = _envelope(_call("catalog", action="song_details", song_id="1001"))["data"]["items"]
+    assert (row["name"], row["id"]) == ("Aurora Line", "1001")
+    assert row.get("url") == (None if hidden else link)
+
+
 # -- bounds --------------------------------------------------------------------
 
 

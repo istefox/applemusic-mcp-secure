@@ -108,6 +108,36 @@ def test_only_catalog_links_are_sent(url: str) -> None:
     assert ("url" in items[0]) is ("music.apple.com" in url)
 
 
+LINK = "https://music.apple.com/us/album/aurora/1001"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        LINK,
+        "https://geo.music.apple.com/it/album/1001",
+        "https://music.apple.com/fr/album/caf%C3%A9/1001",
+        "https://music.apple.com/us/song/a-b_c.d~e/1001",
+    ],
+)
+def test_a_catalog_link_is_sent_as_it_came(url: str) -> None:
+    assert safe_output._link(url) == (url, False)
+
+
+@pytest.mark.parametrize(
+    "char",
+    ["\t", "\n", "\r", "\x00", "\x1b", "\x1f", " ", "\x7f", "\x85", "\u00a0"]
+    + ["\u200b", "\u202e", "\u2028", "\ufeff"],
+    ids=ascii,
+)
+@pytest.mark.parametrize("at", [0, 3, 8, 20, 35, len(LINK)])
+def test_a_link_with_a_hidden_character_is_left_out(char: str, at: int) -> None:
+    url = LINK[:at] + char + LINK[at:]
+    assert safe_output._link(url) == (None, False)
+    call = Call("catalog", "song_details", 1)
+    assert _serve({"name": "A", "url": url}, call=call)["data"]["items"] == [{"name": "A"}]
+
+
 @pytest.mark.parametrize(
     "row",
     [
