@@ -1,5 +1,6 @@
 """Shared test fixtures."""
 
+import ipaddress
 import json
 import os
 import socket
@@ -7,10 +8,26 @@ import subprocess
 from unittest.mock import patch
 
 import pytest
+import requests
 
 _real_popen_init = subprocess.Popen.__init__
 _real_socket_connect = socket.socket.connect
+_real_getaddrinfo = socket.getaddrinfo
 _LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "0.0.0.0"}
+
+
+def _resolves_locally(host):
+    """True when ``getaddrinfo`` answers without asking a name server: no host,
+    a local name, or a numeric address."""
+    if isinstance(host, (bytes, bytearray)):
+        host = host.decode("ascii", "replace")
+    if not host or host in _LOCAL_HOSTS:
+        return True
+    try:
+        ipaddress.ip_address(host)  # a scope (fe80::1%en0) is valid on IPv6 only
+    except ValueError:
+        return False
+    return True
 
 
 def live_gate_set():
@@ -48,10 +65,11 @@ def _no_real_macos_permission_reads(request, monkeypatch):
 @pytest.fixture(autouse=True)
 def _block_external_network(request):
     """Hard guarantee: no test outside the explicit live gates (`ui` / `ui_live`)
-    may open a real external socket. Apple's API is external, so this proves the
-    mocked suite never touches the real account — a stray un-mocked amp-api call
-    raises instead of silently hammering the library. Localhost is allowed (the
-    auth server tests bind a real loopback socket)."""
+    may open a real external socket or look up an external name. Apple's API is
+    external, so this proves the mocked suite never touches the real account — a
+    stray un-mocked amp-api call raises instead of silently hammering the library.
+    Localhost and numeric addresses still resolve, and localhost connections are
+    allowed (the auth server tests bind a real loopback socket)."""
     if request.node.get_closest_marker("ui") or request.node.get_closest_marker("ui_live"):
         yield
         return
@@ -66,8 +84,30 @@ def _block_external_network(request):
             )
         return _real_socket_connect(self, address, *args, **kwargs)
 
-    with patch.object(socket.socket, "connect", _guard):
+    def _lookup_guard(host, *args, **kwargs):
+        if not _resolves_locally(host):
+            raise RuntimeError(
+                f"Blocked a real name lookup of {host!r} in a non-live test "
+                "— mock the boundary (responses / monkeypatch). Real API calls only "
+                "belong in the TEST_API / TEST_UI live gates."
+            )
+        return _real_getaddrinfo(host, *args, **kwargs)
+
+    with (
+        patch.object(socket.socket, "connect", _guard),
+        patch.object(socket, "getaddrinfo", _lookup_guard),
+    ):
         yield
+
+
+@pytest.fixture
+def api_unreachable(monkeypatch):
+    """Every API read fails the way it does offline."""
+
+    def _offline(url, *args, **kwargs):
+        raise requests.ConnectionError(f"offline test: {url}")
+
+    monkeypatch.setattr(requests, "get", _offline)
 
 
 @pytest.fixture(autouse=True)

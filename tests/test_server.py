@@ -571,7 +571,9 @@ class TestCheckAuthStatus:
         assert "OK" in result
         assert "Developer Token" in result
 
-    def test_reports_expiring_token(self, mock_config_dir, mock_developer_token, mock_user_token):
+    def test_reports_expiring_token(
+        self, mock_config_dir, mock_developer_token, mock_user_token, api_unreachable
+    ):
         """Should warn about expiring token."""
         # Setup expiring token
         dev_token_file = mock_config_dir / "developer_token.json"
@@ -613,7 +615,7 @@ class TestAuthTool:
         assert "Writes:" in out  # resolved write rail is surfaced
 
     def test_status_flags_forced_tokenless(
-        self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
+        self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch, api_unreachable
     ):
         # The flag that silently blocked every add must be surfaced, not green-lit.
         self._tokens(mock_config_dir, mock_developer_token, mock_user_token)
@@ -2567,7 +2569,7 @@ class TestUserJourneyMacOSOnly:
         mock_asc.get_playlists.assert_called_once()
 
     def test_remove_from_playlist_uses_applescript_name(
-        self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
+        self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch, api_unreachable
     ):
         """remove_from_playlist MUST use AppleScript name, not API ID."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)

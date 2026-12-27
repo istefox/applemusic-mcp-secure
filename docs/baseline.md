@@ -6,7 +6,7 @@ How to build a disposable macOS VM for this repository, run the simulated test s
 
 | Item | Value |
 | --- | --- |
-| Source commit | `206ec07cee11eaa6c78fd6ee79984b49d2fcc8ac` |
+| Source commit | `841c964698dbe45b09bb08d516f0b62677f8bcc3` |
 | Package version | 0.25.1 |
 | Guest system | macOS 27.3 (26C62), arm64, 4 CPUs, 8 GB RAM |
 | VM image | `ghcr.io/cirruslabs/macos-golden-gate-base@sha256:c0d35e8553bbf76548ee27eaf7399b87520ce9774c21d1872cfac3c41dee79f6` |
@@ -14,6 +14,10 @@ How to build a disposable macOS VM for this repository, run the simulated test s
 | uv | 0.14.0, archive SHA-256 `9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1` |
 | Python | 3.12.13, installed by uv |
 | Packages | exactly `uv.lock`, all extras; the lock file is not changed by the install |
+
+Everything here was recorded on macOS with Python 3.12 only. Other systems and Python versions are not covered by these values.
+
+The server start and read call sections under [Observed behaviour](#observed-behaviour) were recorded at the previous reference commit, `206ec07`, and were not repeated. Every other value is from the source commit above.
 
 ## Rules
 
@@ -30,7 +34,7 @@ Run every block on the host, from the root of a clone of this repository, in the
 
 ```zsh
 VM=am-baseline
-BASE_COMMIT=206ec07
+BASE_COMMIT=841c964
 tart clone ghcr.io/cirruslabs/macos-golden-gate-base@sha256:c0d35e8553bbf76548ee27eaf7399b87520ce9774c21d1872cfac3c41dee79f6 "$VM"
 nohup tart run --no-graphics --no-audio --no-clipboard "$VM" >/dev/null 2>&1 &
 until tart exec "$VM" /usr/bin/true 2>/dev/null; do sleep 2; done
@@ -125,12 +129,12 @@ done
 | Result | Run 1 | Run 2 |
 | --- | --- | --- |
 | Exit code | 0 | 0 |
-| Passed | 3107 | 3107 |
+| Passed | 3110 | 3110 |
 | Skipped | 3 | 3 |
 | Deselected | 60 | 60 |
 | Failed | 0 | 0 |
-| Coverage | 96% (10071 statements, 440 missed) | 96% (10071 statements, 440 missed) |
-| Duration | 188 s | 205 s |
+| Coverage | 96% (10071 statements, 439 missed) | 96% (10071 statements, 439 missed) |
+| Duration | 220 s | 223 s |
 
 The coverage table is the same in both runs, file by file and line by line. Durations vary and are not part of the comparison.
 
@@ -265,19 +269,19 @@ Measured in the guest with the network blocked, by recorders outside the Python 
 | Check | Run 1 | Run 2 | Criterion |
 | --- | --- | --- | --- |
 | External connections opened by the test processes | 0 | 0 | met |
-| Keychain sessions opened by the test processes | 1 | 1 | not met (expected 0) |
+| Keychain sessions opened by the test processes | 0 | 0 | met |
 
-Criterion "no external connection and no Keychain access during the tests": not met. One Keychain session per run, by the test process, on the guest's empty Keychain.
+Criterion "no external connection and no Keychain access during the tests": met.
 
 Besides Python, the suite starts only `osacompile` (24 times per run), which compiles AppleScript without running it. `osascript` is never started.
 
 ### Server start
 
-Started over stdio with an empty `APPLEMUSIC_MCP_HOME`, at levels `music` and `full`, and asked only for its tool list: no other program started by the server, no connection, no Keychain session, no file written to `APPLEMUSIC_MCP_HOME`.
+Recorded at `206ec07`. Started over stdio with an empty `APPLEMUSIC_MCP_HOME`, at levels `music` and `full`, and asked only for its tool list: no other program started by the server, no connection, no Keychain session, no file written to `APPLEMUSIC_MCP_HOME`.
 
 ### Read calls
 
-No Apple Account is signed in and no automation prompt is answered, so calls that ask Music.app for data end in a timeout. That is the expected result here.
+Recorded at `206ec07`. No Apple Account is signed in and no automation prompt is answered, so calls that ask Music.app for data end in a timeout. That is the expected result here.
 
 | Level | Calls | Result |
 | --- | --- | --- |
@@ -294,9 +298,9 @@ At level `music` the 13 calls started 9 `osascript` processes and no other progr
 
 At level `full` the 7 calls started 3 `osascript` processes and no other program, with one session to the system name resolver, no external connection by the server, and no Keychain session. The queue call made macOS open Safari, which then tried to reach its own servers and was blocked.
 
-## Differences from the earlier indicative run
+## Differences from the previous reference
 
-An earlier run, in a temporary environment on a Mac, gave 3107 passed, 3 skipped and 96% coverage. The numbers here are the same, so there is no difference to explain. The duration of that run is unknown, so it is not compared.
+The previous reference, `206ec07`, gave 3107 passed, 3 skipped and 60 deselected, with 96% coverage (440 statements missed) and one Keychain session per run. The source commit adds three tests that check the Keychain opt-out, so 3110 pass, and the suite opens no Keychain session.
 
 ## Stop and delete the environment
 
