@@ -9,7 +9,7 @@ permission is granted.
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Any, Final
 
 from . import auth, capabilities, macperms, redaction
 from .capabilities import Level
@@ -33,6 +33,35 @@ def _row(name: str, problem: str, note: str) -> str:
     return f"  {name}: disabled ({problem})" if problem else f"  {name}: enabled ({note})"
 
 
+def _routes(level: Level, *, music_app: bool, tier: int) -> list[tuple[str, str, str]]:
+    """Every route as (name, why it is off or "", what it needs)."""
+    no_network = "" if level.network else capabilities.reason("network")
+    no_key = no_network or ("" if tier >= 1 else "no usable Apple developer credential is stored")
+    no_user = no_network or ("" if level.account else capabilities.reason("account"))
+    no_user = no_user or no_key or ("" if tier >= 2 else "no Music User Token is stored")
+    return [
+        (
+            "Music.app",
+            "" if music_app else "Music.app can be read on macOS only",
+            "needs Automation permission for Music",
+        ),
+        ("Public iTunes Search", no_network, "no credential needed"),
+        ("Apple Music catalog", no_key, "uses the developer credential"),
+        ("Apple Music account data", no_user, "uses the Music User Token"),
+        (
+            "Safari, Chrome and web sign-in",
+            "" if level.web else capabilities.reason("web"),
+            "needs a browser",
+        ),
+        (
+            "Accessibility control",
+            "" if level.ui else capabilities.reason("ui"),
+            "needs Accessibility permission",
+        ),
+        *((name, why, "") for name, why in _ALWAYS_OFF),
+    ]
+
+
 def route_lines(level: Level, *, music_app: bool, tier: int) -> list[str]:
     """Describe every route, whether it is on, and what it needs.
 
@@ -44,31 +73,16 @@ def route_lines(level: Level, *, music_app: bool, tier: int) -> list[str]:
     Returns:
         One line for each route.
     """
-    no_network = "" if level.network else capabilities.reason("network")
-    no_key = no_network or ("" if tier >= 1 else "no usable Apple developer credential is stored")
-    no_user = no_network or ("" if level.account else capabilities.reason("account"))
-    no_user = no_user or no_key or ("" if tier >= 2 else "no Music User Token is stored")
-    lines = [
-        _row(
-            "Music.app",
-            "" if music_app else "Music.app can be read on macOS only",
-            "needs Automation permission for Music",
-        ),
-        _row("Public iTunes Search", no_network, "no credential needed"),
-        _row("Apple Music catalog", no_key, "uses the developer credential"),
-        _row("Apple Music account data", no_user, "uses the Music User Token"),
-        _row(
-            "Safari, Chrome and web sign-in",
-            "" if level.web else capabilities.reason("web"),
-            "needs a browser",
-        ),
-        _row(
-            "Accessibility control",
-            "" if level.ui else capabilities.reason("ui"),
-            "needs Accessibility permission",
-        ),
-    ]
-    return lines + [_row(name, why, "") for name, why in _ALWAYS_OFF]
+    return [_row(*route) for route in _routes(level, music_app=music_app, tier=tier)]
+
+
+def mode(level: Level) -> str:
+    """The engine mode in force: the saved one, or "auto" when it can't be used."""
+    try:
+        saved = str(auth.get_user_preferences().get("mode") or "auto").lower()
+    except (OSError, RuntimeError, ValueError, AttributeError):
+        return "auto"
+    return saved if saved in capabilities.allowed_modes(level) else "auto"
 
 
 def mode_line(level: Level) -> str:
@@ -122,3 +136,25 @@ def report(level: Level, who: str) -> str:
     if permissions := macperms.report_lines(level, who):
         lines += ["", *permissions]
     return "\n".join(lines)
+
+
+def rows(level: Level) -> list[dict[str, Any]]:
+    """The facts of the report that a client gets: no reasons, and no error text.
+
+    Args:
+        level: The capability record in force.
+
+    Returns:
+        One row for the settings, then one for each route.
+    """
+    from . import applescript
+
+    try:
+        tier = auth.official_tier()
+    except (OSError, RuntimeError, ValueError):
+        tier = 0  # a store that can't be read opens no route
+    routes = _routes(level, music_app=applescript.is_available(), tier=tier)
+    return [
+        {"type": "access", "level": level.name, "mode": mode(level), "tier": tier},
+        *({"type": "route", "name": name, "enabled": not problem} for name, problem, _ in routes),
+    ]

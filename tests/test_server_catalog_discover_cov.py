@@ -278,7 +278,7 @@ class TestCatalogSearch:
     @resp_lib.activate
     def test_search_export_songs(self, tokens, tmp_path, monkeypatch):
         """Export path appends exported line to output."""
-        monkeypatch.setattr(server, "get_cache_dir", lambda: tmp_path)
+        monkeypatch.setattr(server.paths, "cache_dir", lambda: tmp_path)
         resp_lib.add(
             resp_lib.GET,
             f"{BASE}/catalog/us/search",

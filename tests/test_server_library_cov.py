@@ -3080,16 +3080,13 @@ def test_read_export_rejects_traversal(name):
     assert srv.read_export(name) == "Invalid path"
 
 
-def test_read_export_still_reads_a_real_export():
+def test_read_export_still_reads_a_real_export(tmp_path, monkeypatch):
     from applemusic_mcp import server as srv
 
-    cache = srv.get_cache_dir().resolve()
-    cache.mkdir(parents=True, exist_ok=True)
-    (cache / "_guard_probe.json").write_text('{"ok":1}', encoding="utf-8")
-    try:
-        assert srv.read_export("_guard_probe.json") == '{"ok":1}'
-    finally:
-        (cache / "_guard_probe.json").unlink()
+    monkeypatch.setattr(srv.paths, "cache_dir", lambda: tmp_path)
+    srv.format_output([{"name": "a", "id": "1"}], format="none", export="json")
+    (file,) = (tmp_path / "exports").iterdir()
+    assert json.loads(srv.read_export(file.name)) == [{"name": "a", "id": "1"}]
 
 
 def test_csv_carries_explicit_so_a_clean_only_export_is_not_silently_unlabelled():

@@ -29,10 +29,12 @@ import requests
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from applemusic_mcp import capabilities, destructive, policy, server
+from applemusic_mcp import capabilities, destructive, policy, safe_output, server
 from applemusic_mcp.policy import Access
 
 from .fake_keychain import FakeKeychain, sign_in
+from .served import answer as served_answer
+from .served import is_constant, refusal, rows
 
 SERVER_SOURCE = Path(server.__file__).read_text(encoding="utf-8")
 
@@ -159,7 +161,7 @@ def test_an_unclassified_action_is_noticed() -> None:
     assert _compared(changed, "playback", "action") - set(policy.TOOLS["playback"]) == {"eject"}
 
 
-def test_every_resource_is_classified_and_reads() -> None:
+def test_there_is_no_resource() -> None:
     declared = {
         d.args[0].value
         for node in ast.parse(SERVER_SOURCE).body
@@ -167,8 +169,7 @@ def test_every_resource_is_classified_and_reads() -> None:
         for d in node.decorator_list
         if isinstance(d, ast.Call) and getattr(d.func, "attr", "") == "resource"
     }
-    assert declared == set(policy.RESOURCES)
-    assert set(policy.RESOURCES.values()) == {Access.READ}
+    assert declared == set(policy.RESOURCES) == set()
 
 
 def test_tools_are_registered_only_through_the_check() -> None:
@@ -287,10 +288,15 @@ def _is_excluded(tool: str, arguments: dict[str, Any]) -> bool:
     )
 
 
-def _assert_refused(tool: str, arguments: dict[str, Any], answer: str) -> None:
+def _assert_refused(tool: str, arguments: dict[str, Any]) -> None:
     if _is_excluded(tool, arguments):
-        assert answer == f"Error: {destructive.MESSAGE}", (tool, arguments)
+        served, _ = server._registered_tools[tool]
+        assert is_constant(served(**arguments), "denied"), (tool, arguments)
+        with pytest.raises(destructive.DestructiveOperationDenied, match=destructive.MESSAGE):
+            policy.authorize(tool, _full_arguments(tool, arguments))
         return
+    sent, answer = served_answer(tool, **arguments)
+    assert is_constant(sent, "denied", "unavailable"), (tool, arguments, sent)
     assert answer.startswith("Error: "), (tool, arguments, answer)
     assert "read-only" in answer or "never available" in answer or "nothing was run" in answer
 
@@ -586,8 +592,7 @@ def test_refused_calls_have_no_effect(
     monkeypatch.setattr(server, "get_user_preferences", lambda: preferences)
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     for tool, arguments in _refused():
-        served, _ = server._registered_tools[tool]
-        _assert_refused(tool, arguments, served(**arguments))
+        _assert_refused(tool, arguments)
     assert effects == []
 
 
@@ -604,15 +609,14 @@ def test_the_sentinels_notice_a_write(monkeypatch: pytest.MonkeyPatch, effects: 
 
 def test_positional_calls_are_checked(effects: list[str]) -> None:
     served, _ = server._registered_tools["playback"]
-    assert "was not run" in served("play", "Song")
+    assert is_constant(served("play", "Song"), "denied")
     assert effects == []
 
 
 def test_the_registered_function_is_the_checked_one() -> None:
-    result = asyncio.run(server.mcp.call_tool("playlist", {"action": "delete", "name": "x"}))
-    assert destructive.MESSAGE in str(result)
-    result = asyncio.run(server.mcp.call_tool("playlist", {"action": "create", "name": "x"}))
-    assert "playlist action 'create' was not run" in str(result)
+    for action in ("delete", "create"):
+        result = asyncio.run(server.mcp.call_tool("playlist", {"action": action, "name": "x"}))
+        assert '"code":"denied"' in str(result).replace("\\", "")
 
 
 # -- reads with a second route ------------------------------------------------
@@ -634,7 +638,7 @@ def test_catalog_search_never_uses_the_app(
     monkeypatch.setattr(server, "_catalog_search", no_api)
     monkeypatch.setattr(server.asc, "ui_search_catalog", lambda q: pytest.fail("clicked"))
     monkeypatch.setattr(server.asc, "ui_clear_search", lambda: pytest.fail("clicked"))
-    out = _serve("catalog", action="search", query="Strobe")
+    out = refusal("catalog", action="search", query="Strobe")
     assert out == "Error: catalog search needs the Apple Music API, which isn't available."
 
 
@@ -709,8 +713,10 @@ def test_safari_is_read_only_if_it_is_open(
     monkeypatch: pytest.MonkeyPatch, no_chrome: None, tab: str, up_next: str, playing: str
 ) -> None:
     safari = _open_safari(monkeypatch, tab)
-    assert up_next in _serve("queue", action="list", engine="safari")
-    assert playing in _serve("playback", action="now_playing", engine="safari")
+    sent, text = served_answer("queue", action="list", engine="safari")
+    assert up_next in text and ("Strobe" in sent) is (tab == "playing")
+    sent, text = served_answer("playback", action="now_playing", engine="safari")
+    assert playing in text and ("Strobe" in sent) is (tab == "playing")
     assert safari.scripts
     for script in safari.scripts:
         assert script.startswith('if application "Safari" is not running then return')
@@ -728,9 +734,9 @@ def test_chrome_is_never_read(
     if saved:
         preferences = {**server.get_user_preferences(), "mode": engine}
         monkeypatch.setattr(server, "get_user_preferences", lambda: preferences)
-    up_next = _serve("queue", action="list", **chosen)
+    up_next = refusal("queue", action="list", **chosen)
     assert up_next == f"Error: {server._CHROME_NOT_READ_MSG}" and safari.scripts == []
-    playing = _serve("playback", action="now_playing", **chosen)
+    _, playing = served_answer("playback", action="now_playing", **chosen)
     assert playing.startswith(server._CHROME_NOT_READ_MSG)
     # The tab that can be read is still reported, with a way to read it alone.
     assert "Strobe" in playing and "engine='native' | 'safari' to read" in playing
@@ -786,7 +792,7 @@ def test_no_player_to_read(
     safari = _open_safari(monkeypatch, "closed")
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", macos)
     action = "list" if tool == "queue" else "now_playing"
-    answer = _serve(tool, action=action, engine=engine)
+    answer = refusal(tool, action=action, engine=engine)
     assert expected in answer
     for change in ("Set mode", "to play", "install", "login"):
         assert change not in answer
@@ -875,17 +881,19 @@ def test_sign_in_state_offers_no_change(
     verdict: str,
 ) -> None:
     production_level("api")
-    sent = _report(monkeypatch, tokens, session, macos)
+    requests_sent = _report(monkeypatch, tokens, session, macos)
     if forced:
         monkeypatch.setenv("APPLEMUSIC_FORCE_TOKENLESS", "1")
     for action in ("auth-status", "auth_status", "status"):
-        answer = _serve("config", action=action)
+        sent, answer = served_answer("config", action=action)
+        assert rows(sent)[0]["level"] == "api"
+        _assert_offers_no_change(sent)
         assert verdict in answer and "Access: read-only" in answer
         assert "not checked with Apple" in answer
         assert "Safari, Chrome and web sign-in: disabled" in answer
         assert "login" not in answer.replace("login keychain", "")  # signing in is the user's
         _assert_offers_no_change(answer)
-    assert sent == []
+    assert requests_sent == []
 
 
 @pytest.mark.parametrize("tokens,session,verdict", _SIGN_IN_STATES)
@@ -911,7 +919,8 @@ def test_sign_in_is_not_asked_for_where_it_changes_nothing(
     _report(monkeypatch, tokens, "expired", True)
     keychain.calls.clear()
     monkeypatch.setattr(requests.Session, "request", lambda *a, **k: pytest.fail("used HTTP"))
-    answer = _serve("config", action="auth-status")
+    sent, answer = served_answer("config", action="auth-status")
+    assert "login" not in sent
     assert "Music.app: enabled" in answer and "login" not in answer
     off = "disabled (network access is off at level 'music'"
     for route in ("Public iTunes Search", "Apple Music catalog", "Apple Music account data"):
@@ -931,14 +940,19 @@ def test_settings_report_offers_no_change(
     _set_level(monkeypatch, level, ui)
     sign_in()
     keychain.calls.clear()
-    (tmp_path / "songs_1.csv").write_text("a")  # there is something to clear
-    monkeypatch.setattr(server, "get_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(server.paths, "cache_dir", lambda: tmp_path)
+    server.format_output([{"name": "a"}], "none", "csv")  # there is something to clear
+    (export,) = (path.name for path in (tmp_path / "exports").iterdir())
     for arguments in ({"action": "info"}, {}):
-        answer = _serve("config", **arguments)
-        assert "Access: read-only" in answer and "songs_1.csv" in answer
+        sent, answer = served_answer("config", **arguments)
+        _assert_offers_no_change(sent)
+        for text in (sent, answer):  # a client gets no list of local files
+            assert export not in text and str(tmp_path) not in text
+        assert "Access: read-only" in answer
         assert "library(action='snapshot', query='history')" in answer
         _assert_offers_no_change(answer)
     assert keychain.calls == []
+    assert export in server.config(action="info")  # the user's own report has it
 
 
 def test_reports_outside_a_read_only_call_keep_their_text(
@@ -957,11 +971,12 @@ def test_reports_outside_a_read_only_call_keep_their_text(
 
 def test_the_read_only_mark_ends_with_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[bool] = []
+    nothing = safe_output.nothing("ok")
     monkeypatch.setattr(
-        server, "_library_history", lambda: seen.append(policy.in_read_only_call()) or "ok"
+        server, "_library_history", lambda: seen.append(policy.in_read_only_call()) or nothing
     )
     monkeypatch.setattr(server, "_macos_only", lambda *a: None)
-    assert _serve("library", action="snapshot", query="History") == "ok"
+    assert rows(_serve("library", action="snapshot", query="History")) == []
     assert seen == [True] and policy.in_read_only_call() is False
 
     def fails() -> str:
@@ -995,12 +1010,12 @@ def test_reads_answer_as_they_do_without_the_check(monkeypatch: pytest.MonkeyPat
                 patch.setattr(
                     requests.Session, "request", lambda *a, **k: pytest.fail("sent a request")
                 )
-                checked = _serve(tool, **arguments)
+                checked = refusal(tool, **arguments)
             assert checked.startswith("Error: discover action 'personal_station' was not run")
             assert "never sends that token there" in checked and checked != direct
             withheld += 1
             continue
-        checked = _outcome(lambda: _serve(tool, **arguments))
+        checked = _outcome(lambda: served_answer(tool, **arguments)[1])
         assert checked == direct, (tool, arguments)
     assert withheld == 1
 
@@ -1190,18 +1205,10 @@ def test_refused_calls_over_stdio(
     # A tool with no read at this level isn't offered, so it can't be called at all.
     offered = _offered(level, sys.platform == "darwin" and osascript is not None)
     assert len(answers) == sum(tool in offered for tool, _ in _refused()) > 0
-    excluded = f"Error: {destructive.MESSAGE}"
-    assert answers.count(excluded) == sum(
-        _is_excluded(*call) for call in _refused() if call[0] in offered
-    )
+    # The client can't tell an excluded change from another refused one. That each has its
+    # own reason is checked in test_refused_calls_have_no_effect.
     for answer in answers:
-        assert answer.startswith("Error: ")
-        assert (
-            answer == excluded
-            or "read-only" in answer
-            or "never available" in answer
-            or "nothing was run" in answer
-        )
+        assert is_constant(answer, "denied", "unavailable"), answer
     assert not log.exists()  # no AppleScript
     assert connections == []  # no HTTP
     assert saved.read_text() == before
@@ -1229,7 +1236,7 @@ def test_tools_without_a_read_are_not_offered_over_stdio(
     home.mkdir()
     calls = [("queue", {}), ("playback", {"action": "now_playing"}), ("config", {})]
     answers, _ = _run_server([], home, proxy[0], calls, osascript=None)
-    assert len(answers) == 1 and "System Info" in answers[0]  # only config is there
+    assert len(answers) == 1 and rows(answers[0])[0]["type"] == "server"  # only config is there
 
 
 # Safari as osascript shows it. The first two answers are for a closed tab: the
@@ -1286,8 +1293,7 @@ def test_web_reads_over_stdio(
     )
     assert len(answers) == 2
     for answer in answers:
-        assert answer.startswith("Error: playback action 'now_playing' was not run")
-        assert "(browser capability)" in answer
+        assert is_constant(answer, "unavailable")
     assert not log.exists()
     assert proxy[1] == []
     assert not list(home.rglob("chrome"))  # no browser profile was created
@@ -1309,8 +1315,7 @@ def test_reports_over_stdio_offer_no_change(
     answers, _ = _run_server([], home, proxy[0], calls, bare=True)
     assert len(answers) == 2
     for answer in answers:
-        assert "Access: read-only" in answer
+        assert rows(answer)[0]["level"] == "music"
         _assert_offers_no_change(answer)
-    assert "Credentials: not looked up" in answers[1] and "level 'music'" in answers[1]
     assert "not-a-token" not in answers[1]
     assert proxy[1] == []

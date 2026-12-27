@@ -15,7 +15,7 @@ import requests
 import responses
 from urllib3.exceptions import MaxRetryError
 
-from applemusic_mcp import server
+from applemusic_mcp import paths, server
 
 from .fake_keychain import sign_in
 
@@ -545,33 +545,36 @@ class TestFormatOutput:
         assert "3 items" in out
 
     def test_export_csv(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(server, "get_cache_dir", lambda: tmp_path)
+        monkeypatch.setattr(paths, "cache_dir", lambda: tmp_path)
         tracks = self._sample_tracks(1)
         out = server.format_output(tracks, format="text", export="csv")
         assert "Exported" in out
-        assert "exports://" in out
+        (file,) = (tmp_path / "exports").iterdir()
+        assert file.name in out
+        # A client can't reach the file, so no address or path of it is given.
+        assert "exports://" not in out and str(tmp_path) not in out
 
     def test_export_json(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(server, "get_cache_dir", lambda: tmp_path)
+        monkeypatch.setattr(paths, "cache_dir", lambda: tmp_path)
         tracks = self._sample_tracks(1)
         out = server.format_output(tracks, format="text", export="json")
         assert "Exported" in out
 
     def test_export_json_full(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(server, "get_cache_dir", lambda: tmp_path)
+        monkeypatch.setattr(paths, "cache_dir", lambda: tmp_path)
         tracks = self._sample_tracks(1)
         tracks[0]["extra"] = "val"
         out = server.format_output(tracks, format="none", export="json", full=True)
         assert "Exported" in out
 
     def test_export_csv_non_track_data(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(server, "get_cache_dir", lambda: tmp_path)
+        monkeypatch.setattr(paths, "cache_dir", lambda: tmp_path)
         items = [{"name": "Playlist", "id": "p.1"}]
         out = server.format_output(items, format="none", export="csv")
         assert "Exported" in out
 
     def test_export_csv_full(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(server, "get_cache_dir", lambda: tmp_path)
+        monkeypatch.setattr(paths, "cache_dir", lambda: tmp_path)
         tracks = self._sample_tracks(1)
         out = server.format_output(tracks, format="none", export="csv", full=True)
         assert "Exported" in out
@@ -608,18 +611,18 @@ class TestListExports:
         return d
 
     def test_no_exports(self, tmp_path, monkeypatch):
-        # server.py imports get_cache_dir by name — must patch at server module level
         cache = self._cache(tmp_path)
-        monkeypatch.setattr(server, "get_cache_dir", lambda: cache)
+        monkeypatch.setattr(paths, "cache_dir", lambda: cache)
         out = server.list_exports()
         assert "No exports" in out
 
     def test_with_files(self, tmp_path, monkeypatch):
         cache = self._cache(tmp_path)
-        monkeypatch.setattr(server, "get_cache_dir", lambda: cache)
-        (cache / "export_20240101_120000.csv").write_text("a,b")
+        monkeypatch.setattr(paths, "cache_dir", lambda: cache)
+        server.format_output([{"name": "a", "id": "1"}], format="none", export="csv")
+        (file,) = (cache / "exports").iterdir()
         out = server.list_exports()
-        assert "export_20240101_120000.csv" in out
+        assert file.name in out
 
 
 class TestReadExport:
@@ -630,15 +633,16 @@ class TestReadExport:
 
     def test_not_found(self, tmp_path, monkeypatch):
         cache = self._cache(tmp_path)
-        monkeypatch.setattr(server, "get_cache_dir", lambda: cache)
-        out = server.read_export("nonexistent.csv")
+        monkeypatch.setattr(paths, "cache_dir", lambda: cache)
+        out = server.read_export("export_20240101_120000_0123abcd.csv")
         assert "not found" in out.lower()
 
     def test_reads_file(self, tmp_path, monkeypatch):
         cache = self._cache(tmp_path)
-        monkeypatch.setattr(server, "get_cache_dir", lambda: cache)
-        (cache / "songs_20240101_120000.csv").write_text("hello,world")
-        out = server.read_export("songs_20240101_120000.csv")
+        monkeypatch.setattr(paths, "cache_dir", lambda: cache)
+        server.format_output([{"name": "hello", "id": "1"}], format="none", export="csv")
+        (file,) = (cache / "exports").iterdir()
+        out = server.read_export(file.name)
         assert "hello" in out
 
 
@@ -2194,26 +2198,37 @@ class TestReadExportPathTraversal:
         """Control test — valid filename inside cache dir returns content."""
         cache = tmp_path / "cache"
         cache.mkdir()
-        (cache / "data_1.csv").write_text("name,id")
-        monkeypatch.setattr(server, "get_cache_dir", lambda: cache)
-        out = server.read_export("data_1.csv")
+        monkeypatch.setattr(paths, "cache_dir", lambda: cache)
+        server.format_output([{"name": "a", "id": "1"}], format="none", export="csv")
+        (file,) = (cache / "exports").iterdir()
+        out = server.read_export(file.name)
         assert "name" in out
 
-    @pytest.mark.parametrize("name", ["../secret_1.csv", "/etc/hosts", "link_1.csv", "sub/a_1.csv"])
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "../secret_1.csv",
+            "/etc/hosts",
+            "export_20240101_120000_0123abcd.csv",
+            "sub/a_1.csv",
+        ],
+    )
     def test_a_path_outside_the_cache_is_refused(self, tmp_path, monkeypatch, name):
         cache = tmp_path / "cache"
-        cache.mkdir()
+        (cache / "exports").mkdir(parents=True)
         (tmp_path / "secret_1.csv").write_text("sentinel")
-        (cache / "link_1.csv").symlink_to(tmp_path / "secret_1.csv")
-        monkeypatch.setattr(server, "get_cache_dir", lambda: cache)
+        link = cache / "exports" / "export_20240101_120000_0123abcd.csv"
+        link.symlink_to(tmp_path / "secret_1.csv")
+        monkeypatch.setattr(paths, "cache_dir", lambda: cache)
         assert server.read_export(name) == "Invalid path"
 
     @pytest.mark.parametrize("name", ["cache.json", "audit_log.jsonl", "track_cache.json"])
     def test_the_other_cache_files_are_not_exports(self, tmp_path, monkeypatch, name):
         cache = tmp_path / "cache"
-        cache.mkdir()
+        (cache / "exports").mkdir(parents=True)
         (cache / name).write_text("sentinel")
-        monkeypatch.setattr(server, "get_cache_dir", lambda: cache)
+        (cache / "exports" / name).write_text("sentinel")
+        monkeypatch.setattr(paths, "cache_dir", lambda: cache)
         assert server.read_export(name) == "Invalid path"
         assert name not in server.list_exports()
 
@@ -2651,16 +2666,19 @@ def test_gc_exports_bounds_dir(tmp_path, monkeypatch):
     import os
     import time as _t
 
-    old = tmp_path / "library_19990101_000000.csv"
+    monkeypatch.setattr(paths, "cache_dir", lambda: tmp_path)
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    old = exports / "export_19990101_000000_00000001.csv"
     old.write_text("x")
     os.utime(old, (_t.time() - 10 * 86400, _t.time() - 10 * 86400))
-    new = tmp_path / "library_20260628_000000.json"
+    new = exports / "export_20260628_000000_00000002.json"
     new.write_text("x")
-    keep = tmp_path / "cache.json"  # no underscore-timestamp → must survive
+    keep = exports / "cache.json"  # not one of our names → must survive
     keep.write_text("{}")
     audit = tmp_path / "audit_log.jsonl"
     audit.write_text("")
-    server._gc_exports(tmp_path)
+    server._gc_exports()
     assert not old.exists()  # aged out
     assert new.exists() and keep.exists() and audit.exists()
 

@@ -4,6 +4,8 @@ import pytest
 
 from applemusic_mcp import capabilities, macperms
 
+from .served import answer as served_answer
+
 
 def test_automation_codes_map_to_states():
     assert macperms._state(0) == macperms.ALLOWED
@@ -144,13 +146,11 @@ def test_config_status_shows_the_mcp_clients_permissions(monkeypatch):
 
 
 def test_the_served_status_shows_the_mcp_clients_permissions(monkeypatch, production_level):
-    from applemusic_mcp import server
-
     production_level()
     calls = []
     monkeypatch.setattr(
         macperms, "report_lines", lambda level, who: calls.append(who) or ["PERMS LINE"]
     )
-    out = server._registered_tools["config"][0](action="status")
+    sent, out = served_answer("config", action="status")
     assert calls == ["your MCP client app"]
-    assert out.endswith("\nPERMS LINE")
+    assert out.endswith("\nPERMS LINE") and "PERMS" not in sent

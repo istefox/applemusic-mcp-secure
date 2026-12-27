@@ -116,7 +116,7 @@ Only the command line deletes local data. The MCP server can't.
 |---|---|---|---|
 | Config | `~/.config/applemusic-mcp` | `APPLEMUSIC_CONFIG_DIR` | `config.json`, `developer_token.json`, `music_user_token.json`, `harvested_token.json`, `auth.html`, `*.p8` |
 | Data | `~/.applemusic-mcp` | `APPLEMUSIC_DATA_DIR` | `chrome/` |
-| Cache | `~/.cache/applemusic-mcp` | `APPLEMUSIC_CACHE_DIR` | `cache.json`, `track_cache.json`, `audit_log.*`, exports such as `songs_20260101_120000.csv`, `snapshots/` |
+| Cache | `~/.cache/applemusic-mcp` | `APPLEMUSIC_CACHE_DIR` | `cache.json`, `track_cache.json`, `audit_log.*`, `exports/` with files such as `export_20260101_120000_1a2b3c4d.csv`, `snapshots/` |
 
 `APPLEMUSIC_MCP_HOME` moves all three at once. Set these variables before the first use.
 
