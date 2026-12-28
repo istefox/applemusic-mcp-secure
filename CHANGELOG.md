@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The documentation describes this fork only**: a read-only setup from a reviewed commit, with every command, option, variable, preference, action and parameter that exists, and no instruction for what is refused. The recommended level is now `api`, written in the client's config. Without a setting the level is still `music`.
+- **`config.example.json`** holds preferences only. The fields for a key are gone, because they were not read.
+- **`SKILL.md`** covers the read-only tools, and no longer explains how to change a library with AppleScript, a browser or Apple's web API.
+
+### Added
+
+- **`tests/test_documentation.py`** compares the guides, the examples and the skill with the program.
+
 ## [0.25.3] - 2026-12-28
 
 ### Added

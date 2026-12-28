@@ -1,6 +1,6 @@
 # Logging policy
 
-What the server writes about its own work, where, for how long, and how to remove it. Nothing described here leaves your computer.
+What the server writes about its own work, where, for how long, and how to remove it. The server sends none of it over the network. Your MCP client can save the error output, and receives the audit rows when `config` is asked for them, so its own rules and those of the assistant's provider apply there.
 
 | | Diagnostic log | Audit log |
 |---|---|---|
@@ -40,7 +40,7 @@ A failed request is logged with the operation, the UTC time, the duration and th
 
 ## Audit log
 
-Each line is one JSON object:
+Each line is one JSON object. This one is from an earlier version that could still write:
 
 ```json
 {"timestamp": "2026-06-15T12:00:00+00:00", "action": "add_to_playlist", "outcome": "ok", "details": {"playlist": "[hidden]", "playlist_id": "p.AbC123", "tracks": ["[hidden]", "catalog_id:1440857781"], "via": "api"}}

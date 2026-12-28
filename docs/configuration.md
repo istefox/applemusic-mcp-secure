@@ -6,9 +6,11 @@ This page describes this fork. It is read-only and has two routes: Music.app on 
 
 ## Permission level
 
+The recommended level is `api`, written in the client's config as in [local installation](local-install.md#4-set-up-your-client). `music` is the local alternative, and what you get when nothing is set.
+
 | `--level` | What it can reach |
 |---|---|
-| `music` (the default) | Music.app on this Mac. No network. |
+| `music` (without a setting) | Music.app on this Mac. No network. |
 | `api` | The same, plus Apple's public iTunes Search and, with a stored MusicKit key, the catalog of the official Apple Music API |
 
 - `serve --level` wins over the `APPLEMUSIC_LEVEL` variable. With neither, the level is `music`.
@@ -49,7 +51,7 @@ Your personal data online (recently played, recommendations, the library without
 
 "Off" for the public and official network means off until you choose `api`. Every other row that is off has no setting that turns it on.
 
-A read that needs a disabled route is refused before anything starts, and the answer names the capability and the reason. The server never tries another route that is also disabled. Tools with nothing to offer are left out of the list the assistant sees: `queue` always, `catalog` and `discover` at `music`, `playlist` and `playback` off the Mac. `library` stays there for the snapshots already saved.
+A read that needs a disabled route is refused before anything starts. The assistant gets the code `unavailable`, and the server's error output names the capability and the reason. The server never tries another route that is also disabled. Tools with nothing to offer are left out of the list the assistant sees: `queue` always, `catalog` and `discover` at `music`, `playlist` and `playback` off the Mac. `library` stays there for the snapshots already saved.
 
 `personal_station` is always refused. Apple serves it from a catalog address and needs the user token there, and this server never sends that token outside `/v1/me`. It makes no request without the token and looks for no other source.
 
@@ -60,7 +62,7 @@ The reasons behind these limits are in [ADR 0003](adr/0003-startup-access.md).
 The server needs one permission: **Automation → Music**, under System Settings → Privacy & Security. macOS asks for it at the first read of your library, not when the server starts. Answer the question yourself.
 
 - macOS gives the permission to the app that launches the server (your terminal, Claude Desktop, an editor). Other programs started by that app can share it.
-- If you refused it, reads say "Automation permission denied". Turn on Music for that app under Automation.
+- If you refused it, reads of Music.app answer `unavailable`. Turn on Music for that app under Automation.
 - **Accessibility**, **Automation → System Events** and **Automation → Safari** are not used. If you granted them only for an earlier version of this server, you can turn them off. Check first that nothing else launched by the same app needs them.
 
 ## Check what is on
@@ -69,18 +71,20 @@ The server needs one permission: **Automation → Music**, under System Settings
 applemusic-mcp-secure status
 ```
 
-It lists each route as enabled or disabled with the reason, the credentials found on disk, and the permissions needed. It contacts neither Music nor Apple, and asks for nothing. macOS permissions are shown as "state unknown", because finding out could itself bring up a question.
+It lists each route as enabled or disabled with the reason, the credentials in the keychain at level `api`, and the permissions needed. It contacts neither Music nor Apple, and asks for nothing. macOS permissions are shown as "state unknown", because finding out could itself bring up a question.
 
 The command describes a server started from your terminal with the same settings. For the server your client runs, ask the assistant for `config(action="status")`.
 
 ## Network
 
-At `music` nothing is sent. At `api` the server only reads, only over HTTPS, and only from:
+At `music` the server sends nothing. At `api` the server only reads, only over HTTPS, and only from:
 
 - `itunes.apple.com/search`, with the search text, the storefront and a limit, and no credential;
 - `api.music.apple.com/v1/`, with the developer token. Addresses under `/v1/me`, which hold personal data, are refused.
 
-Redirects are refused. Proxy settings and saved logins from the environment are ignored, so on a network that requires a proxy `api` does not work. This covers the server's own requests, not those of Music.app or of the tool that installs the package.
+Redirects are refused. Proxy settings and saved logins from the environment are ignored, so on a network that requires a proxy `api` does not work. This covers the server's own requests, not those of Music.app or of the installer's `stage` step.
+
+What the server reads goes to your MCP client as answers. The client passes them to the assistant's provider, whose own terms say what it keeps. At both levels that can include the names of your playlists and songs.
 
 ## Files
 
@@ -99,11 +103,88 @@ Redirects are refused. Proxy settings and saved logins from the environment are 
 
 ## Settings
 
-**Config file:** Claude Desktop uses `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows). Cursor, Cline, and Windsurf use the same `mcpServers` shape, see your client's docs.
+**Config file:** Claude Desktop uses `~/Library/Application Support/Claude/claude_desktop_config.json`. Cursor, Cline, and Windsurf use the same `mcpServers` shape, see your client's docs.
 
-**`mode` preference:** `auto` (default) or `native` (Music.app). It picks between routes that are on, and never turns one on. A saved `api`, `safari`, `chrome` or `web` is ignored, and `config(action="info")` says so. In this fork the assistant can't change preferences: edit `config.json` in the config folder.
+**`mode` preference:** `auto` (default) or `native` (Music.app). It picks between routes that are on, and never turns one on. A saved `api`, `safari`, `chrome` or `web` is ignored, and `config(action="info")` says so. The assistant can't change preferences.
 
-**Installation:** see [local installation](local-install.md). In the commands on this page, `applemusic-mcp-secure` stands for the full path of the launcher. For development, `uv sync` and `uv run python -m applemusic_mcp` start the source; there `status` says that the commit is unknown, and no credential can be stored.
+**Installation:** see [local installation](local-install.md). In the commands on this page, `applemusic-mcp-secure` stands for the full path of the launcher.
+
+## Preferences
+
+Preferences are optional. They are in `config.json`, in the config folder. Start the server or run `status` once before you create that file: the program makes that folder itself, and refuses one that you made. Then copy [`config.example.json`](../config.example.json) there as `config.json` and change what you need. The file holds preferences only, never a credential.
+
+| Preference | Default | Status |
+|---|---|---|
+| `mode` | `"auto"` | `auto` or `native`, see above |
+| `storefront` | `"us"` | Country of the catalog, for example `it` |
+| `fetch_explicit` | `false` | `true` looks up which songs are explicit |
+| `clean_only` | `false` | `true` leaves explicit songs out of searches |
+| `auto_add` | `false` | No effect here: it belongs to adding songs, which is refused |
+| `auto_search` | `false` | Old name of `auto_add`. No effect either |
+
+## Command line
+
+These are the commands of the launcher. `-h` or `--help` works on each one. Without a command the launcher prints its help.
+
+| Command | Argument or option | Use |
+|---|---|---|
+| `serve` | `--level` | Starts the server at level `music` or `api`. Your client runs this |
+| `serve` | `--allow-ui` | Refused: the server doesn't start |
+| `import-key` | `path` | The `.p8` file, or `-` to read the key from standard input |
+| `import-key` | `--team-id`, `--key-id` | The two IDs of the key. Without them the command asks. With `-` both are needed |
+| `login`, `signin` | `--dev`, `--safari`, `--chrome`, `--port` | The command isn't available in this version, and refuses its old options too |
+| `logout` | none | Deletes the Music User Token, keeps the private key |
+| `status` | none | Shows [what is on](#check-what-is-on) |
+| `reset` | `--all`, `--force` | Deletes the credentials and `config.json`. With both options, [everything](#deleting-local-data) |
+| `migrate-legacy` | `--apply` | Shows [credentials of an earlier version](#credentials-left-by-an-earlier-version). With the option it asks about removing each one |
+
+For example:
+
+```bash
+applemusic-mcp-secure serve --level api
+APPLEMUSIC_LEVEL=api applemusic-mcp-secure status
+```
+
+## Installer script
+
+`scripts/install_local.py` is run from a clone of the fork, always as `python3 -I`. The steps are in [local installation](local-install.md).
+
+| Command | Argument or option | Use |
+|---|---|---|
+| `stage`, `build` | `--commit` | Full hash of the reviewed commit |
+| `stage`, `build` | `--output` | Folder for the downloads of `stage`, or for the archive of `build` |
+| `install`, `update` | `--commit` | Full hash of the reviewed commit |
+| `install`, `update` | `--input` | The folder filled by `stage` |
+| `install`, `update` | `--offline` | Required: confirms that nothing is downloaded |
+| `install`, `update`, `verify` | `--root` | Another place for the installation. It is for tests: leave it out |
+| `verify` | `--commit` | Full hash of the commit that should be installed |
+| `verify` | `--archive` | Checks an archive made by `build` instead of the installation |
+
+## Environment variables
+
+The recommended setup needs none of them. Don't put a credential in a variable.
+
+"Setting" can be used. "Refused" stops something on purpose. "No effect" is left from routes that this fork has turned off. "Diagnostic" and "Internal" are listed so that you know the name if you meet it, not to be set.
+
+| Variable | Status | Effect |
+|---|---|---|
+| `APPLEMUSIC_LEVEL` | Setting | The level, when `serve` has no `--level`. `status` uses it too |
+| `APPLEMUSIC_MCP_HOME` | Setting | Moves the three [folders](#files) together |
+| `APPLEMUSIC_CONFIG_DIR` | Setting | Moves the config folder |
+| `APPLEMUSIC_CACHE_DIR` | Setting | Moves the cache folder |
+| `APPLEMUSIC_DATA_DIR` | Setting | Moves the data folder |
+| `APPLEMUSIC_AUDIT_NAMES` | Setting | Shows names in the [activity log](logging-policy.md#audit-log). Off by default |
+| `APPLEMUSIC_ALLOW_UI` | Refused | Stops the start, unless it is empty or says `0`, `false`, `no` or `off` |
+| `APPLEMUSIC_USER_TOKEN` | No effect | Ignored, with a notice at startup. Remove it |
+| `APPLEMUSIC_BROWSER_NO_SANDBOX` | No effect | Chrome is never started |
+| `APPLEMUSIC_FORCE_BROWSER_PLAYBACK` | No effect | Playback in a browser is disabled |
+| `APPLEMUSIC_FORCE_API_MODE` | Diagnostic | For development. It turns no route on. Leave it unset |
+| `APPLEMUSIC_FORCE_TOKENLESS` | Diagnostic | For development. It concerns only changes, which are refused here. Leave it unset |
+| `APPLEMUSIC_MCP_INSTALL_LOCK_FD` | Internal | Set by the installer for its own second step |
+| `USER`, `USERNAME` | From the system | Your user name, so that it can be removed from logs |
+| `XDG_CONFIG_HOME` | From the system | Where a `python_keyring/keyringrc.cfg` file is looked for. If that file chooses another keychain, credentials are refused |
+| `PYTHON_KEYRING_BACKEND`, `KEYCHAIN_PATH`, `KEYRING_PROPERTY_*` | Refused | They could move credentials elsewhere. While one is set, the keychain is not used |
+| `SSLKEYLOGFILE` | Refused | It could record encrypted traffic. While it is set, the keychain is not used |
 
 ## Deleting local data
 
