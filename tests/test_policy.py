@@ -940,6 +940,8 @@ def test_settings_report_offers_no_change(
     _set_level(monkeypatch, level, ui)
     sign_in()
     keychain.calls.clear()
+    # The folders are in the home folder, as for a user, wherever pytest puts its own.
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(server.paths, "cache_dir", lambda: tmp_path)
     server.format_output([{"name": "a"}], "none", "csv")  # there is something to clear
     (export,) = (path.name for path in (tmp_path / "exports").iterdir())
