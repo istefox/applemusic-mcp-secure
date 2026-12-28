@@ -105,7 +105,7 @@ def test_credentials_and_user_paths_are_replaced_whole(text, gone, kept):
     "text",
     [
         "amp-api add_tracks: HTTP 500 at 2026-01-01T00:00:00+00:00 after 12 ms, Apple code 50001",
-        "Not signed in to Apple Music — run `applemusic-mcp login`.",
+        "Not signed in to Apple Music — run `applemusic-mcp-secure login`.",
         "https://music.apple.com/us/album/kind-of-blue/268443092?i=268443097",
         "Failed to load cache: Expecting value: line 1 column 1 (char 0)",
         "library song i.abc123XYZ, playlist p.AbCdEf123",

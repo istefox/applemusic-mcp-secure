@@ -2851,7 +2851,8 @@ end tell"""
     return _SEARCH_FIELD_SIDEBAR
 
 
-_GITHUB_ISSUES = "https://github.com/epheterson/applemusic-mcp/issues"
+# This fork takes no bug reports, so the way forward is a newer reviewed commit.
+_PROJECT_PAGE = "https://github.com/istefox/applemusic-mcp-secure"
 
 
 def _classify_as_error(error_text: str) -> str:
@@ -2870,13 +2871,12 @@ def _classify_as_error(error_text: str) -> str:
     if "-1728" in error_text:
         return (
             f"Music.app UI element not found — the layout may have changed after a macOS "
-            f"update. Please file a bug at {_GITHUB_ISSUES} with your macOS version and "
-            f"Music.app version."
+            f"update. Look for a newer version of this server at {_PROJECT_PAGE}."
         )
     snippet = error_text.strip()[:100]
     return (
         f"Unexpected UI automation error: {snippet}. "
-        f"If this persists, please file a bug at {_GITHUB_ISSUES}."
+        f"If this persists, look for a newer version of this server at {_PROJECT_PAGE}."
     )
 
 

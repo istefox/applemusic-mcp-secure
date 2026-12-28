@@ -236,7 +236,7 @@ def test_queue_surfaces_browser_error(monkeypatch):
     monkeypatch.setattr(
         browser,
         "queue_list",
-        lambda: (False, "Not signed in to Apple Music — run `applemusic-mcp signin`."),
+        lambda: (False, "Not signed in to Apple Music — run `applemusic-mcp-secure signin`."),
     )
     out = server.queue(action="list", engine="chrome")
     assert out.startswith("Error:") and "signin" in out

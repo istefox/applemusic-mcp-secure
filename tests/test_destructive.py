@@ -137,6 +137,7 @@ BY_STATE = {
     (server, "_save_diff"),
     (server, "_library_snapshot_new"),
     (credential_store.CredentialStore, "delete"),
+    (credential_store.CredentialStore, "remove_exact"),
     (browser, "clear_session"),
 }
 DISPATCHERS = {(server, "playlist"), (server, "library"), (server, "config")}
@@ -773,7 +774,7 @@ print(server._registered_tools["playlist"][0](action="delete", name="x"))
     ids=str,
 )
 def test_isolation_no_environment_opens_it(tmp_path: Path, extra: dict[str, str]) -> None:
-    config = tmp_path / ".config" / "applemusic-mcp"
+    config = tmp_path / ".config" / "applemusic-mcp-secure"
     config.mkdir(parents=True)
     wishes = {"mode": "write", "allow_destructive": True, "read_only": False}
     (config / "config.json").write_text(json.dumps({"preferences": wishes, **wishes}))

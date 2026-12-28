@@ -316,7 +316,7 @@ def test_missing_is_not_reported_when_the_default_keychain_changed(keychain):
 def test_missing_item(keychain):
     keychain.fail["get"] = [None, NOT_FOUND]
     for _ in range(2):
-        with pytest.raises(cs.CredentialMissing, match="applemusic-mcp login"):
+        with pytest.raises(cs.CredentialMissing, match="applemusic-mcp-secure login"):
             keychain.store().read(cs.USER_TOKEN)
 
 
@@ -924,3 +924,28 @@ def test_a_normal_run_cannot_reach_the_real_keychain(keychain):
     ):
         with pytest.raises(pytest.fail.Exception, match="Blocked the real macOS keychain"):
             real()
+
+
+# --- readiness without an item ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "unlocked,login,error",
+    [
+        (True, True, None),
+        (False, True, cs.StoreLocked),
+        (None, True, cs.StoreStateUnknown),
+        (True, False, cs.StoreStateUnknown),
+        (True, None, cs.StoreStateUnknown),
+    ],
+)
+def test_readiness_is_checked_without_touching_an_item(with_old, unlocked, login, error):
+    store = with_old.store()
+    with_old.is_unlocked, with_old.is_login = unlocked, login
+    before = dict(with_old.items)
+    if error is None:
+        assert store.check_ready() is None
+    else:
+        with pytest.raises(error):
+            store.check_ready()
+    assert with_old.calls == [] and with_old.items == before

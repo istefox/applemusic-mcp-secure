@@ -1,4 +1,4 @@
-"""``applemusic-mcp reset --all``: delete every state directory of this application.
+"""``applemusic-mcp-secure reset --all``: delete every state directory of this application.
 
 Command line only. The directories can be anywhere, because environment variables
 move them, so a wrong value could point at somebody's documents. Therefore:
@@ -120,6 +120,10 @@ def snapshot() -> list[tuple[str, Path]]:
             raise UnsafeTarget(f"{path} is not an absolute path")
         if ".." in path.parts:
             raise UnsafeTarget(f"{path} contains '..'")
+        if paths.is_upstream(path):
+            raise UnsafeTarget(
+                f"{path} is a default directory of the original project; choose another"
+            )
     return wanted
 
 

@@ -535,7 +535,7 @@ SAMPLE_SNAPSHOT = {
 class TestGetSnapshotDir:
     def test_returns_directory(self, tmp_path, monkeypatch):
         """_get_snapshot_dir creates and returns the directory."""
-        target = tmp_path / "cache" / "applemusic-mcp" / "snapshots"
+        target = tmp_path / "cache" / "applemusic-mcp-secure" / "snapshots"
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         result = server._get_snapshot_dir()
         assert result.exists()
@@ -1132,7 +1132,7 @@ class TestConfigInfoCacheSizes:
 class TestAuthStatusMissingBranch:
     def test_nothing_set_up(self, keychain):
         out = server._config_auth_status()
-        assert "import-key" in out and "applemusic-mcp login" in out
+        assert "import-key" in out and "applemusic-mcp-secure login" in out
         assert "API Connection" not in out
 
 

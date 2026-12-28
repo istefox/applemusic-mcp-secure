@@ -377,7 +377,7 @@ def test_web_sort_needs_the_web_sign_in(web, monkeypatch):
     web()
     monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
     out = server._playlist_sort("Mix")
-    assert out.startswith("Error") and "applemusic-mcp login" in out
+    assert out.startswith("Error") and "applemusic-mcp-secure login" in out
 
 
 def test_web_order_check_waits_for_a_lagging_read(web, monkeypatch):

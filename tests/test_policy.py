@@ -387,7 +387,7 @@ def test_refusals_name_the_pair_and_no_way_around(tool: str, arguments: dict[str
         assert text == destructive.MESSAGE  # fixed: it repeats nothing of the call
     else:
         assert tool in text
-    for hint in ("--", "applemusic-mcp", "APPLEMUSIC", "config.json", "set-pref ", "login"):
+    for hint in ("--", "applemusic-mcp-secure", "APPLEMUSIC", "config.json", "set-pref ", "login"):
         if hint == "login" and arguments["action"] == "login":
             continue
         assert hint not in text
@@ -905,7 +905,7 @@ def test_the_full_report_checks_the_sign_in(
     answer = server.config(action="auth-status")
     assert verdict in answer
     if not tokens or session == "expired":
-        assert "`applemusic-mcp login`" in answer
+        assert "`applemusic-mcp-secure login`" in answer
 
 
 @pytest.mark.parametrize("tokens", [False, True])
@@ -1192,7 +1192,7 @@ def test_refused_calls_over_stdio(
 ) -> None:
     url, connections = proxy
     home = tmp_path / "home"
-    saved = home / ".config" / "applemusic-mcp" / "config.json"
+    saved = home / ".config" / "applemusic-mcp-secure" / "config.json"
     saved.parent.mkdir(parents=True)
     saved.write_text(json.dumps({"preferences": {"auto_add": True}}))
     before = saved.read_text()
@@ -1304,7 +1304,7 @@ def test_reports_over_stdio_offer_no_change(
     tmp_path: Path, proxy: tuple[str, list[bytes]], old_files: bool
 ) -> None:
     home = tmp_path / "home"
-    saved = home / ".config" / "applemusic-mcp"
+    saved = home / ".config" / "applemusic-mcp-secure"
     saved.mkdir(parents=True)
     (saved / "config.json").write_text(json.dumps({"preferences": {"auto_add": True}}))
     if old_files:  # tokens of an earlier version: they are not read any more

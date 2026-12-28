@@ -54,9 +54,9 @@ _LOCK_POLL = 0.05
 
 _LABELS = {PRIVATE_KEY: "MusicKit private key", USER_TOKEN: "Music User Token"}
 _HOW_TO_ADD = {
-    PRIVATE_KEY: "Import it with `applemusic-mcp import-key`.",
+    PRIVATE_KEY: "Import it with `applemusic-mcp-secure import-key`.",
     # To change together with sign_in.AVAILABLE.
-    USER_TOKEN: "Signing in (`applemusic-mcp login`) is not available in this version yet.",
+    USER_TOKEN: "Signing in (`applemusic-mcp-secure login`) is not available in this version yet.",
 }
 
 
@@ -668,6 +668,75 @@ class CredentialStore:
         ).to_json()
         with _one_change_at_a_time():  # the way back belongs to the same turn
             self._replace(kind, new)
+
+    # -- moving the items to another Python (only _handover, during an update) --
+    #
+    # macOS ties an item to the Python that saved it, so an update to another Python has
+    # to delete each item with the old one and save it with the new one. ``read`` and
+    # ``save`` do not fit: they refuse an expired item and write a new creation time.
+
+    def check_ready(self) -> None:
+        """Raise a StoreError unless items can be read and changed right now."""
+        self._require_ready()
+
+    def take_all(self) -> dict[str, str]:
+        """Return the stored document of every item, by kind, also when it has expired.
+
+        Raises:
+            CredentialInvalid: A document is damaged, so it is not worth moving.
+            StoreLocked, StoreStateUnknown, StoreAccessDenied: See the class docs.
+        """
+        self._require_ready()
+        found = {}
+        for kind in KINDS:
+            raw = self._find(kind)
+            if raw is not None:
+                self.check_document(kind, raw)
+                found[kind] = raw
+        # "Not found" is also the answer when the keychain went away meanwhile.
+        self._require_ready()
+        return found
+
+    @staticmethod
+    def check_document(kind: str, raw: str) -> None:
+        """Raise ``CredentialInvalid`` unless ``raw`` is a valid document of this kind."""
+        credential = _parse(kind, raw)
+        if kind == USER_TOKEN:
+            register_secret(credential.value)
+
+    def holds(self, kind: str, raw: Optional[str]) -> bool:
+        """Whether the item is exactly this document, or missing for None."""
+        self._require_ready()
+        same = self._find(kind) == raw
+        self._require_ready()
+        return same
+
+    def remove_exact(self, kind: str, raw: str) -> None:
+        """Delete an item, only if it still is this document.
+
+        Raises:
+            StoreChangeBlocked: It is another document, or another change is running.
+            StoreError: As for ``delete``.
+        """
+        if policy.in_read_only_call():
+            destructive.deny()
+        with _one_change_at_a_time():
+            if not self.holds(kind, raw):
+                raise _change_blocked(f"The {_LABELS[kind]} changed meanwhile.")
+            self._remove(kind)
+
+    def add_exact(self, kind: str, raw: str) -> None:
+        """Save this document into an empty slot. An existing item is never replaced.
+
+        Raises:
+            StoreChangeBlocked: There is an item, or another change is running.
+            StoreError: The save failed. What it left, if anything, is this document.
+        """
+        self.check_document(kind, raw)
+        with _one_change_at_a_time():
+            if not self.holds(kind, None):
+                raise _change_blocked(f"There already is a {_LABELS[kind]}.")
+            self._add(kind, raw)
 
     # -- steps --
 

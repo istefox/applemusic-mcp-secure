@@ -437,7 +437,7 @@ def test_tool_calls_over_stdio_share_the_developer_token_of_the_server(tmp_path)
 @pytest.mark.parametrize("command", ["status", "login", "logout", "reset"])
 def test_an_unexpected_command_error_is_redacted(command, stored, token, monkeypatch, capsys):
     monkeypatch.setattr(cli, f"cmd_{command}", _breaks)
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", command])
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", command])
     with pytest.raises(SystemExit) as stopped:
         cli.main()
     shown = capsys.readouterr()
@@ -454,7 +454,7 @@ def test_an_interrupted_command_shows_no_earlier_error(stored, token, monkeypatc
             raise KeyboardInterrupt
 
     monkeypatch.setattr(cli, "cmd_status", interrupted)
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "status"])
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", "status"])
     with pytest.raises(SystemExit) as stopped:
         cli.main()
     assert stopped.value.code == 130 and capsys.readouterr().err == "Stopped.\n"
@@ -468,7 +468,7 @@ def test_an_error_of_the_sign_in_is_redacted(kind, stored, token, monkeypatch, c
 
     monkeypatch.setattr(sign_in, "AVAILABLE", True)
     monkeypatch.setattr(sign_in, "run", broken)
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "login"])
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", "login"])
     with pytest.raises(SystemExit) as stopped:
         cli.main()
     shown = capsys.readouterr()
@@ -569,7 +569,7 @@ def test_the_running_server_reuses_renews_and_drops_it(stored, unbound, network,
 
 def test_each_command_has_its_own_developer_token(stored, unbound, monkeypatch):
     made = []
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "status"])
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", "status"])
     monkeypatch.setattr(
         cli, "cmd_status", lambda args: made.extend(auth.get_developer_token() for _ in "ab") or 0
     )
@@ -628,7 +628,7 @@ def test_serving_is_not_one_operation():
 def test_serve_is_started_outside_an_operation(monkeypatch):
     seen = []
     monkeypatch.setattr(cli, "cmd_serve", lambda a: seen.append(redaction._operation_secrets.get()))
-    monkeypatch.setattr(sys, "argv", ["applemusic-mcp", "serve"])
+    monkeypatch.setattr(sys, "argv", ["applemusic-mcp-secure", "serve"])
     cli.main()
     assert seen == [None]
 

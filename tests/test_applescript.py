@@ -1261,13 +1261,13 @@ class TestClassifyAsError:
 
         msg = asc._classify_as_error("Can't get window 1. (-1728)")
         assert "element not found" in msg.lower() or "layout" in msg.lower()
-        assert asc._GITHUB_ISSUES in msg
+        assert asc._PROJECT_PAGE in msg
 
-    def test_unknown_error_includes_issue_link(self):
+    def test_unknown_error_includes_project_link(self):
         import applemusic_mcp.applescript as asc
 
         msg = asc._classify_as_error("something totally unexpected")
-        assert asc._GITHUB_ISSUES in msg
+        assert asc._PROJECT_PAGE in msg
 
     def test_unknown_error_truncates_long_text(self):
         import applemusic_mcp.applescript as asc

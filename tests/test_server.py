@@ -556,7 +556,7 @@ class TestAuthTool:
 
     def test_status_not_signed_in(self, mock_config_dir):
         out = server.config(action="status")
-        assert "applemusic-mcp login" in out and "import-key" in out
+        assert "applemusic-mcp-secure login" in out and "import-key" in out
 
     @pytest.mark.parametrize(
         "action,answer",
@@ -592,7 +592,7 @@ class TestAuthTool:
     def test_sign_in_behind_the_policy_names_the_command(self, action, signed_in):
         """The function itself, which the policy does not let a client reach."""
         signed_in.calls.clear()
-        assert "`applemusic-mcp login`" in server.config(action=action)
+        assert "`applemusic-mcp-secure login`" in server.config(action=action)
         assert signed_in.calls == []
 
     def test_unknown_action(self):
@@ -3743,7 +3743,7 @@ class TestLibrarySearchSurfacesAppleScriptError:
 
         # API path raises the legacy token error
         def fake_get_headers():
-            raise FileNotFoundError("Developer token not found. Run: applemusic-mcp login --dev")
+            raise FileNotFoundError("Developer token not found. Run: applemusic-mcp-secure login --dev")
 
         monkeypatch.setattr(server, "get_headers", fake_get_headers)
         # The account's library is a second source only where its data can be read.
@@ -3938,7 +3938,7 @@ class TestPlaylistCreateNoTokenLeakOnAsFailure:
         # Token deliberately not configured — if cascade leaks, this is
         # the error the user would see.
         def raise_no_token():
-            raise FileNotFoundError("Developer token not found. Run: applemusic-mcp login --dev")
+            raise FileNotFoundError("Developer token not found. Run: applemusic-mcp-secure login --dev")
 
         monkeypatch.setattr(server, "get_headers", raise_no_token)
 
@@ -4081,7 +4081,7 @@ class TestLibraryBrowseNoTokenLeakOnAsFailure:
 
         # Token NOT configured. If cascade leaks, this is what the user sees.
         def raise_no_token():
-            raise FileNotFoundError("Developer token not found. Run: applemusic-mcp login --dev")
+            raise FileNotFoundError("Developer token not found. Run: applemusic-mcp-secure login --dev")
 
         monkeypatch.setattr(server, "get_headers", raise_no_token)
 
@@ -5749,8 +5749,8 @@ class TestLibrarySearchEmptyDoesNotLeakToken:
         assert "No songs found" in result
         # The leak-error must NOT appear
         assert "Developer token not found" not in result
-        assert "applemusic-mcp login --dev" not in result
-        assert "applemusic-mcp login --dev" not in result
+        assert "applemusic-mcp-secure login --dev" not in result
+        assert "applemusic-mcp-secure login --dev" not in result
 
     def test_tokenful_macos_empty_as_still_cascades_for_cloud_check(
         self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch

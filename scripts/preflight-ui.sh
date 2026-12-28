@@ -21,7 +21,7 @@ cd "$(dirname "$0")/.."
 PY="${PYTHON:-python3}"
 
 echo "──────────────────────────────────────────────────────────"
-echo " applemusic-mcp · native UI-automation gate"
+echo " applemusic-mcp-secure · native UI-automation gate"
 echo "──────────────────────────────────────────────────────────"
 echo " Music plays MUTED (volume forced to 0) and is paused after each test."
 echo

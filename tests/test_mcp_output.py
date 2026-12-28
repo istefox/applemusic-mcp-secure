@@ -308,7 +308,7 @@ _BASELINE_FILE, _OLDER, _NEWER = "20250101_000000", "20250102_000000", "20250103
 
 def _seed(home: Path) -> None:
     """Write the files that the local reads look at."""
-    cache = home / ".cache" / "applemusic-mcp"
+    cache = home / ".cache" / "applemusic-mcp-secure"
     snapshots = cache / "snapshots"
     snapshots.mkdir(parents=True, mode=0o700, exist_ok=True)
     empty: dict[str, Any] = {"tracks": {}, "albums": {}, "name_index": {}}
@@ -769,7 +769,7 @@ def twin(
         _store(home, tier)
         _seed(home)
         # conftest gives every test another audit log; this is the one of the server.
-        log = home / ".cache" / "applemusic-mcp" / "audit_log.jsonl"
+        log = home / ".cache" / "applemusic-mcp-secure" / "audit_log.jsonl"
         monkeypatch.setattr(audit_log, "get_audit_log_path", lambda: log)
         production_level(level)
         monkeypatch.setattr(processes.subprocess, "run", source.run)
@@ -874,7 +874,7 @@ def _serve_twin() -> None:
     processes.subprocess.run = source.run  # type: ignore[assignment]
     server.APPLESCRIPT_AVAILABLE = music_app
     asc.is_available = lambda: music_app
-    sys.argv = ["applemusic-mcp", "serve", "--level", level]
+    sys.argv = ["applemusic-mcp-secure", "serve", "--level", level]
     cli.main()
 
 
@@ -1410,7 +1410,7 @@ def test_a_session_gets_only_envelopes_and_no_resources(tmp_path: Path) -> None:
 
     root = Path(os.path.realpath(tmp_path))
     home = root / "server-home"
-    exports = home / ".cache" / "applemusic-mcp" / "exports"
+    exports = home / ".cache" / "applemusic-mcp-secure" / "exports"
     exports.mkdir(parents=True, mode=0o700)
     name = "export_20250101_120000_0123abcd.csv"
     (exports / name).write_text(f"name\n{UPSTREAM_DETAIL}\n")

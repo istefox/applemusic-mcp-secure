@@ -1,6 +1,6 @@
 ---
 name: apple-music
-version: 0.25.1
+version: 0.25.2
 description: Apple Music integration — AppleScript (local Music.app) and the Apple Music API / web player (cross-platform library, playlists, playback, and queue)
 ---
 
@@ -20,7 +20,7 @@ Invoke when users ask to:
 
 ## Permission Levels (MCP server)
 
-The applemusic-mcp server runs at a level the user picks in their MCP client config: `music` (the default: Music.app only, no network) or `api` (+ Apple's public search and official catalog). `web` and `full` are old names for `api`. Safari, Chrome and Accessibility clicks are disabled, and no setting turns them on. The server is read-only: it lists, searches and shows, and refuses every change.
+The applemusic-mcp-secure server runs at a level the user picks in their MCP client config: `music` (the default: Music.app only, no network) or `api` (+ Apple's public search and official catalog). `web` and `full` are old names for `api`. Safari, Chrome and Accessibility clicks are disabled, and no setting turns them on. The server is read-only: it lists, searches and shows, and refuses every change.
 
 If the server refuses something, tell the user which capability it named and why. Don't suggest a setting to get around it. Don't work around the refusal with `osascript`, a browser, or anything in this guide: the user chose that limit.
 
@@ -491,7 +491,7 @@ If `library(action='search')` returns "No songs found in library", the song isn'
 
 ## Compound flows (no API)
 
-These recipes are for scripting Music.app directly, without the applemusic-mcp server. With the server, use its tools: it no longer adds songs through the Music.app UI (removed in 0.15.0), and its level setting is the user's limit, not something to route around. Recipes for replicating applemusic-mcp's catalog features without an API token. Gate each user request on "does this need catalog access?" — pure library and playback ops stay in AppleScript; only catalog lookups go through UI automation.
+These recipes are for scripting Music.app directly, without the applemusic-mcp-secure server. With the server, use its tools: it no longer adds songs through the Music.app UI (removed in 0.15.0), and its level setting is the user's limit, not something to route around. Recipes for replicating applemusic-mcp's catalog features without an API token. Gate each user request on "does this need catalog access?" — pure library and playback ops stay in AppleScript; only catalog lookups go through UI automation.
 
 ### Add a catalog song to the user's library
 
@@ -881,30 +881,11 @@ Dev tokens last 180 days max.
 
 ---
 
-# The Easy Way: applemusic-mcp
+# The Easy Way: an MCP server
 
-The [applemusic-mcp](https://github.com/epheterson/applemusic-mcp) MCP server handles all this complexity automatically: AppleScript escaping, token management, library-first workflow, ID conversions.
+The applemusic-mcp-secure MCP server handles this complexity automatically: AppleScript escaping, token management, ID conversions. It is read-only. Install it from reviewed source: https://github.com/istefox/applemusic-mcp-secure/blob/main/docs/local-install.md
 
-**Install:**
-```bash
-git clone https://github.com/epheterson/applemusic-mcp.git
-cd applemusic-mcp && python3 -m venv venv && source venv/bin/activate
-pip install -e .
-```
-
-**Configure Claude Desktop:**
-```json
-{
-  "mcpServers": {
-    "Apple Music": {
-      "command": "/path/to/applemusic-mcp/venv/bin/python",
-      "args": ["-m", "applemusic_mcp"]
-    }
-  }
-}
-```
-
-On macOS, most features work immediately. For catalog features or Windows/Linux, see the repo README.
+The original project, [applemusic-mcp](https://github.com/epheterson/applemusic-mcp), also makes the changes in this table:
 
 | Manual | applemusic-mcp |
 |--------|----------------|

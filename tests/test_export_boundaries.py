@@ -47,7 +47,7 @@ def test_an_export_goes_to_its_own_private_folder(
     home: Path, kind: str, full: bool  # noqa: F811
 ) -> None:
     out = server.format_output([dict(TRACK)], "none", kind, full)
-    folder = home / ".cache" / "applemusic-mcp" / "exports"
+    folder = home / ".cache" / "applemusic-mcp-secure" / "exports"
     (file,) = folder.iterdir()
     assert str(home) not in out and "exports://" not in out
     assert file.name in out and server._is_export_name(file.name)
@@ -160,7 +160,7 @@ def test_a_link_is_not_followed(folder: Path, tmp_path: Path) -> None:
 def test_a_linked_folder_is_refused(home: Path, tmp_path: Path) -> None:  # noqa: F811
     outside = tmp_path / "outside"
     outside.mkdir()
-    cache = home / ".cache" / "applemusic-mcp"
+    cache = home / ".cache" / "applemusic-mcp-secure"
     cache.mkdir(parents=True)
     (cache / "exports").symlink_to(outside)
     with pytest.raises(OSError):
@@ -169,7 +169,7 @@ def test_a_linked_folder_is_refused(home: Path, tmp_path: Path) -> None:  # noqa
 
 
 def test_reading_creates_nothing_and_old_exports_stay_put(home: Path) -> None:  # noqa: F811
-    cache = home / ".cache" / "applemusic-mcp"
+    cache = home / ".cache" / "applemusic-mcp-secure"
     cache.mkdir(parents=True)
     old = cache / f"{GOOD}.csv"
     old.write_text(f"{HEADER}\nprivate,,,,,,,\n")
