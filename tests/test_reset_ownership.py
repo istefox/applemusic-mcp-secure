@@ -279,23 +279,33 @@ def test_a_directory_that_was_there_is_never_marked(tmp_path: Path) -> None:
 
 def test_a_directory_of_the_upstream_project_is_never_proven(sandbox: Sandbox) -> None:
     """A variable can point here at what the original project owns, marker included."""
-    upstream = sandbox.home / ".cache" / "applemusic-mcp"
+    upstream = sandbox.home / "moved" / "music"
     paths.ensure_root(upstream, "cache")
     # The marker is right for this role and this very folder, but has the name that the
     # original project gives to its own.
     (upstream / paths.MARKER_NAME).rename(upstream / "applemusic-mcp-owner")
+    marker = json.loads((upstream / "applemusic-mcp-owner").read_text())
+    marker["application"] = "applemusic-mcp"
+    (upstream / "applemusic-mcp-owner").write_text(json.dumps(marker))
     (upstream / "track_cache.json").write_text("x")
+    # Its default place is refused by name, before any proof is looked for.
+    default = sandbox.home / ".cache" / "applemusic-mcp"
+    paths.ensure_root(default, "cache")
+    (default / "track_cache.json").write_text("x")
     sandbox.fill()
     sandbox.env["APPLEMUSIC_CACHE_DIR"] = str(upstream)
     before = _digest(sandbox.home)
     _assert_refused(sandbox.run(), NO_PROOF)
     assert _digest(sandbox.home) == before
+    sandbox.env["APPLEMUSIC_CACHE_DIR"] = str(default)
+    _assert_refused(sandbox.run(), UPSTREAM)
+    assert _digest(sandbox.home) == before
     # Without the variable, reset deletes the folders of this project and only those.
     del sandbox.env["APPLEMUSIC_CACHE_DIR"]
-    kept = _digest(upstream)
+    kept = _digest(upstream), _digest(default)
     code, _ = sandbox.run()
     assert code == 0 and not any(root.exists() for root in sandbox.roots)
-    assert _digest(upstream) == kept
+    assert (_digest(upstream), _digest(default)) == kept
 
 
 def test_a_marker_that_cannot_be_written_does_not_stop_the_application(
@@ -374,6 +384,7 @@ def _put(root: str, name: str) -> Callable[[Sandbox], None]:
 
 NO_PROOF = "no valid ownership marker"
 FOREIGN = "did not put there"
+UPSTREAM = "default directory of the original project"
 
 DAMAGE: list[tuple[str, Callable[[Sandbox], object], str]] = [
     ("no marker", lambda s: (s.cache / paths.MARKER_NAME).unlink(), NO_PROOF),
@@ -437,6 +448,9 @@ def test_one_bad_directory_stops_everything(
         ("APPLEMUSIC_CACHE_DIR", "{home}/Documents/thesis.txt", "not a directory"),
         ("APPLEMUSIC_CACHE_DIR", "{home}/.config/applemusic-mcp-secure", "the same one"),
         ("APPLEMUSIC_CACHE_DIR", "{home}/.applemusic-mcp-secure/chrome", "is inside"),
+        ("APPLEMUSIC_CACHE_DIR", "{home}/.config/applemusic-mcp", UPSTREAM),
+        ("APPLEMUSIC_CACHE_DIR", "{home}/.applemusic-mcp/chrome", UPSTREAM),
+        ("APPLEMUSIC_CONFIG_DIR", "{home}/.CONFIG/AppleMusic-MCP", UPSTREAM),
         ("APPLEMUSIC_CACHE_DIR", "{home}/.config", "is inside"),
         ("APPLEMUSIC_CACHE_DIR", "~nobody-7f3a/cache", ""),
     ],
@@ -617,7 +631,7 @@ def test_order_of_the_steps(sandbox: Sandbox) -> None:
     assert code == 0, output
     steps = _trace(output)
     assert steps[:5] == ["engine", *ITEMS]
-    assert steps[5] == "rmdir applemusic-mcp-secure" and steps[-1] == "rmdir applemusic-mcp-secure"
+    assert steps[5] == steps[-1] == "rmdir applemusic-mcp-secure"
     assert "clear_session" not in steps
     assert "ONLY copy" in output.split(PROMPT)[0]  # said before the question
     assert "To revoke" in output.split(PROMPT)[1]
@@ -720,7 +734,7 @@ def test_a_missing_or_closed_stream_is_no_terminal(stream: object) -> None:
 @pytest.fixture
 def here(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     """The sandbox for a reset that runs in this process."""
-    monkeypatch.setenv("APPLEMUSIC_MCP_HOME", str(sandbox.home))
+    monkeypatch.delenv("APPLEMUSIC_MCP_HOME")
     monkeypatch.setenv("HOME", str(sandbox.home))
     monkeypatch.setattr(cli, "_is_terminal", lambda stream: True)
     monkeypatch.setattr(browser._engine, "shutdown", lambda *a, **k: None)

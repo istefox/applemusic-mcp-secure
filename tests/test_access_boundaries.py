@@ -1882,3 +1882,11 @@ def test_ac7_a_default_server_asks_music_once_and_only_when_read(tmp_path: Path)
         assert "playlist" not in tools
         assert not log.exists()
     assert not network.exists()
+
+
+def test_the_command_for_old_files_is_no_route_for_a_client() -> None:
+    """It is on the command line only: no tool, no action, no resource names it."""
+    assert not [name for name in server._registered_tools if "legacy" in name]
+    source = Path(server.__file__).read_text(encoding="utf-8")
+    uses = [line.strip() for line in source.splitlines() if "legacy." in line]
+    assert uses == ["if legacy.may_have_residues():", "print(legacy.COMMAND, file=sys.stderr)"]

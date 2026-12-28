@@ -141,6 +141,7 @@ applemusic-mcp-secure logout                # remove the sign-in, keep the priva
 applemusic-mcp-secure status                # permission level, routes, credentials, macOS permissions needed
 applemusic-mcp-secure reset                 # delete every credential, the private key included, and config.json (asks first)
 applemusic-mcp-secure reset --all --force   # full uninstall: also the browser profile and the cache (asks first)
+applemusic-mcp-secure migrate-legacy        # show credentials left in files by an earlier version (--apply: remove, one by one)
 ```
 
 ## Good to know

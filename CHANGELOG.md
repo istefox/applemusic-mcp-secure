@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`applemusic-mcp-secure migrate-legacy`** shows the credentials that an earlier version left in files, without changing anything. With `--apply` it asks about each one and removes those you confirm. It needs a terminal. See [the documentation](docs/configuration.md#credentials-left-by-an-earlier-version).
+
+### Changed
+
+- **The variables that move the folders** can't point to the default folders of the original project any more, or to anything inside them. The server doesn't start, and `reset --all` deletes nothing.
+- **When the server starts**, it prints `applemusic-mcp-secure migrate-legacy` on stderr if files of an earlier version are there. It looks at names only.
+
 ## [0.25.2] - 2026-12-27
 
 The first version with this fork's own name. It is installed from reviewed source and published nowhere.

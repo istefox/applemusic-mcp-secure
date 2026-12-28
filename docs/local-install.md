@@ -109,7 +109,7 @@ To start over instead, [remove the installation](#remove-it) and install again.
 
 ## Folders of the original project
 
-This fork uses `~/.config/applemusic-mcp-secure`, `~/.cache/applemusic-mcp-secure` and `~/.applemusic-mcp-secure`. Those of the original project, or of an earlier version of this fork, end in `applemusic-mcp`. They are not read, moved or deleted. To keep your preferences, copy `config.json` by hand. If you don't use the original project any more, look inside the old folders and delete them yourself: they may contain tokens and a private key.
+This fork uses `~/.config/applemusic-mcp-secure`, `~/.cache/applemusic-mcp-secure` and `~/.applemusic-mcp-secure`. Those of the original project, or of an earlier version of this fork, end in `applemusic-mcp`. The server doesn't read, move or delete them. Only `applemusic-mcp-secure migrate-legacy`, which you start yourself, looks there for [credentials left by an earlier version](configuration.md#credentials-left-by-an-earlier-version) and removes those you confirm. Don't copy the old `config.json`: it may hold a token. To keep your preferences, set them again by hand in the `config.json` of the new folder. If you don't use the original project any more, look inside the old folders and delete them yourself: they may contain tokens and a private key.
 
 ## Remove it
 
