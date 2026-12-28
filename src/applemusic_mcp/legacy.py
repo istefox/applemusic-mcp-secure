@@ -33,7 +33,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, Optional
 
-from . import paths
+from . import access_list, paths
 
 try:
     import fcntl
@@ -114,6 +114,7 @@ UNSUPPORTED: Final = "it has a field that may be a credential and is not a known
 INEXACT: Final = "it holds numbers that can't be written back exactly as they are"
 NO_MARKER: Final = "this program can't prove that it made the folder"
 OPEN_TO_OTHERS: Final = "other users can write to the folder"
+ACCESS_LIST: Final = "an access list of macOS allows changes to it, or can't be read"
 IN_USE: Final = "the browser profile is open, or was not closed properly"
 LAYOUT: Final = "the browser profile is not laid out as expected"
 SEVERAL: Final = "there is more than one cookie file"
@@ -560,25 +561,37 @@ def inspect(places: Sequence[_Root]) -> Inventory:
     return Inventory(tuple(residues), tuple(problems))
 
 
-def _blocked(root: _Root, own: Sequence[int]) -> Optional[str]:
+def _blocked(root: _Root, opened: Sequence[int], below: int = 0) -> Optional[str]:
     """Why nothing can be removed from an open folder of ours, or None.
+
+    Whoever can write to a folder on the way can put another file in place of ours. The
+    bits of the folders above were checked when they were opened, their access lists are
+    checked here.
 
     Args:
         root: The folder that was asked for.
-        own: That folder and every one below it down to the file, open. Each counts:
-            whoever can write to one of them can put another file in place of ours.
+        opened: Every folder from ``/`` down to the one with the file, open.
+        below: How many of them are inside ``root``.
     """
+    own = opened[-1 - below :]
     if any(os.fstat(folder).st_mode & _OTHERS_WRITE for folder in own):
         return OPEN_TO_OTHERS
     if not root.fixed and not paths.has_valid_upstream_marker(own[0], root.role):
         return NO_MARKER
+    if any(access_list.allows_change(folder) for folder in opened):
+        return ACCESS_LIST
     return None
+
+
+def _file_blocked(fd: int) -> Optional[str]:
+    """Why an open file can't be removed, or None."""
+    return ACCESS_LIST if access_list.allows_change(fd) else None
 
 
 def _look_in_config(root: _Root, residues: list[Residue], problems: list[Problem]) -> None:
     with _walk(root.path) as opened:
         folder, way = opened[-1], _way(opened)
-        blocked = _blocked(root, opened[-1:])
+        blocked = _blocked(root, opened)
 
         def look(kind: str, name: str, read: Callable[[int], None]) -> None:
             try:
@@ -599,9 +612,8 @@ def _look_in_config(root: _Root, residues: list[Residue], problems: list[Problem
         ) -> None:
             place = f"{root.shown}/{name}" + (f", field {key}" if key else "")
             seen = _stamp(os.fstat(fd))
-            residues.append(
-                Residue(kind, place, blocked or why, root, (), name, way, seen, content, key)
-            )
+            reason = blocked or _file_blocked(fd) or why
+            residues.append(Residue(kind, place, reason, root, (), name, way, seen, content, key))
 
         for key, shape in _TOKENS.items():
             name = f"{key}.json"
@@ -648,7 +660,7 @@ def _look_in_data(root: _Root, residues: list[Residue], problems: list[Problem])
         with _walk(root.path, store) as opened, _file(_COOKIES, opened[-1]) as fd:
             place = "/".join((root.shown, *store, _COOKIES))
             seen, way = _stamp(os.fstat(fd)), _way(opened)
-            blocked = _blocked(root, opened[-1 - len(store) :])
+            blocked = _blocked(root, opened, len(store)) or _file_blocked(fd)
         residues.append(Residue(SESSION, place, blocked, root, store, _COOKIES, way, seen))
     except FileNotFoundError:
         problems.append(Problem(SESSION, f"{root.shown}/{_CHROME}", CHANGED))
@@ -785,7 +797,7 @@ def _compare(residue: Residue, opened: Sequence[int], fd: int) -> None:
     with _walk(root.path, residue._below) as again:
         if not _way(again) == _way(opened) == residue._way:
             raise Refused(CHANGED)
-        blocked = _blocked(root, again[-1 - len(residue._below) :])
+        blocked = _blocked(root, again, len(residue._below)) or _file_blocked(fd)
         if blocked:
             raise Refused(blocked)
         named = os.stat(residue._name, dir_fd=again[-1], follow_symlinks=False)

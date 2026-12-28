@@ -882,6 +882,145 @@ def test_ac4_a_profile_folder_of_another_user_is_not_touched(
     assert snapshot(home) == before
 
 
+# What is removed, with every folder on the way to it and itself, seen from the home folder.
+WITH_A_LIST = [
+    (name, "/".join(name.split("/")[:end]))
+    for name in (
+        ".config/applemusic-mcp/developer_token.json",
+        ".config/applemusic-mcp/config.json",
+        ".applemusic-mcp/chrome/Default/Cookies",
+        ".applemusic-mcp/chrome/Default/Network/Cookies",
+    )
+    for end in range(name.count("/") + 2)
+]
+
+
+def _give(home: Path, name: str) -> Path:
+    content = {"music_user_token": SECRET} if name.endswith("config.json") else SECRET
+    if name.endswith("developer_token.json"):
+        content = RECORDS["developer_token"]
+    return make(home / name, content)
+
+
+def _claim_a_list(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """Say that one file or folder has an access list that allows changes."""
+    from applemusic_mcp import access_list
+
+    inode = path.stat().st_ino
+    monkeypatch.setattr(access_list, "allows_change", lambda fd: bool(os.fstat(fd).st_ino == inode))
+
+
+@pytest.mark.parametrize("name,place", WITH_A_LIST)
+def test_ac4_an_access_list_that_allows_changes_stops_the_removal(
+    home: Path,
+    command: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    place: str,
+) -> None:
+    _give(home, name)
+    before = snapshot(home)
+    _claim_a_list(monkeypatch, home / place)
+    assert [item.blocked for item in look().residues] == [legacy.ACCESS_LIST]
+    code, output = command("--apply", answer="remove")
+    assert code == 1 and QUESTION not in output, output
+    assert snapshot(home) == before
+
+
+@pytest.mark.parametrize("name,place", WITH_A_LIST)
+def test_ac4_an_access_list_added_after_the_answer_stops_the_removal(
+    home: Path, monkeypatch: pytest.MonkeyPatch, name: str, place: str
+) -> None:
+    path, checks = _give(home, name), []
+    before = path.read_bytes()
+
+    def check() -> None:
+        checks.append(1)
+        if len(checks) == 2:
+            _claim_a_list(monkeypatch, home / place)
+
+    with pytest.raises(legacy.Refused, match=legacy.ACCESS_LIST):
+        legacy.remove([_residue(path.name)], check)
+    assert len(checks) == 2 and path.read_bytes() == before
+    assert [entry.name for entry in path.parent.iterdir()] == [path.name]
+
+
+on_macos = pytest.mark.skipif(sys.platform != "darwin", reason="these lists are only on macOS")
+
+
+@pytest.fixture
+def real_list(home: Path) -> Iterator[Callable[[Path, str], None]]:
+    """Put a real list on something below the home folder of the test, and take it away."""
+    changed: list[Path] = []
+
+    def give(path: Path, entry: str) -> None:
+        assert path == home or home in path.parents
+        subprocess.run(["/bin/chmod", "+a", entry, str(path)], check=True, timeout=10)
+        changed.append(path)
+
+    yield give
+    for path in changed:  # with "deny delete" the folder of the test would stay forever
+        if path.exists():
+            subprocess.run(["/bin/chmod", "-N", str(path)], check=True, timeout=10)
+
+
+def _real_lists(home: Path) -> str:
+    command = ["/bin/ls", "-leaR", str(home)]
+    return subprocess.run(command, check=True, capture_output=True, text=True, timeout=10).stdout
+
+
+@on_macos
+@pytest.mark.parametrize("name,place", WITH_A_LIST)
+def test_ac4_a_real_access_list_that_allows_changes_stops_the_removal(
+    home: Path,
+    command: Callable[..., Any],
+    real_list: Callable[[Path, str], None],
+    name: str,
+    place: str,
+) -> None:
+    _give(home, name)
+    target = home / place
+    real_list(target, f"everyone allow {'add_file,delete_child' if target.is_dir() else 'write'}")
+    before, lists = snapshot(home), _real_lists(home)
+    assert "everyone allow" in lists or target == home
+    code, output = command("--apply", answer="remove")
+    assert code == 1 and QUESTION not in output and "access list" in output, output
+    assert (snapshot(home), _real_lists(home)) == (before, lists)
+
+
+@on_macos
+@pytest.mark.parametrize("name,place", WITH_A_LIST)
+def test_ac4_a_real_access_list_added_after_the_answer_stops_the_removal(
+    home: Path, real_list: Callable[[Path, str], None], name: str, place: str
+) -> None:
+    path, target, checks = _give(home, name), home / place, []
+    before = path.read_bytes()
+
+    def check() -> None:
+        checks.append(1)
+        if len(checks) == 2:
+            real_list(target, f"everyone allow {'delete_child' if target.is_dir() else 'delete'}")
+
+    with pytest.raises(legacy.Refused, match=legacy.ACCESS_LIST):
+        legacy.remove([_residue(path.name)], check)
+    assert len(checks) == 2 and path.read_bytes() == before
+
+
+@on_macos
+@pytest.mark.parametrize("name", sorted({name for name, _ in WITH_A_LIST}))
+def test_ac4_a_real_access_list_that_only_denies_or_lets_read_is_no_reason(
+    home: Path, command: Callable[..., Any], real_list: Callable[[Path, str], None], name: str
+) -> None:
+    """macOS itself puts "everyone deny delete" on a home folder."""
+    path = _give(home, name)
+    real_list(home, "everyone deny delete")
+    real_list(path.parent, "everyone allow list,search,readattr,readextattr,readsecurity")
+    real_list(path, "everyone allow read,readattr")
+    code, output = command("--apply", answer="remove")
+    assert code == 0 and QUESTION in output, output
+    assert SECRET not in path.read_text() if path.name == "config.json" else not path.exists()
+
+
 @pytest.mark.parametrize("mode", [0o700, 0o755])
 @pytest.mark.parametrize("name", ["Default/Cookies", "Default/Network/Cookies"])
 def test_ac4_a_private_profile_is_cleaned(

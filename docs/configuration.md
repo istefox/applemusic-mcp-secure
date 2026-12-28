@@ -166,6 +166,7 @@ It never lists or removes a `.p8` key, never opens your own browser, and doesn't
 
 - a file whose content isn't what an earlier version wrote, or a field that may be a credential and isn't one of the three;
 - a link, a file with a second name, a file of another user, and a folder that others can write to;
+- a file, or a folder on the way to it, with a macOS access list (ACL) that allows changes, even if it names only you. To see it, run `ls -lde` on it;
 - a folder you moved that doesn't have the ownership file of an earlier version, `applemusic-mcp-owner`, or that has the one of this version too. Most earlier versions wrote no such file, so this is normal;
 - something that changed after it was shown.
 
