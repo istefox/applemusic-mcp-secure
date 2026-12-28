@@ -142,14 +142,19 @@ def _keeps_selector(char: str, kept: list[str]) -> bool:
     return unicodedata.category(kept[-1]) == "Lo" and not "\ufe0e" <= char <= "\ufe0f"
 
 
+_MAX_FLAG_TAGS = 6  # letters and digits between the black flag and the closing tag
+
+
 def _tag_run(text: str, start: int, kept: list[str]) -> int:
     """Length of a valid flag tag sequence at ``start``, or 0."""
     if not kept or kept[-1] != "\U0001f3f4":  # only the black flag takes tags
         return 0
     end = start
-    while end < len(text) and "\U000e0030" <= text[end] <= "\U000e007a":
+    # ``clean`` asks again at the next tag, so a longer run must not be read to its end.
+    last = min(len(text), start + _MAX_FLAG_TAGS)
+    while end < last and "\U000e0030" <= text[end] <= "\U000e007a":
         end += 1
-    if 3 <= end - start <= 6 and end < len(text) and text[end] == "\U000e007f":
+    if end - start >= 3 and end < len(text) and text[end] == "\U000e007f":
         return end + 1 - start
     return 0
 

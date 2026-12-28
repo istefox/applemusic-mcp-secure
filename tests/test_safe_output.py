@@ -288,3 +288,35 @@ def test_every_read_of_the_policy_has_a_shape() -> None:
         if rule.access is policy.Access.READ
     }
     assert set(safe_output.SHAPES) == reads
+
+
+@pytest.mark.parametrize("count", range(9))
+def test_a_flag_takes_three_to_six_tags(count: int) -> None:
+    tags = "\U000e0061" * count
+    run = safe_output._tag_run(f"{tags}\U000e007f", 0, ["\U0001f3f4"])
+    assert run == (count + 1 if 3 <= count <= 6 else 0)
+    assert safe_output._tag_run(tags, 0, ["\U0001f3f4"]) == 0  # never closed
+
+
+@pytest.mark.parametrize("closing", ["", "\U000e007f"])
+def test_the_work_on_a_long_tag_run_grows_with_its_length(
+    monkeypatch: pytest.MonkeyPatch, closing: str
+) -> None:
+    class Counted(str):
+        """Counts the characters that are read one at a time."""
+
+        reads = 0
+
+        def __getitem__(self, key: Any) -> str:
+            Counted.reads += 1
+            return super().__getitem__(key)
+
+    real = safe_output._tag_run
+    monkeypatch.setattr(
+        safe_output, "_tag_run", lambda text, start, kept: real(Counted(text), start, kept)
+    )
+    size = 500
+    text = clean("\U0001f3f4" + "\U000e0061" * size + closing + "x")
+    # The last six tags before the closing one are a sequence of their own.
+    assert text == "\U0001f3f4" + ("\U000e0061" * 6 + closing if closing else "") + "x"
+    assert size <= Counted.reads <= 8 * size  # reads to the end would be size**2 / 2
