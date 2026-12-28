@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from applemusic_mcp import safe_output
+from applemusic_mcp import redaction, safe_output
 from applemusic_mcp.safe_output import FIELD_LIMIT, Call, Typed, clean, clip, serialize
 
 SONGS = Call("library", "search", 25)
@@ -320,3 +320,79 @@ def test_the_work_on_a_long_tag_run_grows_with_its_length(
     # The last six tags before the closing one are a sequence of their own.
     assert text == "\U0001f3f4" + ("\U000e0061" * 6 + closing if closing else "") + "x"
     assert size <= Counted.reads <= 8 * size  # reads to the end would be size**2 / 2
+
+
+VALUE = "Sentinel/value+one/part=="
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        VALUE,
+        VALUE.replace("/", "\\/"),
+        VALUE.replace("/", "\\\\\\/"),
+        VALUE.replace("/", "%2F"),
+        "".join(f"%{ord(c):02x}" for c in VALUE),
+        VALUE.replace("v", "\u200bv"),
+    ],
+    ids=["plain", "slash", "slash-twice", "percent", "percent-all", "zero-width"],
+)
+def test_a_known_credential_goes_whole_before_paths_are_looked_for(written: str) -> None:
+    with redaction.operation():
+        redaction.register_secret(VALUE)
+        item = _serve({"name": f"Song {written} (Live)"})["data"]["items"][0]
+        assert item["name"] == f"Song {redaction.REDACTED} (Live)"
+        # The path still goes, and what is left is still cut.
+        item = _serve({"name": f"Song {written} /Users/someone/a b"})["data"]["items"][0]
+        assert item["name"] == f"Song {redaction.REDACTED} [path removed]"
+        item = _serve({"name": f"{written} " + "ab cd " * 60})["data"]["items"][0]
+        assert item["name"].startswith(f"{redaction.REDACTED} ab cd")
+        assert len(item["name"]) <= FIELD_LIMIT
+
+
+@pytest.mark.parametrize(
+    "start", ["~", "/", "/Users/", "/music/", "C:", "C:\\", "file:", "file:///"]
+)
+def test_a_path_that_holds_a_known_credential_still_goes(start: str) -> None:
+    with redaction.operation():
+        redaction.register_secret(VALUE)
+        item = _serve({"name": f"see {start}{VALUE}/some one"})["data"]["items"][0]
+    assert item["name"] == "see [path removed]"
+
+
+def test_a_field_that_cannot_be_checked_is_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: object) -> str:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(redaction, "_redact_known", fail)
+    assert _serve({"name": "Some title"})["data"]["items"][0]["name"] == redaction.REDACTED
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["The Password is Autumn2031", "Our secret was kindness", "Access Token is Sunrise"],
+)
+def test_a_title_is_not_read_as_a_message(title: str) -> None:
+    assert _serve({"name": title})["data"]["items"][0]["name"] == title
+    # The same words in an error do name a value.
+    assert redaction.REDACTED in redaction.safe_text(ValueError(title))
+    with redaction.operation():
+        redaction.register_secret(VALUE)
+        item = _serve({"name": f"{title} {VALUE}"})["data"]["items"][0]
+    assert item["name"] == f"{title} {redaction.REDACTED}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "access_token=SENTINEL",
+        "Password: SENTINEL",
+        "Authorization: Bearer SENTINEL",
+        "eyJSENTINEL.eyJb.c",
+        "http://me:SENTINEL@host/x",
+        "SENTINEL0" * 12,
+    ],
+    ids=["pair", "label", "header", "jwt", "userinfo", "opaque"],
+)
+def test_a_credential_with_its_own_syntax_goes_from_a_title(text: str) -> None:
+    assert "SENTINEL" not in json.dumps(_serve({"name": f"Song {text}"}))

@@ -251,6 +251,8 @@ _PATH_RE = re.compile(
       | (?<![\w/:.<]) / (?! / ) [^\s/]+ (?: [ ] [^\s/]+ ){0,4} / [^\s/]
       | (?<! \w ) [a-z] : [/\\] (?=\S)
       | (?<! \\ ) \\\\ [^\s\\]+ \\
+      # The start of a path whose next part held a credential, replaced before this check.
+      | (?: \bfile: | (?<! \w ) [a-z] : | (?<![\w/:.]) [~/] [\w.-]* ) \[REDACTED\]
     )"""
 )
 
@@ -441,8 +443,10 @@ def _text(value: Any) -> tuple[Optional[str], bool]:
     if not isinstance(value, str):
         raise OutputRefused("a text field holds another type")
     # Paths and credentials first, on the whole text: a cut could hide the start of one.
-    cleaned, held_path = without_paths(clean(value))
-    redacted = redaction.safe_text(cleaned)
+    # Known credentials come before paths, because a value can hold a slash of its own.
+    cleaned, held_path = without_paths(redaction.redact_registered(clean(value)))
+    # The field is known to hold a title or the like, not a message of this server.
+    redacted = redaction.safe_display(cleaned)
     shown, cut = clip(redacted)
     return shown or None, held_path or cut
 

@@ -75,6 +75,28 @@ CASES = {
     ),
     "pem-cut": ("-----BEGIN EC PRIVATE KEY-----\nSENTINEL", ["SENTINEL"], []),
     "userinfo": ("http://me:SENTINEL@proxy:80/x", ["SENTINEL", "me:"], ["proxy:80/x"]),
+    "named": ("the token is a1b2c3d4e5 now", ["a1b2c3d4e5"], ["the token is ", " now"]),
+    "named-quoted": ("rejected api key 'AbCdEfGhIj'", ["AbCdEfGhIj"], ["rejected api key '"]),
+    "named-letters": ("credential is abcdefghijk, so", ["abcdefghijk"], ["credential is ", ", so"]),
+    "named-digits": ("the password was 12345678.", ["12345678"], ["the password was "]),
+    "named-prose": ("the password is abcdefghijk", ["abcdefghijk"], ["the password is "]),
+    "named-capitals": ("TOKEN IS ABCDEFGHIJ", ["ABCDEFGHIJ"], ["TOKEN IS "]),
+    "named-specific": ("access token is abcdef, so", ["abcdef"], ["access token is ", ", so"]),
+    "named-equals": ("password equals abcdefg.", ["abcdefg"], ["password equals "]),
+    "named-colon": ("private key: abcdefghijk", ["abcdefghijk"], ["private key: "]),
+    "named-set": ("token is set to 'abcdefghijk'", ["abcdefghijk"], ["token is set to '"]),
+    "scheme-line": ("got Bearer\nSENTINEL back", ["SENTINEL"], ["got Bearer", "back"]),
+    "scheme-line-escaped": (r"got Bearer\nSENTINEL back", ["SENTINEL"], ["got", "back"]),
+    "header-line": (
+        "Authorization: Bearer\r\nSENTINEL\nAccept: text/html",
+        ["SENTINEL"],
+        ["Authorization", "Accept: text/html"],
+    ),
+    "header-line-next-name": (
+        "Authorization: Bearer\nCookie: SENTINEL more",
+        ["SENTINEL", "more"],
+        ["Authorization", "Cookie"],
+    ),
     "opaque": ("got " + "Sentinel0/" * 12, ["Sentinel0"], ["got"]),
     "path-mac": ("no /Users/sentinel/x/a.json here", ["sentinel", "a.json"], ["no ", " here"]),
     "path-space": (
@@ -110,10 +132,42 @@ def test_credentials_and_user_paths_are_replaced_whole(text, gone, kept):
         "Failed to load cache: Expecting value: line 1 column 1 (char 0)",
         "library song i.abc123XYZ, playlist p.AbCdEf123",
         "Bohemian Rhapsody - Queen",
+        "Secret McCartney - The Password Generation",
+        "Cookie Autumn2021",
+        "Secret Winter-1999 (Token Volume12)",
+        "The Secret Is Wonderland",
+        "The Secret is Sunrise",
+        "The password is «déjà-vu-again»",
+        "Secret i.abc123XYZ, Cookie 2024-01-05T10:00",
+        "The token is malformed. The credential was discarded, the password is incorrect.",
+        "private key: StoreLocked",
+        "StoreLocked: the private key StoreAccessDenied, token expired, credential 1440857781",
     ],
 )
 def test_ordinary_diagnostics_are_left_alone(text):
     assert redaction.redact_text(text) == text
+
+
+@pytest.mark.parametrize("value", ["abcdef", "abcdefg", "abcdefgh", "12345678", "ab$de!gh"])
+@pytest.mark.parametrize("name", ["Music User Token", "credential", "password"])
+def test_value_in_an_error_is_replaced_whatever_its_shape(name, value):
+    shown = redaction.safe_text(ValueError(f"{name} is {value}, not saved"))
+    assert shown == f"{name} is {redaction.REDACTED}, not saved"
+
+
+@pytest.mark.parametrize("state", ["stored", "deleted", "unknown", "expired/revoked", "malformed"])
+def test_error_that_describes_a_credential_stays_readable(state):
+    text = f"The Music User Token is {state}. The password was refused."
+    assert redaction.safe_text(ValueError(text)) == text
+
+
+def test_registered_value_is_replaced_in_a_title():
+    title = "A Cookie for Harbour/Lights"
+    assert redaction.safe_text(title) == title
+    with redaction.operation():
+        redaction.register_secret("Harbour/Lights")
+        for shown in (title, title.replace("/", r"\/"), title.replace("/", "%2F")):
+            assert redaction.safe_text(shown) == f"A Cookie for {redaction.REDACTED}"
 
 
 def test_redaction_is_idempotent():
@@ -133,6 +187,36 @@ def test_known_secret_that_contains_another_leaves_nothing_behind():
     redaction.register_secret("SENTINEL-short")
     redaction.register_secret("SENTINEL-short-and-long")
     assert redaction.redact_text("SENTINEL-short-and-long") == redaction.REDACTED
+
+
+@pytest.mark.parametrize(
+    "spell",
+    [
+        lambda v: v.replace("/", "\\/"),
+        lambda v: v.replace("/", "\\\\\\/"),
+        lambda v: v.replace("+", "%2B"),
+        lambda v: v.replace("=", "%3d").replace("S", "%53"),
+        lambda v: v.replace("/", "\\/").replace("+", "%2b"),
+    ],
+    ids=["slash", "slash-twice", "percent", "percent-lower", "both"],
+)
+def test_known_value_is_replaced_whole_however_it_is_written(spell):
+    redaction.register_secret(MUT)
+    redaction.register_secret(MUT.split("/")[0])  # also when a part of it is known too
+    out = redaction.redact_text(f"a%20\\b {spell(MUT)} é \\/ c")
+    assert out == f"a%20\\b {redaction.REDACTED} é \\/ c"
+
+
+def test_known_value_with_an_escape_of_its_own():
+    redaction.register_secret("sentinel%2Fvalue/é")
+    assert redaction.redact_text(r"<sentinel%2Fvalue\/é>") == f"<{redaction.REDACTED}>"
+
+
+def test_escaped_text_is_unchanged_without_a_known_value():
+    text = r"a%2Fb \/ c\\d %zz %"
+    assert redaction.redact_text(text) == text
+    redaction.register_secret(MUT)
+    assert redaction.redact_text(text) == text
 
 
 def test_token_from_the_environment_is_known(monkeypatch):
@@ -203,10 +287,27 @@ def test_safe_text_never_returns_what_it_could_not_check(monkeypatch):
         "token " * 16_000,
         "- " * 49_000,
         "\\" * 99_000,
+        "%41" * 33_000,
+        "token" + " " * 99_000,
+        "token: bearer\n" * 7_000,
+        "token a1/" * 11_000,
     ],
-    ids=["pairs", "slashes", "jwt", "keys", "words", "backslashes"],
+    ids=[
+        "pairs",
+        "slashes",
+        "jwt",
+        "keys",
+        "words",
+        "backslashes",
+        "escapes",
+        "spaces",
+        "schemes",
+        "names",
+    ],
 )
 def test_large_input_is_handled_quickly(text):
+    for i in range(redaction._MAX_KNOWN_SECRETS):
+        redaction.register_secret(f"A/sentinel+{i:04d}")
     start = time.perf_counter()
     redaction.redact_text(text)
     assert time.perf_counter() - start < 5
