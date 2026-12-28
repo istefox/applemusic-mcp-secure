@@ -48,7 +48,7 @@ _LAYOUT: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
         "cache": (
             r"(track_)?cache\.json|audit_log\.(jsonl(\.1|\.tmp)?|lock)"
             r"|\w[^/]*_\d{8}_\d{6}\.(csv|json)",
-            r"snapshots",
+            r"snapshots|exports",
         ),
     }
 )
@@ -182,14 +182,21 @@ def _names(fd: int) -> list[str]:
         return [entry.name for entry in entries]
 
 
-def _check_tree(target: Target, fd: int, files: str, directories: str) -> None:
-    """Check every entry below ``fd``; the two patterns apply to its direct entries."""
+def _check_tree(
+    target: Target, fd: int, files: str, directories: str, *, exports: bool = False
+) -> None:
+    """Check every entry below ``fd``; the two patterns apply to its direct entries.
+
+    With ``exports``, a file needs a name of the export writer instead, and must be a
+    regular one with a single name: no link, no pipe."""
     for name in _names(fd):
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
         is_dir = stat.S_ISDIR(info.st_mode)
-        known = re.fullmatch(directories if is_dir else files, name, re.DOTALL)
+        known = re.fullmatch(directories if is_dir else files, name, re.DOTALL) is not None
+        if exports and not is_dir:
+            known = paths.is_export_name(name)
         is_marker = fd == target.fd and name == paths.MARKER_NAME
-        if known is None and not is_marker:
+        if not known and not is_marker:
             raise UnsafeTarget(
                 f"{target.path} holds something this application did not put there: {name!r}"
             )
@@ -197,12 +204,16 @@ def _check_tree(target: Target, fd: int, files: str, directories: str) -> None:
             raise UnsafeTarget(f"{target.path} holds something of another user: {name!r}")
         if info.st_dev != target.identity[0]:
             raise UnsafeTarget(f"{target.path} holds another volume: {name!r}")
+        if exports and not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
+            raise UnsafeTarget(f"{target.path} holds a link or a special file: {name!r}")
         if not is_dir:
             continue
         child = os.open(name, paths.OPEN_DIR_FLAGS, dir_fd=fd)
         try:
             if fd == target.fd and name == "snapshots":
                 _check_tree(target, child, _SNAPSHOT_FILES, "")
+            elif fd == target.fd and name == paths.EXPORTS:
+                _check_tree(target, child, "", "", exports=True)
             else:  # the Chrome profile: Chrome decides what is in there
                 _check_tree(target, child, ".*", ".*")
         finally:

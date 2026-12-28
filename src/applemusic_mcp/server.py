@@ -558,20 +558,8 @@ _EXPORT_HEADERS = tuple(
     for replay in ((), _EXPORT_REPLAY)
     for full in ((), _EXPORT_FULL)
 )
-_EXPORT_NAME = re.compile(r"export_([0-9]{8}_[0-9]{6})_[0-9a-f]{8}\.(csv|json)")
 _EXPORT_MAX_BYTES = 1024 * 1024  # the most that is read back
-
-
-def _is_export_name(name: str) -> bool:
-    """Whether the name is one that ``_write_export`` gives, with a real date."""
-    match = _EXPORT_NAME.fullmatch(name)
-    if match is None:
-        return False
-    try:
-        time.strptime(match.group(1), "%Y%m%d_%H%M%S")
-    except ValueError:
-        return False
-    return True
+_is_export_name = paths.is_export_name
 
 
 def _write_export(

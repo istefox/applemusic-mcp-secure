@@ -126,7 +126,7 @@ Only the command line deletes local data. The MCP server can't.
 `reset --all` runs in a terminal and asks you to type a sentence. It checks every directory first, and if one doesn't pass, nothing is deleted:
 
 - The directory has the ownership file `applemusic-mcp-secure-owner`, written when this version created it. Copying the file or the directory doesn't work, and neither does creating the directory yourself.
-- It contains only the names in the table. Anything else stops the reset, including the `.DS_Store` that Finder adds and a temporary file left by a write that was interrupted.
+- It contains only the names in the table. In `exports/` that means regular files named as the server names them, `export_<date>_<time>_<8 characters>` with a real date and `.csv` or `.json`, and no folder or link. Anything else stops the reset, including the `.DS_Store` that Finder adds and a temporary file left by a write that was interrupted.
 - It belongs to you, other users can't write to it, and its path contains no links.
 - It isn't your home directory or one that contains it, and no directory is inside another.
 

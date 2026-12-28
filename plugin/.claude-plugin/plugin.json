@@ -1,7 +1,7 @@
 {
   "name": "applemusic-mcp-secure",
   "displayName": "Apple Music (unofficial)",
-  "version": "0.25.2",
+  "version": "0.25.3",
   "description": "Skill for the read-only Apple Music server of this fork. It starts no server: install that locally, see docs/local-install.md. Not affiliated with Apple.",
   "author": {
     "name": "Eric Pheterson",
