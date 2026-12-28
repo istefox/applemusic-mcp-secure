@@ -158,7 +158,7 @@ APPLEMUSIC_LEVEL=api applemusic-mcp-secure status
 | `install`, `update` | `--offline` | Required: confirms that nothing is downloaded |
 | `install`, `update`, `verify` | `--root` | Another place for the installation. It is for tests: leave it out |
 | `verify` | `--commit` | Full hash of the commit that should be installed |
-| `verify` | `--archive` | Checks an archive made by `build` instead of the installation |
+| `verify` | `--archive` | Compares an archive made by `build` with the commit, in addition to the installation. It fails if nothing is installed |
 
 ## Environment variables
 

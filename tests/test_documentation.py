@@ -21,7 +21,7 @@ import shlex
 import sys
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -620,6 +620,28 @@ def check_what_is_sent(docs: Docs) -> list[str]:
     return problems
 
 
+def check_archive_option(docs: Docs) -> list[str]:
+    """Both places that explain ``verify --archive`` say that it needs an installation."""
+    rows = _table(
+        _section(docs[CONFIGURATION], "## Installer script"), "Command", "Argument or option", "Use"
+    )
+    uses = [row[2] for row in rows if _codes(row[1]) == ["--archive"]]
+    guide = _section(docs[LOCAL_INSTALL], "## Check an archive")
+    return [
+        f"{page}: --archive is not described with {words!r}"
+        for page, text, wanted in (
+            (
+                CONFIGURATION,
+                " ".join(uses),
+                ("in addition to the installation", "fails if nothing is installed"),
+            ),
+            (LOCAL_INSTALL, guide, ("then the installation", "fails if nothing is installed")),
+        )
+        for words in wanted
+        if words not in text
+    ]
+
+
 CHECKS: tuple[Check, ...] = (
     check_command_lines,
     check_environment,
@@ -633,6 +655,7 @@ CHECKS: tuple[Check, ...] = (
     check_skill_and_credit,
     check_keychain_refusals,
     check_what_is_sent,
+    check_archive_option,
 )
 
 
@@ -671,6 +694,8 @@ def test_the_guides_match_the_program(check: Check) -> None:
         (check_what_is_sent, README, "a developer token as authorization", "a header"),
         (check_what_is_sent, README, "sends to Apple |", "sends |"),
         (check_what_is_sent, README, "destination, at both levels", "destination"),
+        (check_archive_option, CONFIGURATION, "in addition to the", "instead of the"),
+        (check_archive_option, LOCAL_INSTALL, "fails if nothing is installed", "still works"),
     ],
 )
 def test_each_check_notices_a_mistake(check: Check, page: str, old: str, new: str) -> None:
@@ -680,3 +705,24 @@ def test_each_check_notices_a_mistake(check: Check, page: str, old: str, new: st
     before = check(docs)
     docs[page] = docs[page].replace(old, new)
     assert set(check(docs)) - set(before)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the installer is for macOS")
+@pytest.mark.parametrize(
+    "content,message",
+    [(b"right", "Nothing is installed here"), (b"wrong", "is not the archive of this commit")],
+)
+def test_an_archive_is_never_verified_alone(tmp_path: Path, content: bytes, message: str) -> None:
+    """What check_archive_option expects the guides to say is what the installer does.
+
+    That a right archive passes next to an installation is shown in test_local_install.py.
+    """
+    installer = _installer()
+    archive = tmp_path / "a.zip"
+    archive.write_bytes(content)
+    installation = installer.Installation(tmp_path / "nothing-here")
+    # Only the archive is looked at before the installation is found to be missing.
+    release = SimpleNamespace(archive=b"right")
+    with pytest.raises(installer.InstallError) as caught:
+        installer.verify(installation, release, archive)
+    assert message in str(caught.value)

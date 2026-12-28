@@ -184,3 +184,5 @@ This doesn't reach backups, synced folders, or what your client and the assistan
 ```bash
 python3 -I scripts/install_local.py build --commit COMMIT_SHA --output ~/applemusic-build
 ```
+
+To compare an archive with the commit, add `--archive` and the path of the `.zip` file to [`verify`](configuration.md#installer-script). The command checks the archive first and then the installation, so it fails if nothing is installed, even when the archive is right. Without an installation, compare the hash that `build` prints with the one from the other person.
