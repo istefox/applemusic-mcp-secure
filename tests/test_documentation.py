@@ -642,6 +642,35 @@ def check_archive_option(docs: Docs) -> list[str]:
     ]
 
 
+def check_key_file_path(docs: Docs) -> list[str]:
+    """Every ``import-key`` recipe gives a full path in quotes, or reads standard input.
+
+    scripts/launch-local.sh changes to a folder of its own, so a file name alone, which
+    works when the module is started by hand, is not found by the installed command.
+    """
+    problems = []
+    for page in GUIDES:
+        shown = 0
+        for line, _ in _lines(docs[page]):
+            program, words = _split(line)
+            if program != "launcher" or words[0] != "import-key" or len(words) == 1:
+                continue
+            shown += 1
+            path = words[1]
+            # The quotes count too: a folder name may hold a space.
+            if path != "-" and not (path.startswith("/") and f'"{path}"' in line):
+                problems.append(f"{page}: not a full path in quotes: {line}")
+        if page in (README, SIGN_IN, LOCAL_INSTALL) and not shown:
+            problems.append(f"{page} does not show how to import the key")
+    rows = _table(
+        _section(docs[CONFIGURATION], "## Command line"), "Command", "Argument or option", "Use"
+    )
+    uses = [row[2] for row in rows if row[:2] == ["`import-key`", "`path`"]]
+    if not any("full path" in use for use in uses):
+        problems.append(f"{CONFIGURATION}: import-key is not said to need a full path")
+    return problems
+
+
 CHECKS: tuple[Check, ...] = (
     check_command_lines,
     check_environment,
@@ -656,6 +685,7 @@ CHECKS: tuple[Check, ...] = (
     check_keychain_refusals,
     check_what_is_sent,
     check_archive_option,
+    check_key_file_path,
 )
 
 
@@ -696,6 +726,15 @@ def test_the_guides_match_the_program(check: Check) -> None:
         (check_what_is_sent, README, "destination, at both levels", "destination"),
         (check_archive_option, CONFIGURATION, "in addition to the", "instead of the"),
         (check_archive_option, LOCAL_INSTALL, "fails if nothing is installed", "still works"),
+        (check_key_file_path, README, '"/Users/YOU/Downloads/AuthKey', '"AuthKey'),
+        (check_key_file_path, SIGN_IN, '"/Users/YOU/Downloads/AuthKey', '"~/Downloads/AuthKey'),
+        (
+            check_key_file_path,
+            LOCAL_INSTALL,
+            '"/Users/YOU/Downloads/AuthKey_ABC123.p8"',
+            "/Users/YOU/Downloads/AuthKey_ABC123.p8",
+        ),
+        (check_key_file_path, CONFIGURATION, "The full path of the", "The"),
     ],
 )
 def test_each_check_notices_a_mistake(check: Check, page: str, old: str, new: str) -> None:

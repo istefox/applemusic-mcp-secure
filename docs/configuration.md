@@ -130,7 +130,7 @@ These are the commands of the launcher. `-h` or `--help` works on each one. With
 |---|---|---|
 | `serve` | `--level` | Starts the server at level `music` or `api`. Your client runs this |
 | `serve` | `--allow-ui` | Refused: the server doesn't start |
-| `import-key` | `path` | The `.p8` file, or `-` to read the key from standard input |
+| `import-key` | `path` | The full path of the `.p8` file, in quotes, or `-` to read the key from standard input. A path that starts in the current folder is not found |
 | `import-key` | `--team-id`, `--key-id` | The two IDs of the key. Without them the command asks. With `-` both are needed |
 | `login`, `signin` | `--dev`, `--safari`, `--chrome`, `--port` | The command isn't available in this version, and refuses its old options too |
 | `logout` | none | Deletes the Music User Token, keeps the private key |

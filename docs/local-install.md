@@ -127,7 +127,7 @@ The credentials could not all be put back, or the Mac lost power in the middle. 
 1. Quit every client that uses the server.
 2. Delete `recovery-required.json` by hand.
 3. Run `applemusic-mcp-secure reset`. It deletes both credentials and `config.json`, and asks first. If it can't delete an item, delete the items called `applemusic-mcp-secure` in the Keychain Access app.
-4. Run `applemusic-mcp-secure import-key AuthKey_ABC123.p8` with your key file. If you don't have it any more, [make a new key](sign-in.md#import-the-private-key) and revoke the old one at Apple.
+4. Run `applemusic-mcp-secure import-key "/Users/YOU/Downloads/AuthKey_ABC123.p8"` with the full path of your key file. If you don't have it any more, [make a new key](sign-in.md#import-the-private-key) and revoke the old one at Apple.
 5. Run `update` again if you still want the other version.
 
 To start over instead, [remove the installation](#remove-it) and install again.

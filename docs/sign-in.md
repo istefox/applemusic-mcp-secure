@@ -14,7 +14,7 @@ They can be stored only on a Mac, and only by the Python interpreter signed for 
 You need an [Apple Developer Program](https://developer.apple.com/programs/) membership.
 
 1. [Developer Portal → Keys](https://developer.apple.com/account/resources/authkeys/list) → **+** → check **MusicKit** → Register → download the `.p8` (one time). Make a key only for this tool, with only the media service enabled. Note your **Key ID** and **Team ID**.
-2. Run `applemusic-mcp-secure import-key AuthKey_ABC123.p8`. It asks for the two IDs (or pass `--team-id` and `--key-id`), checks the key, and stores it in the login keychain. With `-` instead of a path it reads the key from standard input.
+2. Run `applemusic-mcp-secure import-key "/Users/YOU/Downloads/AuthKey_ABC123.p8"`, with the full path of your file in quotes. The launcher works in a folder of its own, so the file name alone is not found, even from the folder that holds it. The command asks for the two IDs (or pass `--team-id` and `--key-id`), checks the key, and stores it in the login keychain. With `-` instead of a path it reads the key from standard input.
 3. Delete the `.p8` file and empty the Trash. Think of copies in backups and synced folders too.
 4. Start the server at level `api`, and check with `APPLEMUSIC_LEVEL=api applemusic-mcp-secure status`.
 
@@ -35,7 +35,7 @@ macOS ties each item to the signed Python that saved it. When a new version come
 1. If an update stopped halfway, follow [its own steps](local-install.md#if-an-update-stops-halfway) instead. If the old version is still the active one, run `update`.
 2. Make sure that you have the `.p8` file, or [make a new key](#import-the-private-key) at Apple. Then run `applemusic-mcp-secure reset`, which also deletes `config.json`.
 3. If `reset` can't delete the item, open Keychain Access, look in the login keychain for `applemusic-mcp-secure`, and delete the item with the account `musickit-private-key`. For a Music User Token the account is `music-user-token`.
-4. Run `applemusic-mcp-secure import-key AuthKey_ABC123.p8` again. If you made a new key, revoke the old one at Apple.
+4. Run `applemusic-mcp-secure import-key "/Users/YOU/Downloads/AuthKey_ABC123.p8"` again, with the full path of your file. If you made a new key, revoke the old one at Apple.
 
 To take everything away instead, [remove the installation](local-install.md#remove-it), which also checks that both items are gone.
 

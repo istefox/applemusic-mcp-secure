@@ -87,7 +87,7 @@ Every action and parameter: [usage](docs/usage.md#tool-reference).
 
 ```bash
 applemusic-mcp-secure status                          # level, routes, credentials, permissions
-applemusic-mcp-secure import-key AuthKey_ABC123.p8    # store your MusicKit key in the login keychain
+applemusic-mcp-secure import-key "/Users/YOU/Downloads/AuthKey_ABC123.p8"    # store your MusicKit key in the login keychain
 applemusic-mcp-secure logout                          # delete a stored sign-in, keep the key
 applemusic-mcp-secure reset                           # delete the credentials and config.json, asks first
 applemusic-mcp-secure migrate-legacy                  # show credentials left in files by an earlier version
