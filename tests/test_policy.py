@@ -1018,6 +1018,11 @@ def test_reads_answer_as_they_do_without_the_check(monkeypatch: pytest.MonkeyPat
             withheld += 1
             continue
         checked = _outcome(lambda: served_answer(tool, **arguments)[1])
+        if arguments["action"] == "snapshot":
+            # The one difference: only a direct caller is told how to take a snapshot.
+            hint = re.compile(r"(?: —|(?<=\.)) [Tt]ake one\b.*library\(action='snapshot'\)")
+            assert hint.search(direct) and "library(action=" not in checked, arguments
+            direct = hint.sub("", direct)
         assert checked == direct, (tool, arguments)
     assert withheld == 1
 

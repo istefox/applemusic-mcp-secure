@@ -85,10 +85,18 @@ def _as_applescript_string(s: str) -> str:
 # already timed out can't poison the NEXT op's poll when its promise lands late.
 _COUNTER = itertools.count(1)
 
+# JavaScript test: does the document belong to Apple Music? Every script asks it in the
+# same evaluation that uses the page. Single quotes only: it is put inside AppleScript
+# strings as it is.
+_ON_ORIGIN_JS = (
+    "(function(){try{return location.origin==='https://music.apple.com'}catch(e){return false}})()"
+)
+
 # True once MusicKit is constructed on the page (used to wait out a just-opened or
 # still-loading tab instead of a blind fixed delay).
 _READY_JS = (
-    "(function(){try{return !!(window.MusicKit && MusicKit.getInstance "
+    f"(function(){{if(!{_ON_ORIGIN_JS})return false;"
+    "try{return !!(window.MusicKit && MusicKit.getInstance "
     "&& MusicKit.getInstance())}catch(e){return false}})()"
 )
 
@@ -96,10 +104,12 @@ _READY_JS = (
 def _build_kick(js_fn: str, arg, sentinel: str) -> str:
     """Wrap a MusicKit arrow-fn expression in an async IIFE that stores a JSON
     result on window[sentinel]. Gates on MusicKit being present + authorized so the
-    caller gets a clear reason instead of an opaque throw."""
+    caller gets a clear reason instead of an opaque throw. On another origin it does
+    nothing at all, and the poll reports it."""
     arg_js = "" if arg is None else json.dumps(arg)
     w = f'window["{sentinel}"]'
     return (
+        f"if ({_ON_ORIGIN_JS}) {{\n"
         f"{w}='';\n"
         "(async () => {\n"
         "  try {\n"
@@ -112,7 +122,8 @@ def _build_kick(js_fn: str, arg, sentinel: str) -> str:
         "  } catch (e) {\n"
         f"    {w} = JSON.stringify({{ok:0, e:String((e&&e.message)||e)}});\n"
         "  }\n"
-        "})();"
+        "})();\n"
+        "}"
     )
 
 
@@ -140,6 +151,11 @@ _FIND_MUSIC_TAB = f"""    set theTab to missing value
 # What a script returns when it was told not to open anything and found no tab.
 _NO_TAB = "no-tab"
 _NO_TAB_MSG = "Apple Music isn't open in Safari, so there is nothing to read."
+# What the poll returns in place of a result when the document is not Apple Music.
+_OTHER_ORIGIN = "other-origin"
+_OTHER_ORIGIN_MSG = (
+    "The Safari tab isn't on Apple Music — open music.apple.com in Safari, then try again."
+)
 
 
 def _unless_running(result: str) -> str:
@@ -167,6 +183,10 @@ def _applescript(
         guard = _unless_running(_NO_TAB)
         no_tab = f'return "{_NO_TAB}"'
     js_expr = " & linefeed & ".join(_as_applescript_string(ln) for ln in kick.split("\n"))
+    poll_js = (
+        f"(function(){{if(!{_ON_ORIGIN_JS})return '{_OTHER_ORIGIN}';"
+        f"return window['{sentinel}']||''}})()"
+    )
     return f"""{guard}tell application "Safari"
 {_FIND_MUSIC_TAB}
     if theTab is missing value then
@@ -183,7 +203,7 @@ def _applescript(
     set theResult to "pending"
     repeat {poll_attempts} times
         delay {delay}
-        set r to (do JavaScript "window[\\"{sentinel}\\"] || \\"\\"" in theTab)
+        set r to (do JavaScript "{poll_js}" in theTab)
         if r is not missing value and r is not "" then
             set theResult to r
             exit repeat
@@ -217,6 +237,8 @@ def _run_musickit(
     out = (out or "").strip()
     if out == _NO_TAB:
         return False, _NO_TAB_MSG
+    if out == _OTHER_ORIGIN:
+        return False, _OTHER_ORIGIN_MSG
     if not out or out == "pending":
         return False, _TIMEOUT_MSG
     try:
@@ -316,7 +338,8 @@ def reveal_url(music_url: str) -> tuple[bool, str]:
     # tab is actively playing, in which case navigating would stop playback, so open a
     # new tab instead.
     playing_js = (
-        "(function(){try{var mk=MusicKit.getInstance();"
+        f"(function(){{if(!{_ON_ORIGIN_JS})return false;"
+        "try{var mk=MusicKit.getInstance();"
         "return !!(mk&&mk.isPlaying)}catch(e){return false}})()"
     )
     script = f"""tell application "Safari"

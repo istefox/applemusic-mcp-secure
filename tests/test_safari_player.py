@@ -39,6 +39,25 @@ def test_run_musickit_success_and_builds_script(monkeypatch):
     assert "123" in s  # the arg is embedded
 
 
+def test_every_script_checks_the_page_first(monkeypatch):
+    cap = {}
+    _mock(monkeypatch, True, '{"ok":1,"v":null}', cap)
+    check = "location.origin==='https://music.apple.com'"
+    sp._run_musickit(mk._NOW_PLAYING_JS)
+    ready, poll = re.findall(r'\(do JavaScript "([^"]*)" in theTab\)', cap["script"])
+    kick = sp._build_kick(mk._NOW_PLAYING_JS, None, "__amR_test")
+    for script, use in ((ready, "MusicKit"), (poll, "__amR"), (kick, "__amR")):
+        assert -1 < script.index(check) < script.index(use)
+    sp.reveal_url("https://music.apple.com/us/album/x/1")
+    (playing,) = re.findall(r'\(do JavaScript "([^"]*)" in theTab\)', cap["script"])
+    assert -1 < playing.index(check) < playing.index("MusicKit")
+
+
+def test_run_musickit_on_another_page(monkeypatch):
+    _mock(monkeypatch, True, "other-origin")
+    assert sp._run_musickit(mk._QUEUE_LIST_JS) == (False, sp._OTHER_ORIGIN_MSG)
+
+
 def test_run_musickit_js_blocked(monkeypatch):
     _mock(monkeypatch, False, "Error: JavaScript through Apple Events is turned off (-1)")
     ok, msg = sp._run_musickit(mk._CONTROL_JS, {"action": "pause", "seconds": 0})

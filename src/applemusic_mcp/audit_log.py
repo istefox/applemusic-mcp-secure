@@ -45,6 +45,8 @@ logger = redaction.get_logger(__name__)
 
 MAX_LOG_SIZE = 10 * 1024 * 1024  # 10 MiB, for the current file and for its one copy
 RETENTION = timedelta(days=30)
+# How far ahead of the clock a row may be: enough for a clock that was set back a little.
+CLOCK_TOLERANCE = timedelta(hours=24)
 NAMES_ENV = "APPLEMUSIC_AUDIT_NAMES"
 HIDDEN = "[hidden]"
 _log_lock = threading.Lock()
@@ -92,6 +94,21 @@ _OUTCOMES = ("ok", "partial", "error")
 def _now() -> datetime:
     """Current UTC time. The one clock of this module, so that tests can replace it."""
     return datetime.now(timezone.utc)
+
+
+def _in_period(when: datetime, now: datetime) -> bool:
+    """Whether a row is within the retention period, both ends included.
+
+    The file is maintained and read with the same rule.
+
+    Args:
+        when: Time of the row, in UTC.
+        now: Current time, read once for the whole operation.
+
+    Returns:
+        True when the row may be kept and shown.
+    """
+    return now - RETENTION <= when <= now + CLOCK_TOLERANCE
 
 
 def names_enabled() -> bool:
@@ -242,11 +259,12 @@ def _locked(log_path: Path) -> Iterator[None]:
             os.close(fd)  # also releases the lock
 
 
-def _apply_retention(path: Path) -> None:
-    """Drop expired and undated rows from one file, and trim it to the size limit.
+def _apply_retention(path: Path, now: datetime) -> None:
+    """Drop rows outside the period or without a date, and trim a file to the size limit.
 
     Args:
         path: The current file or its copy. A missing file is fine.
+        now: Current time, the same for both files.
 
     Raises:
         OSError: If the file can't be read or replaced.
@@ -256,7 +274,6 @@ def _apply_retention(path: Path) -> None:
         data = folder.read_bytes(path.name)
     except FileNotFoundError:
         return
-    cutoff = _now() - RETENTION
     kept: list[bytes] = []
     for line in data.splitlines():
         try:
@@ -265,7 +282,7 @@ def _apply_retention(path: Path) -> None:
             continue
         # A row without a readable date can't be shown to be within the period.
         when = _parse_time(row.get("timestamp")) if isinstance(row, dict) else None
-        if when is not None and when >= cutoff:
+        if when is not None and _in_period(when, now):
             kept.append(line + b"\n")
     size = sum(map(len, kept))
     drop = 0
@@ -285,11 +302,12 @@ def _apply_retention(path: Path) -> None:
     folder.write(path.name, result, temp=temp.name)
 
 
-def _maintain(log_path: Path) -> None:
+def _maintain(log_path: Path, now: datetime) -> None:
     """Apply permissions, retention and size to the current file and its copy.
 
     Args:
         log_path: The current file.
+        now: Current time.
     """
     try:
         # Left behind only by a crash; it would otherwise escape retention.
@@ -298,7 +316,7 @@ def _maintain(log_path: Path) -> None:
         logger.warning("Failed to apply audit log retention: %s", e)
     for path in (log_path, _copy_path(log_path)):
         try:
-            _apply_retention(path)
+            _apply_retention(path, now)
         except OSError as e:
             logger.warning("Failed to apply audit log retention: %s", e)
 
@@ -360,7 +378,8 @@ def log_action(
             line = _encode(entry)
         log_path = get_audit_log_path()
         with _locked(log_path):
-            _maintain(log_path)
+            # Not ``when``: the wait for the lock could have been long.
+            _maintain(log_path, _now())
             if len(line) > MAX_LOG_SIZE or not _rotate_if_needed(log_path, len(line)):
                 logger.warning("Audit log entry not written: it doesn't fit the size limit")
                 return
@@ -389,12 +408,12 @@ def get_recent_entries(limit: int = 50) -> list[dict]:
         if not any(folder.stat(p.name) for p in (log_path, _copy_path(log_path))):
             return []
         with _locked(log_path):
-            _maintain(log_path)
+            now = _now()
+            _maintain(log_path, now)
             try:
                 data = folder.read_bytes(log_path.name)
             except FileNotFoundError:
                 data = b""
-        cutoff = _now() - RETENTION
         # Newest first, so only the rows that are shown need to be cleaned.
         for line in reversed(data.splitlines()):
             if len(entries) >= limit:
@@ -403,7 +422,7 @@ def get_recent_entries(limit: int = 50) -> list[dict]:
                 row = json.loads(line)
                 when = _parse_time(row["timestamp"])
                 # Checked again here: the file may have been impossible to rewrite.
-                if when is not None and when >= cutoff:
+                if when is not None and _in_period(when, now):
                     entries.append(_clean_entry(row, when, names))
             except Exception:  # noqa: BLE001 - skip what can't be read or checked
                 continue

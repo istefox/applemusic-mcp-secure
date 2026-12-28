@@ -54,7 +54,7 @@ def cmd_import_key(args: argparse.Namespace) -> int:
             with open(Path(args.path).expanduser(), "rb") as f:
                 data = f.read(_MAX_KEY_BYTES + 1)
     except OSError as e:
-        print(f"Error: the key file cannot be read ({e.strerror}).")
+        print(f"Error: the key file cannot be read ({redaction.safe_text(e.strerror)}).")
         return 1
     if len(data) > _MAX_KEY_BYTES:
         print("Error: this file is too large to be a MusicKit private key.")
@@ -68,7 +68,7 @@ def cmd_import_key(args: argparse.Namespace) -> int:
         # A new key means a new developer token too: prove that one can be made.
         auth.get_developer_token()
     except (StoreError, ValueError) as e:
-        print(f"Error: {e}")
+        print(f"Error: {redaction.safe_text(e)}")
         return 1
 
     print("Private key stored in the login keychain.")
@@ -127,7 +127,7 @@ def _delete_items(kinds: tuple[str, ...]) -> tuple[list[str], bool]:
                 print(f"{_LABELS[kind]}: none stored")
         except StoreError as e:
             clean = False
-            print(f"{_LABELS[kind]}: NOT deleted. {e}")
+            print(f"{_LABELS[kind]}: NOT deleted. {redaction.safe_text(e)}")
     auth.forget_developer_token()
     return deleted, clean
 
@@ -471,7 +471,7 @@ def cmd_status(args):
         print(access_report.report(capabilities.current(), "your terminal"))
     except ValueError as e:
         # The settings of this shell; the report is still useful to find the mistake.
-        print(f"Permission level: invalid ({e})")
+        print(f"Permission level: invalid ({redaction.safe_text(e)})")
         print("A server with these settings does not start, so every route is disabled.")
         return 0
     print()
