@@ -14,6 +14,7 @@ import ast
 import asyncio
 import dataclasses
 import json
+import logging
 import os
 import re
 import subprocess
@@ -49,6 +50,8 @@ from applemusic_mcp import (
 from applemusic_mcp.policy import Access
 
 from .fake_keychain import sign_in
+from .served import answer as served_answer
+from .served import is_constant, refusal, rows
 
 PACKAGE = Path(server.__file__).parent
 SOURCES = sorted(PACKAGE.glob("*.py"))
@@ -283,11 +286,11 @@ def test_ac1_status_states_every_route_without_a_probe(
 
     assert cli.cmd_status(None) == 0
     printed = capsys.readouterr().out
-    served = _serve("config", action="status")
+    sent, served = served_answer("config", action="status")
     no_probes()
 
     on = level == "api"
-    rows = {
+    routes = {
         "Music.app": True,
         "Public iTunes Search": on,
         "Apple Music catalog": on and tier >= 1,
@@ -300,7 +303,7 @@ def test_ac1_status_states_every_route_without_a_probe(
     for text in (printed, served):
         assert f"Permission level: {record.name}" in text
         assert "read-only" in text
-        for name, enabled in rows.items():
+        for name, enabled in routes.items():
             row = next(line for line in text.splitlines() if line.startswith(f"  {name}: "))
             # Each row ends with what the route needs, or why it is off.
             assert re.fullmatch(
@@ -308,6 +311,12 @@ def test_ac1_status_states_every_route_without_a_probe(
             )
         assert DEVELOPER_TOKEN not in text
         assert USER_TOKEN not in text
+    # The client gets the same facts as fields.
+    assert DEVELOPER_TOKEN not in sent and USER_TOKEN not in sent
+    items = rows(sent)
+    assert [row["level"] for row in items if row["type"] == "access"] == [record.name]
+    shown = {row["name"]: row["enabled"] for row in items if row["type"] == "route"}
+    assert shown == routes
 
 
 def test_ac1_status_names_the_permission_and_never_claims_a_grant(
@@ -336,10 +345,10 @@ def test_ac1_denials_are_told_apart_and_end_when_the_cause_does(
     production_level()
 
     music.error = AUTOMATION_DENIED
-    automation = _serve("playlist", action="list")
+    automation = refusal("playlist", action="list")
     music.error = ACCESSIBILITY_DENIED
-    accessibility = _serve("playlist", action="list")
-    unavailable = _serve("discover", action="charts")
+    accessibility = refusal("playlist", action="list")
+    unavailable = refusal("discover", action="charts")
 
     assert "Automation permission denied" in automation
     assert "Accessibility" not in automation
@@ -448,7 +457,7 @@ def test_ac2_old_preferences_and_the_sandbox_switch_change_nothing(
 
     assert again == clean
     assert server.hidden_tools(again) == before
-    status = _serve("config", action="status")
+    _, status = served_answer("config", action="status")
     assert "the saved mode, chrome, is ignored" in status
     assert "Mix" in _serve("playlist", action="list")
     assert wire.sent == []
@@ -487,6 +496,7 @@ def test_ac3_every_excluded_change_is_among_the_changes() -> None:
 @pytest.mark.parametrize("tool,arguments", CHANGES, ids=str)
 def test_ac3_every_change_is_refused_before_any_effect(
     home: Path,
+    caplog: pytest.LogCaptureFixture,
     production_level: Callable[..., capabilities.Level],
     music: Music,
     wire: Wire,
@@ -497,10 +507,13 @@ def test_ac3_every_change_is_refused_before_any_effect(
     _store(home, 2)
     production_level(level)
     before = _snapshot(home)
-    answer = _serve(tool, **arguments)
     if (tool, arguments) in EXCLUDED:
-        assert answer == f"Error: {destructive.MESSAGE}"
+        with caplog.at_level(logging.WARNING):
+            answer = _serve(tool, **arguments)
+        assert is_constant(answer, "denied")
+        assert [r.getMessage() for r in caplog.records] == ["Excluded operation denied"]
     else:
+        answer = refusal(tool, **arguments)
         _assert_names_the_capability(answer)
     for hint in ("--level", "--allow-ui", "applemusic-mcp-secure login"):
         assert hint not in answer
@@ -525,7 +538,7 @@ def test_ac3_an_excluded_change_is_also_refused_by_its_capability(
     _store(home, 2)
     production_level(level)
     before = _snapshot(home)
-    answer = _serve(tool, **arguments)
+    answer = refusal(tool, **arguments)
     _assert_names_the_capability(answer)
     for hint in ("--level", "--allow-ui", "applemusic-mcp-secure login"):
         assert hint not in answer
@@ -553,7 +566,7 @@ def test_ac3_a_disabled_player_is_refused_without_another_one(
     engine: str,
 ) -> None:
     production_level("api")
-    answer = _serve("playback", action="now_playing", engine=engine)
+    answer = refusal("playback", action="now_playing", engine=engine)
     assert "browser capability" in answer
     assert music.launches == []
     # The same read on the route that is on still works.
@@ -591,7 +604,7 @@ def test_ac3_an_engine_without_a_player_reads_no_other_one(
 ) -> None:
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     production_level(level)
-    answer = _serve("playback", action="now_playing", engine=engine)
+    answer = refusal("playback", action="now_playing", engine=engine)
     assert answer.startswith("Error: playback action 'now_playing' was not run")
     assert "(playback capability): engine 'api' has no player" in answer
     # The function behind the tool stops too, without the table in front of it.
@@ -617,7 +630,7 @@ def test_ac3_the_queue_has_no_route(
     action: str,
 ) -> None:
     record = production_level("api")
-    assert "browser capability" in _serve("queue", action=action)
+    assert "browser capability" in refusal("queue", action=action)
     assert "queue" in server.hidden_tools(record)
     assert music.launches == []
     assert wire.sent == []
@@ -641,7 +654,7 @@ def test_ac3_a_remote_read_at_the_default_level_names_its_capability(
 ) -> None:
     _store(home, 2)
     production_level()
-    answer = _serve(tool, **arguments)
+    answer = refusal(tool, **arguments)
     assert answer.startswith("Error: ")
     named = ("network", "browser")
     if arguments["action"] == "personal_station":  # off for its own reason at any level
@@ -667,12 +680,11 @@ def test_ac3_nothing_after_the_start_changes_the_record(
     monkeypatch.setenv(capabilities.ENV_UI, "1")
     _save_preferences(home, mode="web")
     for action in ("signin", "login", "set-pref"):
-        assert _serve("config", action=action, preference="mode", string_value="api").startswith(
-            "Error: "
-        )
+        sent = _serve("config", action=action, preference="mode", string_value="api")
+        assert is_constant(sent, "denied")
     assert capabilities.freeze("api", allow_ui=True) is record
     assert capabilities.current() is record
-    assert "network" in _serve("discover", action="charts")
+    assert "network" in refusal("discover", action="charts")
     assert wire.sent == []
     assert "Mix" in _serve("playlist", action="list")
 
@@ -758,14 +770,16 @@ def test_ac4_every_read_stays_on_the_approved_routes(
         policy.Route.WITHHELD: False,
         policy.Route.WEB: False,
     }
-    answer = _serve(tool, **arguments)
+    sent, answer = served_answer(tool, **arguments)
 
-    assert isinstance(answer, str) and answer
-    assert DEVELOPER_TOKEN not in answer
-    assert USER_TOKEN not in answer
+    for text in (sent, answer):
+        assert isinstance(text, str) and text
+        assert DEVELOPER_TOKEN not in text
+        assert USER_TOKEN not in text
     refused = "was not run (" in answer
     assert refused is not any(on[route] for route in routes)
     if refused:
+        assert is_constant(sent, "unavailable")
         assert music.launches == []
         assert wire.sent == []
     _assert_only_approved(wire)
@@ -924,7 +938,7 @@ def test_ac4_a_saved_user_token_is_never_used(
     if source == "environment":
         monkeypatch.setenv(capabilities.ENV_USER_TOKEN, USER_TOKEN)
     production_level("api")
-    answer = _serve(tool, **arguments)
+    answer = refusal(tool, **arguments)
     assert "was not run (account capability)" in answer
     assert "a saved Music User Token is not used" in answer
     assert USER_TOKEN not in answer
@@ -957,7 +971,8 @@ def test_ac3_a_saved_online_mode_still_reads_the_library_in_music(
     _store(home, 2)
     _save_preferences(home, mode="api")
     production_level("api")
-    assert "Mode: auto (the saved mode, api, is ignored" in _serve("config", action="status")
+    _, status = served_answer("config", action="status")
+    assert "Mode: auto (the saved mode, api, is ignored" in status
     assert "Mix" in _serve("playlist", action="list")
     assert "Strobe" in _serve("library", action="search", query="Strobe")
     assert wire.sent == []
@@ -996,7 +1011,7 @@ def test_ac4_the_personal_station_is_refused_whatever_is_stored(
         with_account_data()
     else:
         production_level("api")
-    answer = _serve("discover", action="personal_station")
+    answer = refusal("discover", action="personal_station")
     assert "personal_station' was not run (account capability)" in answer
     assert "never sends that token there" in answer
     actions = policy.available_actions("discover", capabilities.current(), True)
@@ -1133,7 +1148,7 @@ def test_ac4_an_argument_cannot_move_a_catalogue_read_to_account_data(
 ) -> None:
     _store(home, 2)
     production_level("api")
-    answer = _serve("discover", **arguments)
+    answer = refusal("discover", **arguments)
     assert "network capability" in answer
     assert wire.sent == []
 
@@ -1352,7 +1367,7 @@ def test_ac5_a_timeout_is_reported_and_the_next_read_works(
 ) -> None:
     production_level()
     music.error = subprocess.TimeoutExpired(["osascript"], processes.TIMEOUT)
-    answer = _serve("playlist", action="list")
+    answer = refusal("playlist", action="list")
     assert "timed out" in answer
     assert len(music.launches) == 1  # a slow app is not asked again
     music.error = None
@@ -1440,9 +1455,11 @@ def test_ac6_current_and_older_data_make_the_round_trip(
 
     paths.pin()
     assert auth.get_user_preferences()["storefront"] == "it"
-    assert "songs_20240101_120000.csv" in server.list_exports()
-    assert "Strobe" in server.read_export("songs_20240101_120000.csv")
-    assert not _serve("library", action="snapshot", query="list").startswith("Error")
+    # An export of an older version stays where it is, and is not read (ADR 0004).
+    assert server.list_exports() == "No exports found"
+    assert server.read_export("songs_20240101_120000.csv") == "Invalid path"
+    assert (folder / "songs_20240101_120000.csv").read_text() == "name\nStrobe\n"
+    assert rows(_serve("library", action="snapshot", query="list"))
 
     cache = paths.cache()
     cache.write("songs_20250101_120000.json", "[]")
@@ -1601,15 +1618,16 @@ def test_ac6_the_roots_are_settled_at_the_start(
     ["../../../outside/songs_1.csv", "songs_2.csv", "audit_log.jsonl", "track_cache.json", ".."],
 )
 def test_ac6_a_client_reads_exports_only(home: Path, sentinel: Path, name: str) -> None:
-    folder = _cache(home)
+    folder = paths.exports().ensure()
     (folder / "songs_2.csv").symlink_to(sentinel)
     (folder / "audit_log.jsonl").write_text("private")
     (folder / "track_cache.json").write_text("private")
-    (folder / "songs_3.csv").write_text("ours")
+    server.format_output([{"name": "ours", "id": "1"}], "none", "csv")
+    (ours,) = folder.glob("export_*")
     answer = server.read_export(name)
     assert answer == "Invalid path"
     assert "songs_2.csv" not in server.list_exports()
-    assert server.read_export("songs_3.csv") == "ours"
+    assert "ours" in server.read_export(ours.name)
 
 
 def test_ac6_a_full_reset_deletes_our_files_only(home: Path, sentinel: Path) -> None:
@@ -1711,10 +1729,10 @@ def test_ac7_replay_comes_from_music_whatever_is_stored(
 ) -> None:
     _store(home, tier)
     production_level(level)
-    assert "Replay 2025, from your Replay 2025 playlist in Music.app" in _serve(
-        "library", action="replay"
-    )
-    older = _serve("library", action="replay", year="2024", format="json")
+    latest = served_answer("library", action="replay")[1]
+    assert "Replay 2025, from your Replay 2025 playlist in Music.app" in latest
+    sent, older = served_answer("library", action="replay", year="2024", format="json")
+    assert rows(sent)[0]["name"] == "Ghosts"
     data = json.loads(older)
     assert data["source"] == "Music.app"
     assert data["replay"] == "2024"
@@ -1730,12 +1748,13 @@ def test_ac7_replay_problems_are_told_apart(
 ) -> None:
     _store(home, 2)
     production_level("api")
-    missing_year = _serve("library", action="replay", year="2019")
+    missing_year = refusal("library", action="replay", year="2019")
     music.replays = []
-    missing = _serve("library", action="replay")
+    sent, missing = served_answer("library", action="replay")
+    assert rows(sent) == []
     music.error = AUTOMATION_DENIED
-    denied = _serve("library", action="replay")
-    albums = _serve("library", action="replay", types="albums")
+    denied = refusal("library", action="replay")
+    albums = refusal("library", action="replay", types="albums")
 
     assert "no Replay 2019 playlist in Music.app" in missing_year
     assert missing.startswith("No Replay playlists in your Music library")
@@ -1758,13 +1777,10 @@ def test_ac7_a_saved_label_is_used_without_the_network(
     _cache(home)
     song_id = SONG_ROW.rsplit("|||", 1)[1]
     track_cache.get_track_cache().set_track_metadata(explicit="Yes", persistent_id=song_id)
-    rows = json.loads(
-        _serve("library", action="search", query="Strobe", fetch_explicit=True, format="json")
-    )
-    assert rows[0]["explicit"] == "Yes"
-    assert "1 explicit removed" in _serve(
-        "library", action="search", query="Strobe", clean_only=True
-    )
+    found = rows(_serve("library", action="search", query="Strobe", fetch_explicit=True))
+    assert found[0]["explicit"] == "yes"
+    sent, text = served_answer("library", action="search", query="Strobe", clean_only=True)
+    assert "1 explicit removed" in text and rows(sent) == []
     assert wire.sent == []
 
 
@@ -1796,7 +1812,7 @@ def test_ac7_an_unknown_label_is_looked_up_once_or_stays_unknown(
     _cache(home)
     production_level("api")
     wire.body = body
-    answer = _serve("library", action="search", query="Strobe", clean_only=True)
+    _, answer = served_answer("library", action="search", query="Strobe", clean_only=True)
     assert note in answer
     # One bounded lookup in the official catalogue. No batch, no web player.
     assert len(wire.sent) == 1
@@ -1816,8 +1832,8 @@ def test_ac7_a_label_that_cannot_be_looked_up_stays_unknown(
     _store(home, tier)
     _cache(home)
     production_level(level)
-    answer = _serve("library", action="search", query="Strobe", clean_only=True)
-    assert "Strobe" in answer
+    sent, answer = served_answer("library", action="search", query="Strobe", clean_only=True)
+    assert rows(sent)[0]["name"] == "Strobe"
     assert "1 could NOT be verified" in answer
     assert all("apple.com/v1/me" not in url for url in wire.urls)
     _assert_only_approved(wire)
@@ -1873,7 +1889,7 @@ def test_ac7_a_default_server_asks_music_once_and_only_when_read(tmp_path: Path)
 
     tools, status, quiet, listed = asyncio.run(talk())
     assert "queue" not in tools
-    assert "Permission level: music (the default)" in status
+    assert rows(status)[0]["level"] == "music"
     assert quiet
     if sys.platform == "darwin":
         assert "Mix" in listed

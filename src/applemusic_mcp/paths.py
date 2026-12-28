@@ -69,6 +69,7 @@ _CACHE_NAMES: Final = (
     ".*.tmp",
 )
 SNAPSHOTS: Final = "snapshots"
+EXPORTS: Final = "exports"
 # Signed-in browser data. The server knows the name and never opens the folder.
 _PROFILE: Final = "chrome"
 # macOS drops this in any folder that was opened in the Finder.
@@ -246,7 +247,8 @@ def _check_root(root: Path, *, dedicated: bool) -> None:
         return
     try:
         with _open_dir(root, create=False) as fd:
-            known = _CONFIG_NAMES + _CACHE_NAMES + _HARMLESS + (SNAPSHOTS, _PROFILE, MARKER_NAME)
+            known = _CONFIG_NAMES + _CACHE_NAMES + _HARMLESS
+            known += (SNAPSHOTS, EXPORTS, _PROFILE, MARKER_NAME)
             strangers = [n for n in os.listdir(fd) if not _matches(n, known)]
     except FileNotFoundError:
         return
@@ -452,22 +454,29 @@ class Folder:
             raise
         return fd
 
-    def read_bytes(self, name: str) -> bytes:
+    def read_bytes(self, name: str, *, limit: int | None = None) -> bytes:
         """Read a file.
 
         Args:
             name: File name, without folders.
+            limit: The most bytes to accept. None for no limit.
 
         Returns:
             Its content.
 
         Raises:
             FileNotFoundError: It does not exist.
-            PathRefused: It is a link, or not a plain file of this user.
+            PathRefused: It is a link, too large, or not a plain file of this user.
         """
         with _open_dir(self.path, create=False) as directory:
             with os.fdopen(self._open(name, os.O_RDONLY, directory), "rb") as f:
-                return f.read()
+                if limit is None:
+                    return f.read()
+                # Counted while reading: a file can grow after its size was looked up.
+                data = f.read(limit + 1)
+        if len(data) > limit:
+            raise PathRefused("it is too large")
+        return data
 
     def read_text(self, name: str) -> str:
         """Read a UTF-8 file. See ``read_bytes``."""
@@ -663,13 +672,18 @@ def config() -> Folder:
 
 
 def cache() -> Folder:
-    """The folder for the track cache, exports and the audit log."""
+    """The folder for the track cache and the audit log."""
     return Folder(cache_dir())
 
 
 def snapshots() -> Folder:
     """The folder for library snapshots."""
     return Folder(cache_dir() / SNAPSHOTS)
+
+
+def exports() -> Folder:
+    """The folder for exported files. Only the export writer creates it."""
+    return Folder(cache_dir() / EXPORTS)
 
 
 # -- ownership ----------------------------------------------------------------

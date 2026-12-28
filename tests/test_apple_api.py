@@ -22,6 +22,9 @@ from applemusic_mcp import (
 from applemusic_mcp import credential_store as cs
 from applemusic_mcp.credential_store import CredentialMissing, StoreLocked
 
+from .served import answer as served_answer
+from .served import is_constant, refusal, rows
+
 CATALOG = "https://api.music.apple.com/v1/catalog/us/songs/1"
 PERSONAL = "https://api.music.apple.com/v1/me/library/playlists"
 
@@ -148,8 +151,9 @@ class TestLevels:
         serve = {name: tool for name, (tool, _) in server._registered_tools.items()}
         assert "Mix" in serve["playlist"](action="list")
         for action in ("status", "info"):
-            assert "Permission level: music" in serve["config"](action=action)
-        assert "capability" in serve["discover"](action="charts")
+            sent, text = served_answer("config", action=action)
+            assert "Permission level: music" in text and rows(sent)[0]["level"] == "music"
+        assert "capability" in refusal("discover", action="charts")
         assert cli.cmd_status(None) == 0
         assert "Credentials: not looked up" in capsys.readouterr().out
         assert len(web.calls) == 0 and signed_in.calls == []
@@ -159,8 +163,8 @@ class TestLevels:
     ):
         production_level("api")
         web.get(re.compile("https://api.music.apple.com/v1/catalog/.*"), json={"results": {}})
-        answer = server._registered_tools["discover"][0](action="charts")
-        assert "capability" not in answer
+        sent, answer = served_answer("discover", action="charts")
+        assert "capability" not in answer and not is_constant(sent, "denied", "unavailable")
         assert len(web.calls) == 1
         sent = web.calls[0].request.headers
         assert sent["Authorization"].startswith("Bearer ey") and "Music-User-Token" not in sent
@@ -186,12 +190,12 @@ class TestLevels:
         What needs no credential still answers."""
         production_level("api")
         signed_in.is_unlocked = False
-        serve = {name: tool for name, (tool, _) in server._registered_tools.items()}
-        assert "locked" in serve["discover"](action="charts")
-        status = serve["config"](action="status")
+        assert "locked" in refusal("discover", action="charts")
+        _, status = served_answer("config", action="status")
         assert "Credentials: could not be read" in status and "locked" in status
         web.get("https://itunes.apple.com/search", json={"results": []})
-        assert "locked" not in serve["catalog"](action="search", query="Strobe")
+        sent, text = served_answer("catalog", action="search", query="Strobe")
+        assert "locked" not in text and rows(sent) == []
         assert [call.request.url.split("?")[0] for call in web.calls] == [
             "https://itunes.apple.com/search"
         ]
@@ -324,12 +328,11 @@ def test_every_request_with_a_credential_goes_through_this_module():
 @pytest.mark.parametrize(
     "error", [StoreLocked("fixed text"), amp_api.WebRouteUnavailable("fixed text")]
 )
-def test_tools_answer_with_the_reason(monkeypatch, error):
-    """A client reads why an operation stopped, not a protocol error."""
+def test_tools_answer_with_a_constant_and_log_the_reason(monkeypatch, error):
+    """A client reads a fixed code, not a protocol error. The reason stays in the log."""
 
     def broken(*args):
         raise error
 
     monkeypatch.setattr(server, "_auth_action", broken)
-    config, _annotations = server._registered_tools["config"]  # as a client reaches it
-    assert config(action="auth-status") == f"Error: {error}"
+    assert refusal("config", action="auth-status") == f"Error: {error}"

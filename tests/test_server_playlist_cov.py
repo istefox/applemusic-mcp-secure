@@ -7040,8 +7040,8 @@ class TestPlaylistTracksLongPlaylist:
         server._playlist_tracks("Long Mix", export="csv", format="none")
         server._playlist_tracks("Long Mix", limit=0, export="json", format="none")
 
-        (csv_file,) = tmp_path.glob("playlist_*.csv")
-        (json_file,) = tmp_path.glob("playlist_*.json")
+        (csv_file,) = (tmp_path / "exports").glob("*.csv")
+        (json_file,) = (tmp_path / "exports").glob("*.json")
         with open(csv_file, newline="", encoding="utf-8") as f:
             assert len(list(csv.DictReader(f))) == 500
         assert len(json.loads(json_file.read_text())) == 2253

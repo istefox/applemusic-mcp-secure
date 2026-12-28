@@ -23,7 +23,7 @@ import sys
 import time
 from typing import Any, Callable, Optional
 
-from . import capabilities, destructive, macperms, processes
+from . import capabilities, destructive, macperms, processes, safe_output
 
 
 def is_available() -> bool:
@@ -1731,27 +1731,39 @@ def get_folder_tree() -> tuple[bool, str]:
         children.setdefault(key, []).append((kind, item_id, name))
 
     out: list[str] = []
+    rows: list[dict[str, Any]] = []
+
+    def put(kind: str, item_id: str, name: str, parent_id: str, depth: int) -> None:
+        out.append("  " * depth + (f"[{name}]" if kind == "F" else name))
+        rows.append(
+            {
+                "type": "folder" if kind == "F" else "playlist",
+                "id": item_id,
+                "parent_id": parent_id,
+                "name": name,
+                "depth": depth,
+            }
+        )
 
     def walk(folder_id: str, depth: int) -> None:
         kids = children.get(folder_id, [])
-        pad = "  " * depth
-        for kind, _, name in kids:
+        for kind, item_id, name in kids:
             if kind == "P":
-                out.append(pad + name)
+                put(kind, item_id, name, folder_id, depth)
         for kind, item_id, name in kids:
             if kind == "F":
-                out.append(f"{pad}[{name}]")
+                put(kind, item_id, name, folder_id, depth)
                 walk(item_id, depth + 1)
 
     top = children.get("", [])
     for kind, item_id, name in top:
         if kind == "F":
-            out.append(f"[{name}]")
+            put(kind, item_id, name, "", 0)
             walk(item_id, 1)
-    for kind, _, name in top:
+    for kind, item_id, name in top:
         if kind == "P":
-            out.append(name)
-    return True, "\n".join(out)
+            put(kind, item_id, name, "", 0)
+    return True, safe_output.Typed("\n".join(out), rows)
 
 
 def create_folder_path(path: str) -> tuple[bool, str]:
@@ -1909,14 +1921,22 @@ def get_playlist_path(playlist_name: str) -> tuple[bool, str]:
                 exit repeat
             end try
         end repeat
-        set AppleScript's text item delimiters to "/"
+        -- Character id 30 (record separator): a name can hold a slash.
+        set AppleScript's text item delimiters to (character id 30)
         return pathParts as text
     end tell
     """
     success, output = run_applescript(script)
     if output.startswith("ERROR:"):
         return False, output[6:]
-    return success, output
+    if not success:
+        return success, output
+    names = output.split("\x1e")
+    rows = [
+        {"type": "folder" if depth < len(names) - 1 else "", "name": name, "depth": depth}
+        for depth, name in enumerate(names)
+    ]
+    return True, safe_output.Typed("/".join(names), rows)
 
 
 def delete_folder(folder_path: str) -> tuple[bool, str]:

@@ -14,6 +14,10 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from applemusic_mcp import policy
+
+from .served import is_constant, rows
+
 # Music.app is only on macOS: there is nothing playing elsewhere, and at the music
 # level no playlists either. Up Next belongs to a web player, which no level reads.
 _MACOS = sys.platform == "darwin"
@@ -38,18 +42,18 @@ REFUSED = [
 ]
 
 
-def _session(args, home):
+def _session(args, home, log):
     env = {**os.environ, "APPLEMUSIC_MCP_HOME": str(home)}
     env.pop("APPLEMUSIC_LEVEL", None)
     env.pop("APPLEMUSIC_ALLOW_UI", None)
     params = StdioServerParameters(
         command=sys.executable, args=["-m", "applemusic_mcp", "serve", *args], env=env
     )
-    return stdio_client(params)
+    return stdio_client(params, errlog=log)
 
 
-async def _with_server(args, home, fn):
-    async with _session(args, home) as (r, w):
+async def _with_server(args, home, fn, log):
+    async with _session(args, home, log) as (r, w):
         async with ClientSession(r, w) as s:
             await s.initialize()
             return await fn(s)
@@ -68,8 +72,8 @@ def _config_file(home):
     return home / ".config" / "applemusic-mcp-secure" / "config.json"
 
 
-def _run(args, home, fn):
-    return asyncio.run(_with_server(args, home, fn))
+def _run(args, home, fn, log=sys.stderr):
+    return asyncio.run(_with_server(args, home, fn, log))
 
 
 @pytest.mark.parametrize("args,expected", EXPOSURE, ids=[" ".join(a) or "unset" for a, _ in EXPOSURE])
@@ -105,29 +109,31 @@ def test_no_level_saves_a_mode_over_the_wire(level, mode, tmp_path):
             s, "config", {"action": "set-pref", "preference": "mode", "string_value": mode}
         ),
     )
-    assert out.startswith("Error: ") and "config action 'set-pref'" in out
+    assert is_constant(out, "denied")
     assert not _config_file(tmp_path).exists()
 
 
 @pytest.mark.parametrize("level", ["music", "api", "web", "full"])
 def test_assistant_signin_refused_at_every_level(level, tmp_path):
     out = _run(["--level", level], tmp_path, lambda s: _call(s, "config", {"action": "signin"}))
-    assert "config action 'signin'" in out and "never available to an assistant" in out
+    assert is_constant(out, "denied")
+    with pytest.raises(policy.PolicyDenied, match="config action 'signin'.*never available to an"):
+        policy.authorize("config", {"action": "signin"})
 
 
 @pytest.mark.parametrize(
     "args,shown",
     [
-        (["--level", "music"], "Permission level: music (set in the MCP client config)"),
-        (["--level", "api"], "Permission level: api (set in the MCP client config)"),
-        (["--level", "full"], "Permission level: api (set in the MCP client config)"),
-        ([], "Permission level: music (the default)"),
+        (["--level", "music"], "music"),
+        (["--level", "api"], "api"),
+        (["--level", "full"], "api"),
+        ([], "music"),
     ],
     ids=["music", "api", "full", "unset"],
 )
 def test_config_info_reports_level(args, shown, tmp_path):
     out = _run(args, tmp_path, lambda s: _call(s, "config", {"action": "info"}))
-    assert shown in out
+    assert rows(out)[0]["level"] == shown
 
 
 async def _call_result(s, tool, arguments):
@@ -148,11 +154,14 @@ async def _call_result(s, tool, arguments):
 )
 def test_api_only_action_at_music_returns_refusal_text(args, tool, arguments, tmp_path):
     # Visible tools whose specific action needs the network must answer with the
-    # level refusal as normal tool text, not a raw exception.
-    is_error, text = _run(args, tmp_path, lambda s: _call_result(s, tool, arguments))
+    # refusal as normal tool text, not a raw exception. The server's log says why.
+    with open(tmp_path / "stderr.txt", "w", encoding="utf-8") as log:
+        is_error, text = _run(args, tmp_path, lambda s: _call_result(s, tool, arguments), log)
     assert not is_error, text
-    assert text.startswith("Error: library action 'browse' was not run (network capability): ")
-    assert "network access is off at level 'music'" in text and "--level" not in text
+    assert is_constant(text, "unavailable")
+    reason = (tmp_path / "stderr.txt").read_text(encoding="utf-8")
+    assert "library action 'browse' was not run (network capability): " in reason
+    assert "network access is off at level 'music'" in reason and "--level" not in reason
 
 
 @pytest.mark.parametrize("args", [["--level", "music"], ["--level", "api"]])
@@ -183,4 +192,4 @@ def test_the_hint_about_old_files_is_not_for_the_client(args, left, tmp_path):
         lines = errlog.read().splitlines()
     assert lines.count("applemusic-mcp-secure migrate-legacy") == (1 if left else 0)
     assert "migrate" not in tools and "legacy" not in tools
-    assert "developer_token" not in answer and "Error" in answer
+    assert is_constant(answer, "denied")  # the fixed text, so no file name either

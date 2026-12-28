@@ -20,6 +20,7 @@ import responses
 from applemusic_mcp import amp_api, audit_log, auth, redaction, safari_player, server
 
 from .fake_keychain import sign_in
+from .served import rows
 
 # Taken at import, before the shared fixture replaces it.
 _REAL_GET_PATH = audit_log.get_audit_log_path
@@ -930,4 +931,5 @@ def test_stdout_carries_only_the_protocol(tmp_path):
         assert marker in err
     seen = err + b"".join(lines).decode()
     assert "SENTINEL" not in seen and "Secret Song" not in seen
-    assert "RATING" in seen
+    (audit,) = [a["result"]["content"][0]["text"] for a in answers if a.get("id") == 2]
+    assert [row["action"] for row in rows(audit)] == ["rating"]

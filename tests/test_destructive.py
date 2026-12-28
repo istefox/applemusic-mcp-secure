@@ -39,14 +39,20 @@ from applemusic_mcp import (
     full_reset,
     paths,
     policy,
+    safe_output,
     server,
     track_cache,
     transport,
 )
 
 from .fake_keychain import FakeKeychain
+from .served import answer as served_answer
+from .served import is_constant, rows
 
 PACKAGE = Path(server.__file__).parent
+# What a client gets instead of any refused change (ADR 0004).
+DENIED = safe_output.failure("denied")
+# The text of the refusal itself, for direct callers.
 REPLY = "Error: This operation is excluded from this release. Perform it manually in Music.app."
 SECRET = "Private Name 7F3A"
 
@@ -282,7 +288,7 @@ def test_inventory_requests_get_the_fixed_reply(
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", macos)
     for tool, arguments in REQUESTS:
         warnings.clear()
-        assert _served(tool, arguments) == REPLY, (tool, arguments)
+        assert _served(tool, arguments) == DENIED, (tool, arguments)
         assert warnings == ONE_WARNING, (tool, arguments)
     assert effects == []
 
@@ -338,8 +344,9 @@ def test_inventory_has_a_request_for_every_excluded_action() -> None:
 def test_inventory_leaves_other_changes_to_the_policy(
     effects: list[str], warnings: list[Any], tool: str, arguments: dict[str, Any]
 ) -> None:
-    answer = _served(tool, arguments)
-    assert answer != REPLY and "was not run" in answer
+    sent, answer = served_answer(tool, **arguments)
+    assert sent == DENIED
+    assert REPLY not in answer and "was not run" in answer
     assert warnings == [] and effects == []
 
 
@@ -368,7 +375,7 @@ def test_inventory_a_move_is_refused_before_its_route_is_known(
     for name in ("is_subscription_playlist", "playlist_name_by_id"):
         monkeypatch.setattr(applescript, name, lambda *a, **k: pytest.fail("looked up"))
     monkeypatch.setattr(amp_api, "resolve_playlist_id", lambda *a, **k: pytest.fail("looked up"))
-    assert _served("playlist", {"action": " Move ", "playlist": SECRET, **target}) == REPLY
+    assert _served("playlist", {"action": " Move ", "playlist": SECRET, **target}) == DENIED
     assert warnings == ONE_WARNING
     assert effects == []
 
@@ -395,17 +402,19 @@ def test_inventory_reads_still_run(monkeypatch: pytest.MonkeyPatch, warnings: li
     monkeypatch.setattr(
         applescript, "get_playlists", lambda *a, **k: (True, [{"name": "Mix", "track_count": 2}])
     )
-    monkeypatch.setattr(server, "_playlist_sorted_view", lambda *a: "sorted view")
-    assert "80/100" in _served("library", {"action": "rate", "rate_action": "get", "track": "a"})
+    view = safe_output.Typed("sorted view", [{"name": "sorted view"}], more="no")
+    monkeypatch.setattr(server, "_playlist_sorted_view", lambda *a: view)
+    sent, text = served_answer("library", action="rate", rate_action="get", track="a")
+    assert "80/100" in text and rows(sent)[0]["stars"] == 4
     assert "Mix" in _served("playlist", {"action": "list"})
-    view = {"action": "tracks", "playlist": "Mix", "sort_by": "artist"}
-    assert _served("playlist", view) == "sorted view"
+    asked = {"action": "tracks", "playlist": "Mix", "sort_by": "artist"}
+    assert rows(_served("playlist", asked)) == [{"name": "sorted view"}]
     assert warnings == []
 
 
 def test_inventory_diagnostic_is_one_redacted_line(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.DEBUG):
-        assert _served("playlist", {"action": "delete", "name": SECRET}) == REPLY
+        assert _served("playlist", {"action": "delete", "name": SECRET}) == DENIED
     assert [r.getMessage() for r in caplog.records] == ["Excluded operation denied"]
     assert SECRET not in caplog.text
 
@@ -425,7 +434,7 @@ def test_inventory_refusal_stands_when_logging_fails(
         patched.setattr(sys, "stderr", stderr)
         with pytest.raises(destructive.DestructiveOperationDenied) as refusal:
             applescript.delete_playlist(SECRET)
-        assert _served("library", {"action": "remove", "track": SECRET}) == REPLY
+        assert _served("library", {"action": "remove", "track": SECRET}) == DENIED
     assert SECRET not in str(refusal.value) and refusal.value.__context__ is None
     assert len(attempts) == 2 and stderr.getvalue() == ""
     assert effects == []
@@ -439,11 +448,11 @@ def test_inventory_refusal_stands_when_the_line_is_filtered(
 
     destructive.logger.addFilter(drop)
     try:
-        assert _served("playlist", {"action": "delete", "name": SECRET}) == REPLY
+        assert _served("playlist", {"action": "delete", "name": SECRET}) == DENIED
     finally:
         destructive.logger.removeFilter(drop)
     assert caplog.records == []
-    assert _served("playlist", {"action": "delete", "name": SECRET}) == REPLY
+    assert _served("playlist", {"action": "delete", "name": SECRET}) == DENIED
     assert len(caplog.records) == 1
 
 
@@ -458,7 +467,7 @@ def test_inventory_audit_files_keep_their_bytes(mock_audit_log_for_all_tests: Pa
     before = _tree(current.parent)
     with pytest.raises(destructive.DestructiveOperationDenied):
         audit_log.clear_audit_log()
-    assert _served("config", {"action": "clear-audit-log"}) == REPLY
+    assert _served("config", {"action": "clear-audit-log"}) == DENIED
     assert _tree(current.parent) == before
 
 
@@ -471,13 +480,15 @@ def cache_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_inventory_a_new_export_deletes_no_old_one(cache_root: Path) -> None:
     cache_root.mkdir()
-    old = [cache_root / f"songs_2001010{n % 10}_{n:06d}.csv" for n in range(60)]
+    folder = cache_root / "exports"
+    folder.mkdir()
+    old = [folder / f"export_2001010{n % 9 + 1}_{n:06d}_{n:08x}.csv" for n in range(60)]
     for path in old:
         path.write_text("x")
         os.utime(path, (1, 1))
     server.format_output([{"name": "a"}], export="json", file_prefix="songs")
     assert all(path.exists() for path in old)
-    assert len(list(cache_root.glob("songs_*"))) == 61
+    assert len(list(folder.glob("export_*"))) == 61
 
 
 def test_inventory_a_first_baseline_is_saved_and_never_replaced(
@@ -698,7 +709,7 @@ def test_independent_of_the_policy(
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     for tool, arguments in REQUESTS:
         warnings.clear()
-        assert _served(tool, arguments) == REPLY, (tool, arguments)
+        assert _served(tool, arguments) == DENIED, (tool, arguments)
         assert warnings == ONE_WARNING, (tool, arguments)
         with pytest.raises(destructive.DestructiveOperationDenied):
             getattr(server, tool)(**arguments)
@@ -709,7 +720,8 @@ def test_independent_of_the_policy(
 def test_independent_policy_refuses_on_its_own(effects: list[str]) -> None:
     """Without the second barrier the first one still lets none of them through."""
     for tool, arguments in REQUESTS:
-        answer = _served(tool, arguments)
+        sent, answer = served_answer(tool, **arguments)
+        assert is_constant(sent, "denied"), (tool, arguments)
         assert answer.startswith("Error: ") and "was not run" in answer, (tool, arguments)
     assert effects == []
 
@@ -783,7 +795,7 @@ def test_isolation_no_environment_opens_it(tmp_path: Path, extra: dict[str, str]
         timeout=60,
     )
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == REPLY  # stdout is the protocol: nothing else goes there
+    assert done.stdout.strip() == DENIED  # stdout is the protocol: nothing else goes there
     assert done.stderr.count("Excluded operation denied") == 2
 
 
@@ -792,8 +804,11 @@ def test_isolation_no_argument_opens_it() -> None:
     for tool in ("playlist", "library", "config"):
         parameters = inspect.signature(getattr(server, tool)).parameters
         assert not {"force", "write_mode", "allow_destructive", "override"} & set(parameters)
-    with pytest.raises(server.ToolFailed, match="unexpected keyword argument"):
+    with pytest.raises(server.ToolFailed) as failed:
         _served("playlist", {"action": "delete", "name": "x", "allow_destructive": True})
+    assert str(failed.value) == safe_output.failure("upstream_error")
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        inspect.signature(server._registered_tools["playlist"][0]).bind(allow_destructive=True)
 
 
 def test_isolation_the_test_fixture_ends_with_its_test(
@@ -868,10 +883,11 @@ def test_recovery_after_a_refusal_the_server_works(
     monkeypatch: pytest.MonkeyPatch, warnings: list[Any]
 ) -> None:
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-    monkeypatch.setattr(applescript, "get_folder_tree", lambda: (True, "Folder"))
+    tree = safe_output.Typed("Folder", [{"name": "Folder"}], more="no")
+    monkeypatch.setattr(applescript, "get_folder_tree", lambda: (True, tree))
     for _ in range(2):
         warnings.clear()
-        assert _served("playlist", {"action": "delete", "name": "x"}) == REPLY
+        assert _served("playlist", {"action": "delete", "name": "x"}) == DENIED
         assert warnings == ONE_WARNING
-        assert _served("playlist", {"action": "folders"}) == "Folder"
+        assert rows(_served("playlist", {"action": "folders"})) == [{"name": "Folder"}]
         assert policy.in_read_only_call() is False

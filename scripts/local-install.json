@@ -46,6 +46,7 @@
     "src/applemusic_mcp/redaction.py",
     "src/applemusic_mcp/safari.py",
     "src/applemusic_mcp/safari_player.py",
+    "src/applemusic_mcp/safe_output.py",
     "src/applemusic_mcp/server.py",
     "src/applemusic_mcp/sign_in.py",
     "src/applemusic_mcp/track_cache.py",

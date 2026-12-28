@@ -27,9 +27,11 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 import applemusic_mcp
-from applemusic_mcp import amp_api, auth, cli, redaction, server, sign_in
+from applemusic_mcp import amp_api, auth, cli, redaction, safe_output, server, sign_in
 
 from .fake_keychain import FakeKeychain, signing_pem
+from .served import answer as served_answer
+from .served import is_constant, refusal, rows
 
 
 @pytest.fixture
@@ -186,12 +188,14 @@ def network(monkeypatch):
 
 @pytest.fixture
 def log():
-    """What a logger of the package writes."""
+    """What the loggers used here write."""
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
-    auth.logger.addHandler(handler)
+    for logger in (auth.logger, server.log):
+        logger.addHandler(handler)
     yield stream
-    auth.logger.removeHandler(handler)
+    for logger in (auth.logger, server.log):
+        logger.removeHandler(handler)
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["success", "error"])
@@ -207,39 +211,34 @@ def test_a_tool_call_redacts_its_token_and_forgets_it(
         return answer
 
     monkeypatch.setattr(server, "_library_recently_played", and_logs)
-    answer = server._registered_tools["library"][0](action="recently_played")
+    client, answer = served_answer("library", action="recently_played")
     assert token in sent  # the token was read and used
     assert ("refused, sent [REDACTED]" in answer) is fails
+    assert "refused, sent" not in client
     assert "later in the same call: [REDACTED]" in log.getvalue()
-    assert token not in answer + log.getvalue()
+    assert token not in client + answer + log.getvalue()
     monkeypatch.undo()  # ``and_logs`` holds the token itself
     assert not _kept(token)
 
 
-def test_a_tool_call_that_raises_forgets_its_token(stored, token, monkeypatch):
+def test_a_tool_call_that_raises_forgets_its_token(stored, token, log, monkeypatch):
     def broken(*args, **kwargs):
         assert redaction.redact_text(auth.get_user_token()) == redaction.REDACTED
         raise KeyError("x")
 
     monkeypatch.setattr(server, "_library_recently_played", broken)
-    with pytest.raises(server.ToolFailed, match="x"):
+    with pytest.raises(server.ToolFailed) as caught:
         server._registered_tools["library"][0](action="recently_played")
+    assert str(caught.value) == _CLIENT_READS
+    assert "library failed: 'x'" in log.getvalue()
     assert not _kept(token)
 
 
 # --- unexpected errors ------------------------------------------------------
 
-try:
-    from mcp.server.mcpserver.exceptions import UnexpectedToolError  # noqa: F401
-except ImportError:
-    _SDK_HIDES_ERRORS = False  # mcp 1.x sends the text of the error to the client
-else:
-    _SDK_HIDES_ERRORS = True  # mcp 2.x sends the tool's name only, and logs the error
-
-# What the client reads when ``_breaks`` or its copy over stdio stops ``library``.
-_CLIENT_READS = "Error executing tool library" + (
-    "" if _SDK_HIDES_ERRORS else ": outer [REDACTED] end"
-)
+# What the client reads when ``_breaks`` or its copy over stdio stops ``library``, with
+# either SDK. The reason is only in the server's log.
+_CLIENT_READS = safe_output.failure("upstream_error")
 
 
 def _breaks(*args, **kwargs):
@@ -280,9 +279,9 @@ def test_an_unexpected_tool_error_reaches_the_client_redacted(stored, token, log
     text = _all_text(caught.value)
     assert str(caught.value) == _CLIENT_READS
     assert token not in text + log.getvalue() and "inner" not in text
-    failed = caught.value.__cause__
-    # The package's own error, whatever the SDK then shows of it.
-    assert isinstance(failed, server.ToolFailed) and str(failed) == "outer [REDACTED] end"
+    assert "outer [REDACTED] end" in log.getvalue()
+    failed = caught.value  # the package's own error, with nothing of the SDK's attached
+    assert isinstance(failed, server.ToolFailed)
     assert failed.__cause__ is None and failed.__context__ is None
     assert not _kept(token)
 
@@ -292,8 +291,7 @@ def test_an_expected_tool_error_is_redacted_too(stored, token, monkeypatch):
         raise amp_api.WebRouteUnavailable(f"refused {auth.get_user_token()} end")
 
     monkeypatch.setattr(server, "_library_recently_played", refused)
-    answer = server._registered_tools["library"][0](action="recently_played")
-    assert answer == "Error: refused [REDACTED] end"
+    assert refusal("library", action="recently_played") == "Error: refused [REDACTED] end"
 
 
 # Runs first in the server process: no other program and no question to macOS about
@@ -342,7 +340,7 @@ def _over_stdio(
     every platform; ``replacement`` can say otherwise.
     """
     script = f"""{_NO_REAL_MAC}
-from applemusic_mcp import auth, credential_store, redaction, server
+from applemusic_mcp import auth, credential_store, redaction, safe_output, server
 
 credential_store._macos_backend = lambda: os._exit(9)
 {permissions}
@@ -397,7 +395,8 @@ def test_without_macos_the_history_is_refused_over_stdio(tmp_path):
             real("the history")  # ends the server
         """
     answers, _ = _over_stdio(elsewhere, [HISTORY], tmp_path)
-    assert answers[0].content[0].text == "Error: snapshot action requires macOS"
+    # The stand-in would have ended the server, so the platform check is what answered.
+    assert is_constant(answers[0].content[0].text, "unavailable")
 
 
 def test_an_unexpected_tool_error_over_stdio(tmp_path):
@@ -415,8 +414,7 @@ def test_an_unexpected_tool_error_over_stdio(tmp_path):
     answers, written = _over_stdio(broken, [HISTORY], tmp_path)
     answer = answers[0].model_dump_json()
     assert answers[0].content[0].text == _CLIENT_READS
-    if _SDK_HIDES_ERRORS:  # then the reason must be in the server's log
-        assert "outer [REDACTED] end" in written
+    assert "outer [REDACTED] end" in written
     assert '"isError":true' in answer or '"is_error":true' in answer
     assert "MadeUp" not in answer + written and "inner" not in answer + written
 
@@ -427,13 +425,13 @@ def test_tool_calls_over_stdio_share_the_developer_token_of_the_server(tmp_path)
         def replaced(*args, **kwargs):
             holder = auth._developer_token.get()  # None outside a lifetime: an error
             holder.calls = getattr(holder, "calls", 0) + 1
-            return f"call {holder.calls}"
+            return safe_output.Typed("", [{"name": f"call {holder.calls}"}], more="no")
         """
     status = ("config", {"action": "status"})  # must not open the keychain either
     answers, _ = _over_stdio(which, [HISTORY, status, HISTORY], tmp_path)
-    first, report, second = (answer.content[0].text for answer in answers)
-    assert (first, second) == ("call 1", "call 2")
-    assert "Credentials: " in report
+    first, report, second = (rows(answer.content[0].text) for answer in answers)
+    assert (first, second) == ([{"name": "call 1"}], [{"name": "call 2"}])
+    assert report[0]["type"] == "access"
 
 
 @pytest.mark.parametrize("command", ["status", "login", "logout", "reset"])

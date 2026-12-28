@@ -11,7 +11,8 @@ import requests
 import responses
 from urllib3.exceptions import MaxRetryError, ProtocolError
 
-from applemusic_mcp import server
+from applemusic_mcp import policy, safe_output, server
+from applemusic_mcp.destructive import DestructiveOperationDenied
 
 from .fake_keychain import sign_in
 from .fake_music_app import FakeMusicApp, track
@@ -581,7 +582,9 @@ class TestAuthTool:
         # As a client calls it: the refusal becomes an answer in the wrapper.
         out = server._registered_tools["config"][0](action=action)
 
-        assert out.startswith("Error:") and answer in out
+        assert out == safe_output.failure("denied")
+        with pytest.raises((policy.PolicyDenied, DestructiveOperationDenied), match=answer):
+            policy.authorize("config", {"action": action})
         assert signed_in.items == before and signed_in.calls == []
         assert (mock_config_dir / "config.json").exists()
 

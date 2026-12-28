@@ -19,9 +19,19 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-from applemusic_mcp import server
+from applemusic_mcp import paths, server
 
 from .fake_keychain import sign_in
+
+
+def _export(tmp_path, content, number=0, kind="csv"):
+    """Put a file with one of our names in the exports folder of ``tmp_path``."""
+    folder = tmp_path / "exports"
+    folder.mkdir(exist_ok=True)
+    file = folder / f"export_20240101_120000_{number:08x}.{kind}"
+    file.write_bytes(content if isinstance(content, bytes) else content.encode())
+    return file
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -154,37 +164,37 @@ class TestClearExports:
     @pytest.mark.usefixtures("upstream_bodies")
     def test_cache_dir_does_not_exist(self, tmp_path):
         nonexistent = tmp_path / "does-not-exist"
-        with patch.object(server, "get_cache_dir", return_value=nonexistent):
+        with patch.object(paths, "cache_dir", return_value=nonexistent):
             out = server.config(action="clear-exports")
-        assert "doesn't exist" in out
+        assert "No export files" in out
+        assert not nonexistent.exists()
 
     @pytest.mark.usefixtures("upstream_bodies")
     def test_no_export_files(self, tmp_path):
-        with patch.object(server, "get_cache_dir", return_value=tmp_path):
+        with patch.object(paths, "cache_dir", return_value=tmp_path):
             out = server.config(action="clear-exports")
         assert "No export files" in out
 
     @pytest.mark.usefixtures("upstream_bodies")
     def test_clears_all_files(self, tmp_path):
         # Write a couple of export files
-        (tmp_path / "playlist_1.csv").write_text("a,b,c")
-        (tmp_path / "library_1.json").write_text('{"x":1}')
+        first = _export(tmp_path, "a,b,c")
+        second = _export(tmp_path, '{"x":1}', kind="json")
         # track_cache.json should be skipped
         (tmp_path / "track_cache.json").write_text("{}")
-        with patch.object(server, "get_cache_dir", return_value=tmp_path):
+        with patch.object(paths, "cache_dir", return_value=tmp_path):
             out = server.config(action="clear-exports")
         assert "Deleted" in out
-        assert not (tmp_path / "playlist_1.csv").exists()
-        assert not (tmp_path / "library_1.json").exists()
+        assert not first.exists()
+        assert not second.exists()
         # track_cache.json stays
         assert (tmp_path / "track_cache.json").exists()
 
     @pytest.mark.usefixtures("upstream_bodies")
     def test_keeps_files_newer_than_days(self, tmp_path):
         # Create a file that is "fresh" (mtime = now)
-        f = tmp_path / "playlist_fresh.csv"
-        f.write_text("data")
-        with patch.object(server, "get_cache_dir", return_value=tmp_path):
+        f = _export(tmp_path, "data")
+        with patch.object(paths, "cache_dir", return_value=tmp_path):
             out = server.config(action="clear-exports", days_old=30)
         # File is newer than 30 days, so it should be kept
         assert f.exists()
@@ -194,8 +204,8 @@ class TestClearExports:
     def test_reports_kb_size(self, tmp_path):
         # Write a file large enough to report in KB
         content = "x" * 1025
-        (tmp_path / "playlist_big.csv").write_text(content)
-        with patch.object(server, "get_cache_dir", return_value=tmp_path):
+        _export(tmp_path, content)
+        with patch.object(paths, "cache_dir", return_value=tmp_path):
             out = server.config(action="clear-exports")
         assert "KB" in out or "bytes" in out
 
@@ -259,7 +269,7 @@ class TestConfigInfo:
 
         with (
             patch.object(server, "get_track_cache", return_value=mock_cache),
-            patch.object(server, "get_cache_dir", return_value=tmp_path),
+            patch.object(paths, "cache_dir", return_value=tmp_path),
             patch.object(al, "get_recent_entries", return_value=[]),
             patch.object(al, "get_audit_log_path", return_value=tmp_path / "audit.log"),
             patch.object(server, "_get_snapshot_dir", return_value=tmp_path),
@@ -282,7 +292,7 @@ class TestConfigInfo:
 
         with (
             patch.object(server, "get_track_cache", return_value=mock_cache),
-            patch.object(server, "get_cache_dir", return_value=tmp_path),
+            patch.object(paths, "cache_dir", return_value=tmp_path),
             patch.object(al, "get_recent_entries", return_value=[]),
             patch.object(al, "get_audit_log_path", return_value=tmp_path / "nope.log"),
             patch.object(server, "_get_snapshot_dir", return_value=tmp_path),
@@ -298,14 +308,13 @@ class TestConfigInfo:
 
         # Write 12 csv files so the ">10 more" branch fires
         for i in range(12):
-            f = tmp_path / f"export_{i:02d}.csv"
-            f.write_text("data" * 300)  # ~1.2KB each
+            _export(tmp_path, "data" * 300, i)  # ~1.2KB each
 
         from applemusic_mcp import audit_log as al
 
         with (
             patch.object(server, "get_track_cache", return_value=mock_cache),
-            patch.object(server, "get_cache_dir", return_value=tmp_path),
+            patch.object(paths, "cache_dir", return_value=tmp_path),
             patch.object(al, "get_recent_entries", return_value=[]),
             patch.object(al, "get_audit_log_path", return_value=tmp_path / "nope.log"),
             patch.object(server, "_get_snapshot_dir", return_value=tmp_path),
@@ -326,7 +335,7 @@ class TestConfigInfo:
 
         with (
             patch.object(server, "get_track_cache", return_value=mock_cache),
-            patch.object(server, "get_cache_dir", return_value=tmp_path / "empty"),
+            patch.object(paths, "cache_dir", return_value=tmp_path / "empty"),
             patch.object(al, "get_recent_entries", return_value=[1, 2, 3, 4, 5]),
             patch.object(al, "get_audit_log_path", return_value=audit_log_path),
             patch.object(server, "_get_snapshot_dir", return_value=tmp_path),
@@ -351,7 +360,7 @@ class TestConfigInfo:
 
         with (
             patch.object(server, "get_track_cache", return_value=mock_cache),
-            patch.object(server, "get_cache_dir", return_value=tmp_path / "empty"),
+            patch.object(paths, "cache_dir", return_value=tmp_path / "empty"),
             patch.object(al, "get_recent_entries", return_value=[]),
             patch.object(al, "get_audit_log_path", return_value=tmp_path / "nope.log"),
             patch.object(server, "_get_snapshot_dir", return_value=snap_dir),
@@ -373,7 +382,7 @@ class TestConfigInfo:
 
         with (
             patch.object(server, "get_track_cache", return_value=mock_cache),
-            patch.object(server, "get_cache_dir", return_value=tmp_path / "empty"),
+            patch.object(paths, "cache_dir", return_value=tmp_path / "empty"),
             patch.object(al, "get_recent_entries", return_value=[]),
             patch.object(al, "get_audit_log_path", return_value=tmp_path / "nope.log"),
             patch.object(server, "_get_snapshot_dir", return_value=tmp_path),
@@ -387,14 +396,13 @@ class TestConfigInfo:
         mock_cache._cache = {}
         mock_cache.cache_file = tmp_path / "tc.json"
 
-        f = tmp_path / "library_big.json"
-        f.write_bytes(b"x" * (1024 * 1024 + 100))
+        _export(tmp_path, b"x" * (1024 * 1024 + 100), kind="json")
 
         from applemusic_mcp import audit_log as al
 
         with (
             patch.object(server, "get_track_cache", return_value=mock_cache),
-            patch.object(server, "get_cache_dir", return_value=tmp_path),
+            patch.object(paths, "cache_dir", return_value=tmp_path),
             patch.object(al, "get_recent_entries", return_value=[]),
             patch.object(al, "get_audit_log_path", return_value=tmp_path / "nope.log"),
             patch.object(server, "_get_snapshot_dir", return_value=tmp_path),
@@ -991,9 +999,8 @@ class TestClearExportsMbSize:
 
     @pytest.mark.usefixtures("upstream_bodies")
     def test_reports_mb_size(self, tmp_path):
-        f = tmp_path / "playlist_huge.csv"
-        f.write_bytes(b"x" * (1024 * 1024 + 1))
-        with patch.object(server, "get_cache_dir", return_value=tmp_path):
+        _export(tmp_path, b"x" * (1024 * 1024 + 1))
+        with patch.object(paths, "cache_dir", return_value=tmp_path):
             out = server.config(action="clear-exports")
         assert "MB" in out
 
@@ -1006,7 +1013,7 @@ class TestConfigInfoCacheSizes:
 
         with (
             patch.object(server, "get_track_cache", return_value=mock_cache),
-            patch.object(server, "get_cache_dir", return_value=tmp_path),
+            patch.object(paths, "cache_dir", return_value=tmp_path),
             patch.object(al, "get_recent_entries", return_value=[]),
             patch.object(al, "get_audit_log_path", return_value=audit_log_path),
             patch.object(server, "_get_snapshot_dir", return_value=snap_dir_path),
@@ -1035,7 +1042,7 @@ class TestConfigInfoCacheSizes:
         mock_cache.cache_file = tmp_path / "tc.json"
 
         # Small file (< 1024 bytes) so it hits the `B` branch
-        (tmp_path / "playlist_tiny.csv").write_bytes(b"a" * 100)
+        tiny = _export(tmp_path, b"a" * 100)
         snap_dir = tmp_path / "snaps"
         snap_dir.mkdir()
 
@@ -1043,13 +1050,13 @@ class TestConfigInfoCacheSizes:
 
         with (
             patch.object(server, "get_track_cache", return_value=mock_cache),
-            patch.object(server, "get_cache_dir", return_value=tmp_path),
+            patch.object(paths, "cache_dir", return_value=tmp_path),
             patch.object(al, "get_recent_entries", return_value=[]),
             patch.object(al, "get_audit_log_path", return_value=tmp_path / "nope.log"),
             patch.object(server, "_get_snapshot_dir", return_value=snap_dir),
         ):
             out = server.config(action="info")
-        assert "playlist_tiny.csv" in out
+        assert tiny.name in out
         assert "100B" in out or "B)" in out
 
     def test_export_file_mb_in_listing(self, mock_config_dir, tmp_path):
@@ -1058,7 +1065,7 @@ class TestConfigInfoCacheSizes:
         mock_cache._cache = {}
         mock_cache.cache_file = tmp_path / "tc.json"
 
-        (tmp_path / "playlist_big.csv").write_bytes(b"x" * (1024 * 1024 + 1))
+        _export(tmp_path, b"x" * (1024 * 1024 + 1))
         snap_dir = tmp_path / "snaps"
         snap_dir.mkdir()
 
@@ -1066,7 +1073,7 @@ class TestConfigInfoCacheSizes:
 
         with (
             patch.object(server, "get_track_cache", return_value=mock_cache),
-            patch.object(server, "get_cache_dir", return_value=tmp_path),
+            patch.object(paths, "cache_dir", return_value=tmp_path),
             patch.object(al, "get_recent_entries", return_value=[]),
             patch.object(al, "get_audit_log_path", return_value=tmp_path / "nope.log"),
             patch.object(server, "_get_snapshot_dir", return_value=snap_dir),
@@ -1089,7 +1096,7 @@ class TestConfigInfoCacheSizes:
 
         with (
             patch.object(server, "get_track_cache", return_value=mock_cache),
-            patch.object(server, "get_cache_dir", return_value=tmp_path / "empty"),
+            patch.object(paths, "cache_dir", return_value=tmp_path / "empty"),
             patch.object(al, "get_recent_entries", return_value=[1]),
             patch.object(al, "get_audit_log_path", return_value=audit_log_path),
             patch.object(server, "_get_snapshot_dir", return_value=snap_dir),
@@ -1113,7 +1120,7 @@ class TestConfigInfoCacheSizes:
 
         with (
             patch.object(server, "get_track_cache", return_value=mock_cache),
-            patch.object(server, "get_cache_dir", return_value=tmp_path / "empty"),
+            patch.object(paths, "cache_dir", return_value=tmp_path / "empty"),
             patch.object(al, "get_recent_entries", return_value=[1]),
             patch.object(al, "get_audit_log_path", return_value=audit_log_path),
             patch.object(server, "_get_snapshot_dir", return_value=snap_dir),
@@ -1161,7 +1168,7 @@ def _info(tmp_path):
 
     with (
         patch.object(server, "get_track_cache", return_value=mock_cache),
-        patch.object(server, "get_cache_dir", return_value=tmp_path),
+        patch.object(paths, "cache_dir", return_value=tmp_path),
         patch.object(al, "get_recent_entries", return_value=[]),
         patch.object(al, "get_audit_log_path", return_value=tmp_path / "audit.log"),
         patch.object(server, "_get_snapshot_dir", return_value=tmp_path),
@@ -1232,9 +1239,10 @@ class TestConfigLevel:
 @pytest.mark.usefixtures("upstream_bodies")
 def test_other_files_in_the_cache_folder_are_not_exports(tmp_path):
     """Only names this server writes are listed or cleared."""
-    other = tmp_path / "notes.csv"
+    other = tmp_path / "exports" / "notes.csv"
+    other.parent.mkdir()
     other.write_text("not ours")
-    with patch.object(server, "get_cache_dir", return_value=tmp_path):
+    with patch.object(paths, "cache_dir", return_value=tmp_path):
         out = server.config(action="clear-exports")
     assert "No export files" in out
     assert other.read_text() == "not ours"

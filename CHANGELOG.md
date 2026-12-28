@@ -32,9 +32,12 @@ The first version with this fork's own name. It is installed from reviewed sourc
 - **Credentials are kept only in the macOS login keychain.** `applemusic-mcp-secure import-key` stores your MusicKit private key there, and the server makes short-lived developer tokens from it in memory. There is no file and no fallback. On Windows and Linux, the tools that need no credential keep working.
 - **`login`, `logout` and `reset` belong to the command line.** `reset` now deletes the private key too, with `config.json`, and asks first. `status` sends nothing to Apple and, at level `music`, doesn't open the keychain. `reset --all` leaves the keychain alone if the config directory doesn't exist, and names `reset` as the way to delete its items.
 - **Token files from earlier versions** are no longer read. They are not deleted.
+- **Every read answers with one JSON object**, for every `format`. It holds at most `limit` rows, never more than 100, and says if there are more. `format="none"` sends only their count. Text from the library and the catalog is cleaned, and marked as external data. Listening dates are sent only with `include_listening_dates=True`.
+- **Exported files** go to a private `exports` folder. Files from earlier versions stay where they are.
 
 ### Removed
 
+- **The `exports://` resources.** A client can't list or read exported files.
 - **The publishing workflows** for PyPI, the MCP registry and GitHub releases do nothing any more.
 - **Signing in** is not available in this version yet, and with it your own library through Apple's API and the web players. A new sign-in page is in the code, switched off until it has been checked with Apple's service.
 - **`login --safari`, `--chrome`, `--dev` and `--port`**, and the token of Apple's web player. What only the web API could do no longer works: favoriting an artist, adding Replay playlists and reading Replay play counts, and off macOS also deleting, renaming and sorting playlists, removing songs, and folders.

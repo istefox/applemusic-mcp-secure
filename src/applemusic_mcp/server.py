@@ -9,8 +9,10 @@ import functools
 import inspect
 import io
 import json
+import math
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -55,9 +57,10 @@ from . import apple_api
 from . import transport as requests
 from . import applescript as asc
 from . import amp_api
-from .track_cache import get_track_cache, get_cache_dir
+from .track_cache import get_track_cache
 from . import audit_log
 from . import redaction
+from . import safe_output
 from . import __version__ as _pkg_version
 from . import paths
 from . import capabilities
@@ -68,6 +71,8 @@ from . import policy
 from . import destructive
 from . import legacy
 from .credential_store import PRIVATE_KEY, USER_TOKEN, CredentialMissing, StoreError
+
+log = redaction.get_logger(__name__)
 
 # Check if AppleScript is available (macOS only)
 APPLESCRIPT_AVAILABLE = asc.is_available()
@@ -216,7 +221,10 @@ def _format_fuzzy_match(fuzzy: FuzzyMatchResult | None) -> str:
     elif fuzzy.match_type == "other_artist":
         parts.append("   Match type: Title only, by a different artist")
 
-    return "\n".join(parts)
+    return safe_output.Typed(
+        "\n".join(parts),
+        shared={"match": fuzzy.match_type, "matched_name": fuzzy.matched_name},
+    )
 
 
 def _normalize_for_match(s: Optional[str]) -> str:
@@ -510,21 +518,139 @@ _EXPORT_TTL_S = 7 * 24 * 3600  # exports older than this are GC'd on the next wr
 _EXPORT_MAX_FILES = 50  # hard cap on retained exports regardless of age
 
 
-def _export_files(cache_dir: Path) -> list[tuple[str, os.stat_result]]:
-    """List the export files of a folder, newest first.
+# An export has one of these headers, whatever the rows hold, so a file that was not
+# written here is recognized. The columns of ``full`` and of Replay go at the end.
+_EXPORT_TRACK = ("name", "duration", "artist", "album", "year", "genre", "explicit", "id")
+_EXPORT_ITEM = (
+    "id",
+    "name",
+    "artist",
+    "album",
+    "type",
+    "category",
+    "year",
+    "genre",
+    "track_count",
+    "smart",
+    "release_date",
+    "date_added",
+    "last_modified",
+    "description",
+    "can_edit",
+    "is_public",
+    "has_catalog",
+)
+_EXPORT_REPLAY = ("rank", "plays", "minutes", "replay")
+_EXPORT_FULL = (
+    "track_number",
+    "disc_number",
+    "has_lyrics",
+    "catalog_id",
+    "composer",
+    "isrc",
+    "is_explicit",
+    "preview_url",
+    "artwork_url",
+)
+_EXPORT_HEADERS = tuple(
+    base + replay + full
+    for base in (_EXPORT_TRACK, _EXPORT_ITEM)
+    for replay in ((), _EXPORT_REPLAY)
+    for full in ((), _EXPORT_FULL)
+)
+_EXPORT_NAME = re.compile(r"export_([0-9]{8}_[0-9]{6})_[0-9a-f]{8}\.(csv|json)")
+_EXPORT_MAX_BYTES = 1024 * 1024  # the most that is read back
+
+
+def _is_export_name(name: str) -> bool:
+    """Whether the name is one that ``_write_export`` gives, with a real date."""
+    match = _EXPORT_NAME.fullmatch(name)
+    if match is None:
+        return False
+    try:
+        time.strptime(match.group(1), "%Y%m%d_%H%M%S")
+    except ValueError:
+        return False
+    return True
+
+
+def _write_export(
+    items: list[dict], kind: str, *, full: bool = False, replay: bool = False
+) -> str:
+    """Write rows to a new file in the private exports folder.
 
     Args:
-        cache_dir: The cache root.
+        items: The rows. Only the columns of the fixed header are written.
+        kind: "csv" or "json".
+        full: Add the extra metadata columns.
+        replay: Add the columns of an Apple Music Replay list.
 
     Returns:
-        Name and stat of each file. The other files that live there (track cache,
-        audit log) are not exports: a client may list and read exports only.
+        The name of the file.
+
+    Raises:
+        FileExistsError: The name is taken; no file is ever replaced.
+        PathRefused: The folder can't be used safely.
+        ValueError: A number is not finite.
     """
-    found = [
-        (name, info)
-        for name, info in paths.Folder(cache_dir).list("*_*.csv", "*_*.json")
-        if name != "track_cache.json"  # the old name of the track cache
-    ]
+    base = _EXPORT_TRACK if "duration" in items[0] else _EXPORT_ITEM
+    fields = base + (_EXPORT_REPLAY if replay else ()) + (_EXPORT_FULL if full else ())
+    if kind == "csv":
+        content = _csv_text(items, list(fields))
+    else:
+        rows = [{key: item[key] for key in fields if key in item} for item in items]
+        content = json.dumps(rows, indent=2, allow_nan=False)
+    folder = paths.exports()
+    folder.ensure()
+    # Several lists can be exported in one second, so the time alone is not enough.
+    return folder.create(f"export_{get_timestamp()}_{secrets.token_hex(4)}.{kind}", content).name
+
+
+def _parse_export(name: str, data: bytes) -> str:
+    """Check an exported file against the fixed headers and render it again.
+
+    Args:
+        name: Its name, which tells the format.
+        data: Its content.
+
+    Returns:
+        The same rows, with each value checked.
+
+    Raises:
+        ValueError: The content is not what ``_write_export`` writes.
+        OutputRefused: A value has a type an export never holds.
+    """
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("a key is there twice")
+        return dict(pairs)
+
+    text = data.decode("utf-8")
+    if name.endswith(".csv"):
+        table = list(csv.reader(io.StringIO(text, newline=""), strict=True))
+        if not table or tuple(table[0]) not in _EXPORT_HEADERS:
+            raise ValueError("unknown columns")
+        if any(len(line) != len(table[0]) for line in table):
+            raise ValueError("a line has a different length")
+        cells = [{k: safe_output.cell(v) for k, v in zip(table[0], line)} for line in table[1:]]
+        return _csv_text(cells, table[0])
+    rows = json.loads(text, object_pairs_hook=unique)
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("not a list of rows")
+    if not any(all(set(row) <= set(header) for row in rows) for header in _EXPORT_HEADERS):
+        raise ValueError("unknown keys")
+    checked = [{k: safe_output.cell(v) for k, v in row.items()} for row in rows]
+    return json.dumps(checked, indent=2, allow_nan=False)
+
+
+def _export_files() -> list[tuple[str, os.stat_result]]:
+    """List the files of the exports folder that have a name we give, newest first.
+
+    Returns:
+        Name and stat of each file. The content is not looked at.
+    """
+    found = [entry for entry in paths.exports().list("export_*") if _is_export_name(entry[0])]
     return sorted(found, key=lambda entry: entry[1].st_mtime, reverse=True)
 
 
@@ -537,22 +663,21 @@ def _csv_text(rows: list[dict], fields: list[str]) -> str:
     return buffer.getvalue()
 
 
-def _gc_exports(cache_dir: Path) -> None:
+def _gc_exports() -> None:
     """Keep the export dir bounded so artifacts never accumulate forever (release
     contract: "cleans up after itself"). Drops timestamped export files older than
-    the TTL and caps the total count. Matches only ``prefix_timestamp`` exports
-    (see ``_export_files``) so it never touches ``cache.json``, the audit log, or
-    the snapshots subdir."""
+    the TTL and caps the total count. Matches only the names of
+    our exports (see ``_export_files``)."""
     destructive.deny()
     try:
-        files = _export_files(cache_dir)
+        files = _export_files()
     except OSError:
         return
     now = time.time()
     for i, (name, info) in enumerate(files):
         try:
             if i >= _EXPORT_MAX_FILES or (now - info.st_mtime) > _EXPORT_TTL_S:
-                paths.Folder(cache_dir).unlink(name)
+                paths.exports().unlink(name)
         except OSError:
             pass
 
@@ -779,7 +904,7 @@ def format_output(
         format: "text" for human-readable, "json", "csv", or "none" (export only)
         export: "none" (default), "csv", or "json" to write file
         full: Include all metadata in exports (extras like artwork, track numbers)
-        file_prefix: Prefix for export filename
+        file_prefix: Not used: the name of an export says nothing about its content
         total_count: Total items before pagination (0 = no pagination info)
         offset: Starting offset for pagination display
         extra_fields: Additional fields to keep in JSON and CSV
@@ -788,9 +913,18 @@ def format_output(
         Formatted string (text or JSON) with optional file path info
     """
     if not items:
-        return "No results" if format != "json" else "[]"
+        return safe_output.nothing("No results" if format != "json" else "[]")
 
     result_parts = []
+    # The rows go along with the text, for the envelope a client gets.
+    following = offset + len(items)
+    rest = total_count > following
+    typed = functools.partial(
+        safe_output.Typed,
+        items=items,
+        more="yes" if rest else "no",
+        next_offset=following if rest else None,
+    )
 
     # Build response content (skip if format="none")
     if format == "json":
@@ -874,71 +1008,14 @@ def format_output(
 
     # Handle file export
     if export in ("csv", "json"):
-        cache_dir = get_cache_dir()
         # Old exports stay where they are: this release deletes no export on its own.
-        # The prefix can hold words of the user: a file name takes no separators.
-        file_name = re.sub(r"[/\\\0]", "_", file_prefix) + f"_{get_timestamp()}.{export}"
-
-        if export == "csv":
-            # Determine fields based on full flag
-            if items and "duration" in items[0]:
-                # `explicit` must ride along here too: the verification note is
-                # suppressed for non-text formats on the grounds that each row
-                # carries the rating, and an export file has no note at all.
-                csv_fields = [
-                    "name",
-                    "duration",
-                    "artist",
-                    "album",
-                    "year",
-                    "genre",
-                    "explicit",
-                    "id",
-                ]
-                csv_fields.extend(extra_fields)
-                if full:
-                    csv_fields += [
-                        "track_number",
-                        "disc_number",
-                        "has_lyrics",
-                        "catalog_id",
-                        "composer",
-                        "isrc",
-                        "is_explicit",
-                        "preview_url",
-                        "artwork_url",
-                    ]
-            else:
-                csv_fields = list(items[0].keys()) if items else []
-
-            content = _csv_text(items, csv_fields)
-        else:  # json
-            kept = {
-                "name",
-                "duration",
-                "artist",
-                "album",
-                "year",
-                "genre",
-                "id",
-                "track_count",
-                "release_date",
-                "explicit",
-                *extra_fields,
-            }
-            rows = (
-                items if full else [{k: v for k, v in item.items() if k in kept} for item in items]
-            )
-            content = json.dumps(rows, indent=2)
-        file_path = paths.Folder(cache_dir).write(file_name, content)
-
-        result_parts.append(f"Exported {len(items)} items: {file_path}")
-        result_parts.append(f"Resource: exports://{file_path.name}")
+        name = _write_export(items, export, full=full, replay="replay" in extra_fields)
+        result_parts.append(f"Exported {len(items)} items: {name}")
 
     if not result_parts:
-        return f"{len(items)} items (use export='csv' or 'json' to save)"
+        return typed(f"{len(items)} items (use export='csv' or 'json' to save)")
 
-    return "\n".join(result_parts)
+    return typed("\n".join(result_parts))
 
 
 BASE_URL = "https://api.music.apple.com/v1"
@@ -969,6 +1046,29 @@ def get_storefront() -> str:
     return prefs.get("storefront", DEFAULT_STOREFRONT)
 
 
+class ToolFailed(Exception):
+    """A failed call, as a client reads it: a constant envelope, without the original error."""
+
+
+class _Server(FastMCP):
+    """The SDK server, with constant text for the errors the SDK writes by itself.
+
+    A rejected argument never reaches ``_tool``: the SDK quotes it in its own message."""
+
+    async def call_tool(self, *args: Any, **kwargs: Any) -> Any:
+        """Call a tool. Takes and returns what the SDK version in use takes and returns.
+
+        Raises:
+            ToolFailed: The arguments are not valid, or the tool failed.
+        """
+        try:
+            return await super().call_tool(*args, **kwargs)
+        except Exception as e:  # noqa: BLE001 - raised again below, as a constant
+            ran = isinstance(e, ToolFailed) or isinstance(e.__cause__, ToolFailed)
+        # Outside the handler, so the SDK's error is not attached to this one.
+        raise ToolFailed(safe_output.failure("upstream_error" if ran else "invalid_request"))
+
+
 # `serverInfo.version` should be OUR version. mcp 1.x has no `version` parameter
 # and reports the mcp library's own version there instead (a client would show
 # "Apple Music 1.25.0"); 2.x accepts one but leaves it blank if unset. Pass it
@@ -976,17 +1076,70 @@ def get_storefront() -> str:
 # The name is this fork's own, so that a client can tell it from upstream's server.
 SERVER_NAME = "io.github.istefox/applemusic-mcp-secure"
 try:
-    mcp = FastMCP(SERVER_NAME, version=_pkg_version)
+    mcp = _Server(SERVER_NAME, instructions=safe_output.TRUST_NOTICE, version=_pkg_version)
 except TypeError:  # mcp 1.x
-    mcp = FastMCP(SERVER_NAME)
-
-
-class ToolFailed(Exception):
-    """An unexpected error in a tool: its redacted text, without the original error."""
+    mcp = _Server(SERVER_NAME, instructions=safe_output.TRUST_NOTICE)
 
 
 # Every registered tool: name -> (function a client reaches, annotations).
 _registered_tools: dict[str, tuple[Callable[..., str], ToolAnnotations]] = {}
+
+
+# Rows a client gets when it names no limit. Direct Python calls keep their own defaults.
+_ROW_LIMITS = {"catalog": 15, "config": 20}
+_ROW_LIMIT = 25
+
+# The formats that ask for rows. ``none``, or any other value, asks for their count.
+_ROW_FORMATS = ("text", "json", "csv")
+
+
+def _client_signature(fn: Callable[..., str]) -> inspect.Signature:
+    """The signature a client sees: that of ``fn``, with the bounded default limit.
+
+    The SDK fills in every default before the call, so a limit the client left out can
+    only be told from a written one when both use the same, valid, value."""
+    signature = inspect.signature(fn)
+    default = _ROW_LIMITS.get(fn.__name__, _ROW_LIMIT)
+    return signature.replace(
+        parameters=[
+            p.replace(default=default) if p.name == "limit" else p
+            for p in signature.parameters.values()
+        ]
+    )
+
+
+def _output_call(tool: str, arguments: dict[str, Any]) -> Optional[safe_output.Call]:
+    """Check the options that bound an answer, before anything is read.
+
+    Args:
+        tool: Name of the tool.
+        arguments: What ``policy.authorize`` returned.
+
+    Returns:
+        What the envelope needs, or None when an option is out of range.
+    """
+    default = _ROW_LIMITS.get(tool, _ROW_LIMIT)
+    limit, offset = arguments.get("limit", default), arguments.get("offset", 0)
+    tracks = arguments.get("max_tracks", 0)  # one request each; 0 is the default of 25
+    for number in (limit, offset, tracks):
+        if isinstance(number, bool) or not isinstance(number, int):
+            return None
+    if not 1 <= limit <= safe_output.MAX_LIMIT or offset < 0:
+        return None
+    if not 0 <= tracks <= safe_output.MAX_LIMIT:
+        return None
+    action = arguments["action"]
+    # A name that the policy doesn't list still reaches the function, which refuses an
+    # excluded change by itself.
+    rule = policy.TOOLS[tool].get(action)
+    return safe_output.Call(
+        tool,
+        rule.alias_of or action if rule else action,
+        limit,
+        dates=arguments.get("include_listening_dates") is True,
+        # Compared as ``format_output`` does. A tool without the option sends rows.
+        count_only=arguments.get("format", "text") not in _ROW_FORMATS,
+    )
 
 
 def _tool(*args, **kwargs):
@@ -997,17 +1150,13 @@ def _tool(*args, **kwargs):
     and files. The function receives the spelling that was checked, not the one
     the client sent.
 
-    It also answers a refusal as tool text.
-
-    A visible tool can still have an action its level can't run (an API-only
-    browse at ``music``), or one that needs a credential the keychain won't give;
-    the refusal raised deep inside becomes a normal "Error: ..." reply instead of
-    a protocol error. The module-level name stays
-    the plain function, so direct calls behave as before."""
+    It is also the one place where an answer is written: ``safe_output`` turns the rows
+    of the result into the envelope, and a refusal into one of its fixed codes. The
+    module-level name stays the plain function, so direct calls behave as before."""
     register = mcp.tool(*args, **kwargs)
 
     def decorate(fn):
-        signature = inspect.signature(fn)
+        signature = _client_signature(fn)
 
         @functools.wraps(fn)
         def level_safe(*a, **kw):
@@ -1017,26 +1166,37 @@ def _tool(*args, **kwargs):
                 try:
                     call = signature.bind(*a, **kw)
                     call.apply_defaults()  # an omitted action is checked like a written one
-                    checked = policy.authorize(fn.__name__, call.arguments)
+                    try:
+                        checked = policy.authorize(fn.__name__, call.arguments)
+                    except policy.PolicyDenied as e:
+                        log.info("%s", redaction.safe_text(e))
+                        return safe_output.failure("denied")
                     # A read that has no way to its data stops here, before any effect
                     # and before a function could try another way.
                     _check_routes(fn.__name__, checked)
+                    bounds = _output_call(fn.__name__, checked)
+                    if bounds is None:
+                        return safe_output.failure("invalid_request")
                     with policy.read_only_call():
-                        return fn(**checked)
+                        return safe_output.serialize(fn(**checked), bounds)
+                except destructive.DestructiveOperationDenied:
+                    return safe_output.failure("denied")  # ``destructive`` logged its line
                 except (
-                    destructive.DestructiveOperationDenied,
                     policy.PolicyDenied,
                     capabilities.CapabilityDenied,
                     StoreError,
                     amp_api.WebRouteUnavailable,
                 ) as e:
-                    return f"Error: {redaction.safe_text(e)}"
+                    log.info("%s", redaction.safe_text(e))
+                    return safe_output.failure("unavailable")
                 except Exception as e:  # noqa: BLE001 - raised again below
-                    failure = redaction.safe_text(e) or type(e).__name__
+                    log.warning("%s failed: %s", fn.__name__, redaction.safe_text(e))
             # Outside the handler: the original error may quote a token, and it would
             # stay attached to this one, which the SDK sends to the client.
-            raise ToolFailed(failure)
+            raise ToolFailed(safe_output.failure("upstream_error"))
 
+        # The SDK builds the schema from this one, not from the wrapped function.
+        level_safe.__signature__ = signature
         register(level_safe)
         _registered_tools[fn.__name__] = (level_safe, kwargs["annotations"])
         return fn
@@ -1044,35 +1204,43 @@ def _tool(*args, **kwargs):
     return decorate
 
 
-# ============ MCP RESOURCES ============
+# ============ EXPORTED FILES ============
+# Plain helpers for this computer. A client can't reach them: the server registers no
+# resource, at any level (ADR 0004).
 
 
-@mcp.resource("exports://list")
 def list_exports() -> str:
-    """List all exported files in the cache directory."""
-    files = _export_files(get_cache_dir())
-    if not files:
-        return "No exports found"
-    return "\n".join(f"{name} ({info.st_size} bytes)" for name, info in files[:50])
+    """List the exported files, newest first: the 50 newest that can be read back."""
+    lines = []
+    for name, info in _export_files()[:50]:
+        try:
+            _parse_export(name, paths.exports().read_bytes(name, limit=_EXPORT_MAX_BYTES))
+        except (OSError, ValueError, RecursionError, csv.Error, safe_output.OutputRefused):
+            continue
+        lines.append(f"{name} ({info.st_size} bytes)")
+    return "\n".join(lines) if lines else "No exports found"
 
 
-@mcp.resource("exports://{filename}")
 def read_export(filename: str) -> str:
-    """Read an exported file from the cache directory."""
-    # The name is client input. The folder takes a plain name only and follows no
-    # link; the list keeps the other files of the cache (audit log, track cache)
-    # out of reach, since they are not exports.
-    folder = paths.Folder(get_cache_dir())
+    """Read an exported file back.
+
+    Args:
+        filename: Its plain name, as ``list_exports`` gives it.
+
+    Returns:
+        The checked rows in the format of the file, or why there are none.
+    """
+    if not _is_export_name(filename):
+        return "Invalid path"
     try:
-        if folder.stat(filename) is None:
-            return f"File not found: {filename}"
-        if filename not in {name for name, _ in _export_files(folder.path)}:
-            return "Invalid path"
-        return folder.read_text(filename)
+        data = paths.exports().read_bytes(filename, limit=_EXPORT_MAX_BYTES)
+        return _parse_export(filename, data)
+    except FileNotFoundError:
+        return f"File not found: {filename}"
     except paths.PathRefused:
         return "Invalid path"
-    except FileNotFoundError:  # deleted since the check
-        return f"File not found: {filename}"
+    except (ValueError, RecursionError, csv.Error, safe_output.OutputRefused):
+        return "Invalid export file"
 
 
 def get_headers() -> dict[str, str]:
@@ -1299,8 +1467,9 @@ def _platform_players() -> str:
 
 # A Chrome player belongs to the process that launched it, so this server could only
 # read a window it had opened itself, and a read never opens one.
-_CHROME_NOT_READ_MSG = (
-    "This read-only server doesn't read the Chrome web player. It reads Music.app (macOS)."
+_CHROME_NOT_READ_MSG = safe_output.fail(
+    "unavailable",
+    "This read-only server doesn't read the Chrome web player. It reads Music.app (macOS).",
 )
 
 
@@ -1521,9 +1690,10 @@ def _playlist_rename_api(name: str, new_name: str) -> str:
     return f"Renamed '{pl['name']}' to '{new_name}'" if ok else f"Error: {msg}"
 
 
-_SESSION_EXPIRED_MSG = (
+_SESSION_EXPIRED_MSG = safe_output.fail(
+    "denied",
     "Error: Apple refused the saved Apple Music session; it has probably expired. "
-    "This version of the server can't renew it."
+    "This version of the server can't renew it.",
 )
 # Apple's throttle is a ROLLING ~60-minute window with no Retry-After header, so
 # "wait a moment" was wrong advice: a short cooldown still 429s, and each retry
@@ -1532,7 +1702,7 @@ _THROTTLED_REASON = (
     "Apple Music is rate-limiting requests (HTTP 429). Apple's window is rolling and "
     "up to ~60 minutes long — a short wait won't clear it, and retrying extends it."
 )
-_SESSION_THROTTLED_MSG = f"Error: {_THROTTLED_REASON}"
+_SESSION_THROTTLED_MSG = safe_output.fail("rate_limited", f"Error: {_THROTTLED_REASON}")
 
 
 def _unchecked_msg(name: str, reason: object) -> str:
@@ -1553,6 +1723,38 @@ def _search_failed_msg(name: str, reason: object) -> str:
     return f"Could not look up '{name}': {reason}"
 
 
+def _failure_code(status: Optional[int]) -> str:
+    """The code a client gets for an HTTP status, or for None when there was no answer."""
+    if status == 429:
+        return "rate_limited"
+    return "denied" if status in (401, 403) else "upstream_error"
+
+
+def _page_state(found: dict, asked: int) -> str:
+    """Whether Apple has more after one page of a list, as "yes", "no" or "unknown".
+
+    Args:
+        found: The part of the answer that holds ``data``, and ``next`` when Apple says so.
+        asked: How many entries the page could hold.
+    """
+    if found.get("next"):
+        return "yes"
+    return "unknown" if len(found.get("data") or []) >= asked else "no"
+
+
+def _page_facts(more: str, next_offset: Optional[int] = None) -> str:
+    """Say what follows the rows of a list, without text for a direct caller.
+
+    Args:
+        more: "yes", "no" or "unknown".
+        next_offset: Offset of the next page, when it is known.
+
+    Returns:
+        An empty text to add after the list. It replaces what the list itself said.
+    """
+    return safe_output.Typed("", more=more, next_offset=next_offset)
+
+
 def _api_error(e: Exception) -> str:
     """Render a failed ``requests`` call for the user, and record its status.
 
@@ -1562,14 +1764,14 @@ def _api_error(e: Exception) -> str:
     swallow errors into empty lists can be attributed correctly (#42)."""
     if isinstance(e, requests.exceptions.InvalidHeader):
         # The message would quote the offending header, which can be the token.
-        return "API Error: a saved sign-in token is malformed."
+        return safe_output.fail("unavailable", "API Error: a saved sign-in token is malformed.")
     resp = getattr(e, "response", None)
     code = getattr(resp, "status_code", None)
     if code is not None:
         amp_api.note_status(code, amp_api.API)
         if code == 429:
             return _SESSION_THROTTLED_MSG
-    return f"API Error: {redaction.safe_text(e)}"
+    return safe_output.fail(_failure_code(code), f"API Error: {redaction.safe_text(e)}")
 
 
 def _catalog_miss_reason(not_found_msg: str, rail: Optional[str] = None) -> str:
@@ -1578,7 +1780,9 @@ def _catalog_miss_reason(not_found_msg: str, rail: Optional[str] = None) -> str:
     false negative (#42). Unlike ``_resolve_failure_msg`` this costs no request:
     on the miss path of a bulk loop, a probe per miss is exactly what you can't
     afford while throttled."""
-    return _THROTTLED_REASON if amp_api.throttled_recently(rail=rail) else not_found_msg
+    if amp_api.throttled_recently(rail=rail):
+        return safe_output.fail("rate_limited", _THROTTLED_REASON)
+    return not_found_msg
 
 
 def _resolve_failure_msg(not_found_msg: str) -> str:
@@ -1590,7 +1794,7 @@ def _resolve_failure_msg(not_found_msg: str) -> str:
         return _SESSION_EXPIRED_MSG
     if st == "throttled":
         return _SESSION_THROTTLED_MSG
-    return f"Error: {not_found_msg}"
+    return safe_output.fail("invalid_request", f"Error: {not_found_msg}")
 
 
 def _unreadable_playlist_msg(playlist: str) -> str:
@@ -1928,15 +2132,17 @@ def _format_applescript_error(raw: str, operation: str = "") -> str:
     """
     op = f" ({operation})" if operation else ""
     category = asc.classify_error(raw)
+    away = functools.partial(safe_output.fail, "unavailable")
+    broken = functools.partial(safe_output.fail, "upstream_error")
 
     if category == asc.ERROR_MUSIC_NOT_RUNNING:
-        return (
+        return away(
             f"Music.app isn't running{op}. Open Music.app, then retry. "
             "(macOS playlist/library operations talk to Music.app via AppleScript "
             "— no developer token required, but the app needs to be running.)"
         )
     if category == asc.ERROR_AUTOMATION_DENIED:
-        return (
+        return away(
             f"Automation permission denied{op}. Your MCP host (Claude Desktop, "
             "your terminal, etc.) hasn't been granted permission to control "
             "Music.app. Open System Settings → Privacy & Security → Automation, "
@@ -1944,22 +2150,22 @@ def _format_applescript_error(raw: str, operation: str = "") -> str:
         )
     if category == asc.ERROR_ACCESSIBILITY_DENIED:
         # A different permission from Automation, and one this server never needs.
-        return (
+        return away(
             f"Accessibility permission denied{op}. This server doesn't use Accessibility, "
             "so there is nothing to allow in System Settings."
         )
     if category == asc.ERROR_ROUTE_DISABLED:
         # Our own refusal: it names the capability and the reason, and no macOS
         # permission would change it.
-        return raw
+        return away(raw)
     if category == asc.ERROR_TIMEOUT:
-        return (
+        return broken(
             f"AppleScript timed out{op}. Music.app may be unresponsive — try "
             "quitting and reopening it, then retry."
         )
     if category == asc.ERROR_SYNTAX:
-        return f"AppleScript syntax error{op} — please report this. Raw: {raw}"
-    return f"AppleScript failed{op}: {raw}"
+        return broken(f"AppleScript syntax error{op} — please report this. Raw: {raw}")
+    return broken(f"AppleScript failed{op}: {raw}")
 
 
 def _attach_error(name: str, raw: str) -> str:
@@ -2018,7 +2224,11 @@ def _apply_pagination(
     # offset == total_count means the caller has paged through everything and is
     # requesting the next (empty) page. Only error when offset exceeds the total.
     if offset > total_count and total_count > 0:
-        return [], total_count, f"Offset {offset} exceeds {total_count} items"
+        return (
+            [],
+            total_count,
+            safe_output.fail("invalid_request", f"Offset {offset} exceeds {total_count} items"),
+        )
 
     if offset > 0:
         items = items[offset:]
@@ -3847,7 +4057,7 @@ def _playlist_list(
     returned page.
     """
     if offset < 0:
-        return f"Offset must be 0 or greater, got {offset}"
+        return safe_output.fail("invalid_request", f"Offset must be 0 or greater, got {offset}")
     playlist_data = []
 
     # Try AppleScript first (local, instant, no auth required)
@@ -3855,7 +4065,7 @@ def _playlist_list(
         success, as_playlists = asc.get_playlists()
         if success:
             if not as_playlists:
-                return "No playlists in library"
+                return safe_output.nothing("No playlists in library")
             for p in as_playlists:
                 playlist_data.append(
                     {
@@ -3869,7 +4079,7 @@ def _playlist_list(
             if filter:
                 playlist_data = [p for p in playlist_data if _loose_contains(filter, p["name"])]
                 if not playlist_data:
-                    return f"No playlists matching '{filter}'"
+                    return safe_output.nothing(f"No playlists matching '{filter}'")
             playlist_data, total_count, error = _apply_pagination(playlist_data, limit, offset)
             if error:
                 return error
@@ -3887,7 +4097,7 @@ def _playlist_list(
         # found" when the real cause is Music.app not running or
         # Automation permissions denied.
         as_error = str(as_playlists) if as_playlists else "AppleScript get_playlists failed"
-        return f"Error listing playlists: {_format_applescript_error(as_error, 'list playlists')}"
+        return "Error listing playlists: " + _format_applescript_error(as_error, 'list playlists')
 
     # Fall back to API (non-macOS only)
     try:
@@ -3937,7 +4147,7 @@ def _playlist_list(
         if filter:
             playlist_data = [p for p in playlist_data if _loose_contains(filter, p["name"])]
             if not playlist_data:
-                return f"No playlists matching '{filter}'"
+                return safe_output.nothing(f"No playlists matching '{filter}'")
 
         playlist_data, total_count, error = _apply_pagination(playlist_data, limit, offset)
         if error:
@@ -4008,20 +4218,25 @@ def _more_items_hint(
     read); the next page starts after the positions covered, not after the rows.
     Only the text format gets a hint: json and csv stay pure data.
     """
-    if format != "text" or shown <= 0:
-        return ""
     next_offset = offset + (shown if covered is None else covered)
+    if next_offset <= offset:
+        return ""
+    # A client gets these facts with every format, the text only with "text".
+    more = "unknown" if total is None else "yes" if next_offset < total else "no"
+    facts = functools.partial(safe_output.Typed, more=more, next_offset=next_offset)
+    if format != "text" or shown <= 0:
+        return facts("")
     if total is None:
-        return (
+        return facts(
             f"\n(More matching {noun} may follow: pass offset={next_offset} for the next "
             "page, or limit=0 for all of them.)"
         )
     if next_offset < total:
-        return (
+        return facts(
             f"\n({total - next_offset} more {noun}: pass offset={next_offset} for the next "
             "page, or limit=0 for all of them.)"
         )
-    return ""
+    return facts("")
 
 
 def _playlist_tracks(
@@ -4042,7 +4257,7 @@ def _playlist_tracks(
     # Resolve playlist parameter
     resolved: ResolvedPlaylist = _resolve_playlist(playlist)
     if resolved.error:
-        return resolved.error
+        return safe_output.fail("invalid_request", resolved.error)
 
     # Apply user preferences
     if fetch_explicit is None:
@@ -4055,7 +4270,9 @@ def _playlist_tracks(
     # Use AppleScript with name (only if we don't have API ID)
     if use_applescript and not use_api:
         if not APPLESCRIPT_AVAILABLE:
-            return "Error: AppleScript (playlist_name) requires macOS"
+            return safe_output.fail(
+        "unavailable", "Error: AppleScript (playlist_name) requires macOS"
+    )
 
         # Read only the window that was asked for. A listing used to fetch a fixed
         # 500 tracks and then page through those, so a longer playlist looked like
@@ -4068,11 +4285,13 @@ def _playlist_tracks(
             resolved.applescript_name, offset, limit, predicate
         )
         if not success:
-            return f"Error: {_format_applescript_error(str(result), 'list playlist tracks')}"
+            return "Error: " + _format_applescript_error(str(result), 'list playlist tracks')
         if total_count == 0 and not filter:
-            return "Playlist is empty"
+            return safe_output.nothing("Playlist is empty")
         if total_count and offset > total_count:
-            return f"Offset {offset} exceeds {total_count} items"
+            return safe_output.fail(
+                "invalid_request", f"Offset {offset} exceeds {total_count} items"
+            )
 
         # Format AppleScript results
         track_data = []
@@ -4335,11 +4554,13 @@ def _playlist_tracks(
                 api_offset += batch_limit
 
             if not all_tracks:
-                return "Playlist is empty"
+                return safe_output.nothing("Playlist is empty")
 
             total_count = true_total if true_total is not None else len(all_tracks)
             if total_count and offset > total_count:
-                return f"Offset {offset} exceeds {total_count} items"
+                return safe_output.fail(
+                    "invalid_request", f"Offset {offset} exceeds {total_count} items"
+                )
 
             track_data = [extract_track_data(t, full) for t in all_tracks]
 
@@ -4359,6 +4580,9 @@ def _playlist_tracks(
                 offset=offset,
             )
             result += _more_items_hint(format, len(track_data), offset, total_count)
+            if true_total is None and len(all_tracks) >= needed:
+                # A full page and no total: nothing says whether the playlist goes on.
+                result += safe_output.Typed("", more="unknown", next_offset=needed)
 
             # Add stats line
             elapsed = time.time() - start_time
@@ -4390,7 +4614,7 @@ def _playlist_tracks(
             api_offset += 100
 
         if not all_tracks:
-            return "Playlist is empty"
+            return safe_output.nothing("Playlist is empty")
 
         track_data = [extract_track_data(t, full) for t in all_tracks]
 
@@ -4439,7 +4663,7 @@ def _playlist_search(
     # Resolve playlist parameter
     resolved: ResolvedPlaylist = _resolve_playlist(playlist)
     if resolved.error:
-        return resolved.error
+        return safe_output.fail("invalid_request", resolved.error)
 
     use_api = bool(resolved.api_id)
     use_applescript = bool(resolved.applescript_name)
@@ -4447,7 +4671,9 @@ def _playlist_search(
     matches = []
 
     if use_applescript and not use_api and not APPLESCRIPT_AVAILABLE:
-        return "Error: playlist_name requires macOS"
+        return safe_output.fail(
+        "unavailable", "Error: playlist_name requires macOS"
+    )
 
     # Prefer native AppleScript on macOS — it's the GROUND TRUTH. The API/cache path
     # lags native writes by minutes (showed just-removed tracks as present and new
@@ -4456,7 +4682,7 @@ def _playlist_search(
         # Use native AppleScript search (fast, same as Music app search field)
         success, result = asc.search_playlist(resolved.applescript_name, query)
         if not success:
-            return f"Error: {_format_applescript_error(str(result), 'search playlist')}"
+            return "Error: " + _format_applescript_error(str(result), 'search playlist')
         for t in result:
             track_id = t.get("id", "")
             matches.append({"name": t["name"], "artist": t["artist"], "id": track_id})
@@ -4480,19 +4706,21 @@ def _playlist_search(
     fuzzy_info = _format_fuzzy_match(resolved.fuzzy_match)
 
     if not matches:
-        return f"No matches for '{query}'{fuzzy_info}"
+        return safe_output.nothing(f"No matches for '{query}'{fuzzy_info}")
 
     def format_match(m: dict) -> str:
         return f"{m['name']} by {m['artist']} {m['id']}"
 
     if len(matches) == 1:
-        return f"Found: {format_match(matches[0])}{fuzzy_info}"
+        return (
+            safe_output.Typed(f"Found: {format_match(matches[0])}", matches, more="no") + fuzzy_info
+        )
 
     output = f"Found {len(matches)} matches:\n"
     output += "\n".join(f"  - {format_match(m)}" for m in matches[:10])
     if len(matches) > 10:
         output += f"\n  ...and {len(matches) - 10} more"
-    return output + fuzzy_info
+    return safe_output.Typed(output, matches, more="no") + fuzzy_info
 
 
 def _is_catalog_id(track_id: str) -> bool:
@@ -4583,7 +4811,7 @@ def _playlist_create(name: str, description: str = "") -> str:
         # the actionable AS error directly. Falling back to API would only
         # help if the user has a token configured AND wants to bypass AS;
         # they can opt in by running on a non-darwin host.
-        return f"Error creating playlist: {_format_applescript_error(result, 'create playlist')}"
+        return "Error creating playlist: " + _format_applescript_error(result, 'create playlist')
 
     # Fall back to API (non-macOS only)
     try:
@@ -4621,7 +4849,7 @@ def _macos_only(action_name: str) -> Optional[str]:
     ``if (err := _macos_only("remove")): return err``.
     """
     if not APPLESCRIPT_AVAILABLE:
-        return f"Error: {action_name} action requires macOS"
+        return safe_output.fail("unavailable", f"Error: {action_name} action requires macOS")
     return None
 
 
@@ -4673,19 +4901,19 @@ def _playlist_create_folder(path: str) -> str:
 def _playlist_tree() -> str:
     """Internal: Show folder hierarchy."""
     if not APPLESCRIPT_AVAILABLE:
-        return "Error: tree view requires macOS"
+        return safe_output.fail("unavailable", "Error: tree view requires macOS")
     success, result = asc.get_folder_tree()
     if success:
-        return result if result.strip() else "No folders found."
+        return result if result.strip() else safe_output.nothing("No folders found.")
     return f"Error: {result}"
 
 
 def _playlist_path(name: str) -> str:
     """Internal: Get the full folder path of a playlist or folder."""
     if not APPLESCRIPT_AVAILABLE:
-        return "Error: path lookup requires macOS"
+        return safe_output.fail("unavailable", "Error: path lookup requires macOS")
     if not name:
-        return "Error: playlist or folder name required"
+        return safe_output.fail("invalid_request", "Error: playlist or folder name required")
     success, result = asc.get_playlist_path(name)
     if success:
         return result
@@ -5954,10 +6182,10 @@ def _playlist_sort_native(
     if not src_id:
         ok, src_id = asc.get_playlist_persistent_id(resolved.applescript_name or playlist)
         if not ok:
-            return f"Error: {_format_applescript_error(str(src_id), 'find playlist')}"
+            return "Error: " + _format_applescript_error(str(src_id), 'find playlist')
     ok, got = asc.get_playlist_sort_rows(src_id)
     if not ok:
-        return f"Error: {_format_applescript_error(str(got), 'read playlist')}"
+        return "Error: " + _format_applescript_error(str(got), 'read playlist')
     kind, rows = got
     if in_place and kind != "user":
         what = {"smart": "a smart playlist", "subscription": "an Apple Music playlist"}.get(
@@ -5974,7 +6202,9 @@ def _playlist_sort_native(
     copy_name = _sort_copy_name(label, sort_by, new_name, in_place)
     ok, copy_id = asc.create_playlist(copy_name, "")
     if not ok:
-        return f"Error creating playlist: {_format_applescript_error(str(copy_id), 'create playlist')}"
+        return "Error creating playlist: " + _format_applescript_error(
+            str(copy_id), "create playlist"
+        )
     ok, res = asc.copy_tracks_in_order(src_id, copy_id, [i + 1 for i in idx], len(rows))
     if not ok:
         return (
@@ -6182,35 +6412,40 @@ def _playlist_sorted_view(
 ) -> str:
     """List a playlist's songs in sorted order. Read-only: nothing is written."""
     if not playlist:
-        return "Error: playlist is required"
+        return safe_output.fail("invalid_request", "Error: playlist is required")
     sort_by = sort_by.strip().lower()
     if sort_by not in playlist_sort.SORT_KEYS:
-        return f"Error: sort_by must be one of {', '.join(playlist_sort.SORT_KEYS)}"
+        return safe_output.fail("invalid_request",
+            f"Error: sort_by must be one of {', '.join(playlist_sort.SORT_KEYS)}"
+        )
     is_api_id = playlist.startswith("p.") and playlist[2:].isalnum()
     if _write_rail("sort") == "native" and not is_api_id:
         resolved = _resolve_playlist(playlist)
         if resolved.error:
-            return resolved.error
+            return safe_output.fail("invalid_request", resolved.error)
         label = resolved.label or playlist
         pid = resolved.persistent_id
         if not pid:
             ok, pid = asc.get_playlist_persistent_id(resolved.applescript_name or playlist)
             if not ok:
-                return f"Error: {_format_applescript_error(str(pid), 'find playlist')}"
+                return "Error: " + _format_applescript_error(str(pid), 'find playlist')
         ok, got = asc.get_playlist_sort_rows(pid)
         if not ok:
-            return f"Error: {_format_applescript_error(str(got), 'read playlist')}"
+            return "Error: " + _format_applescript_error(str(got), 'read playlist')
         rows = got[1]
     else:
         if not _can_use_library_api():
-            return f"Error: reading this playlist needs the sign-in. {_credentials_needed()}"
+            return safe_output.fail(
+                "unavailable",
+                f"Error: reading this playlist needs the sign-in. {_credentials_needed()}",
+            )
         if is_api_id:
             pid = playlist
         else:
             try:
                 pid, _ = _find_api_playlist_by_name(playlist)
             except _SameNamePlaylists as exc:
-                return str(exc)
+                return safe_output.fail("invalid_request", str(exc))
         if not pid:
             return _resolve_failure_msg(f"playlist {playlist!r} not found in your library")
         label = playlist
@@ -6223,12 +6458,19 @@ def _playlist_sorted_view(
             if _loose_contains(filter, r.get("name", "")) or _loose_contains(filter, r.get("artist", ""))
         ]
     if not rows:
-        return f"'{label}' has no songs matching {filter!r}." if filter else f"'{label}' is empty."
+        return safe_output.nothing(
+            f"'{label}' has no songs matching {filter!r}." if filter else f"'{label}' is empty."
+        )
     idx = playlist_sort.order(rows, sort_by)
     limit = limit if limit and limit > 0 else len(rows)
-    return (
+    start = max(0, offset)
+    end = min(start + limit, len(idx))
+    return safe_output.Typed(
         f"'{label}' sorted by {sort_by} ({len(rows)} songs; the playlist itself is unchanged):\n"
-        + playlist_sort.preview(rows, idx, limit=limit, start=max(0, offset))
+        + playlist_sort.preview(rows, idx, limit=limit, start=start),
+        [rows[i] for i in idx[start:end]],
+        more="yes" if end < len(idx) else "no",
+        next_offset=end if end < len(idx) else None,
     )
 
 
@@ -6263,20 +6505,22 @@ def _playlist_copy(source: str = "", new_name: str = "") -> str:
 
         success, _page, total = asc.get_playlist_tracks_page(resolved.applescript_name, 0, 1)
         if not success:
-            return f"Error: {_format_applescript_error(str(_page), 'read source playlist')}"
+            return "Error: " + _format_applescript_error(str(_page), 'read source playlist')
         if not total:
             return f"Error: Playlist '{resolved.label}' is empty"
         # Pin the source before the copy exists: by name, copying "Mix" to a new
         # "Mix" could find the new, empty one.
         success, source_id = asc.get_playlist_persistent_id(resolved.applescript_name)
         if not success:
-            return f"Error: {_format_applescript_error(str(source_id), 'read source playlist')}"
+            return "Error: " + _format_applescript_error(str(source_id), 'read source playlist')
 
         ok, names = asc.get_playlist_names()
         name_taken = ok and any(n.lower() == new_name.lower() for n in names)
         success, new_playlist_id = asc.create_playlist(new_name, "")
         if not success:
-            return f"Error creating playlist: {_format_applescript_error(str(new_playlist_id), 'create destination playlist')}"
+            return "Error creating playlist: " + _format_applescript_error(
+                str(new_playlist_id), "create destination playlist"
+            )
         same_name = (
             f". Another playlist is already named '{new_name}'; use the ID "
             f"{new_playlist_id} to pick this one."
@@ -6659,7 +6903,7 @@ def playlist(
         )
     elif action == "search":
         if not query:
-            return "Error: query required for search"
+            return safe_output.fail("invalid_request", "Error: query required for search")
         return _playlist_search(query, playlist)
     elif action == "create":
         if folder and not name:
@@ -6675,7 +6919,10 @@ def playlist(
                 return _label_write(_playlist_create_api(name, description), rail)
             return _label_write(_playlist_create(name, description), rail)
         else:
-            return "Error: name and/or folder required for create"
+            return safe_output.fail(
+                "invalid_request",
+                "Error: name and/or folder required for create",
+            )
     elif action == "add":
         # dry_run intercepts FIRST — before the swap branch and before the rail
         # split. Ordering matters: with `replace` handled first, a caller asking to
@@ -6725,7 +6972,10 @@ def playlist(
             return _label_write(_playlist_delete_folder(folder), rail)
         playlist_name = name or playlist
         if not playlist_name:
-            return "Error: name, playlist, or folder required for delete"
+            return safe_output.fail(
+                "invalid_request",
+                "Error: name, playlist, or folder required for delete",
+            )
         rail = _write_rail("delete")
         if rail == "web":
             return _label_write(_playlist_delete_api(playlist_name), rail)
@@ -6734,7 +6984,7 @@ def playlist(
         return _label_write(_playlist_delete(playlist_name), rail)
     elif action == "rename":
         if not new_name:
-            return "Error: new_name required for rename"
+            return safe_output.fail("invalid_request", "Error: new_name required for rename")
         if folder:
             # Folder rename has no API implementation — AppleScript only.
             if err := _macos_only("rename folder"):
@@ -6742,7 +6992,10 @@ def playlist(
             return _label_write(_playlist_rename_folder(folder, new_name), "native")
         playlist_name = name or playlist
         if not playlist_name:
-            return "Error: playlist, name, or folder required for rename"
+            return safe_output.fail(
+                "invalid_request",
+                "Error: playlist, name, or folder required for rename",
+            )
         rail = _write_rail("rename")
         if rail == "web":
             return _label_write(_playlist_rename_api(playlist_name, new_name), rail)
@@ -6752,7 +7005,7 @@ def playlist(
     elif action == "create_folder":
         # Backward compat — redirect to create(folder=...)
         if not name:
-            return "Error: name required for create_folder"
+            return safe_output.fail("invalid_request", "Error: name required for create_folder")
         rail = _write_rail("create_folder")
         if rail == "web":
             return _label_write(_folder_create_api(name), rail)
@@ -6761,7 +7014,7 @@ def playlist(
         return _label_write(_playlist_create_folder(name), rail)
     elif action == "move":
         if not playlist:
-            return "Error: playlist required for move"
+            return safe_output.fail("invalid_request", "Error: playlist required for move")
         folder_target = folder or name
         rail = _write_rail("move")
         if rail == "web":
@@ -6812,7 +7065,11 @@ def playlist(
         else:
             return _playlist_tree()
     else:
-        return f"Unknown action: {action}. Use: list, folders (macOS), tracks, search, create, add, copy, move, path (macOS), remove, delete, rename"
+        return safe_output.fail(
+            "invalid_request",
+            f"Unknown action: {action}. Use: list, folders (macOS), tracks, search, create, add, "
+            "copy, move, path (macOS), remove, delete, rename",
+        )
 
 
 # ============ LIBRARY MANAGEMENT ============
@@ -6843,13 +7100,15 @@ def library(
     stars: int = 0,
     year: str = "",
     replay_action: str = "",
+    # Read by ``_tool``, which leaves the dates out unless a client asks for them.
+    include_listening_dates: bool = False,
 ) -> str:
     """Your library. Actions: search, add, recently_played, recently_added, replay, browse, favorites (macOS), rate, remove, snapshot (macOS). action='replay' is Apple Music Replay, the user's yearly listening recap (not playback): ranked top songs, albums or artists with play counts. year='' is the latest year, year='2018' a past year, year='all-time' everything, year='list' the years available; types='songs' (default), 'albums', 'artists' or 'all'; limit/offset page each list (limit=0 for all). It reads the "Replay YYYY" and "Replay All Time" playlists the user added to Music.app (macOS; top songs only, no play counts); this version can't add them. The Replay playlists then work like any playlist in the playlist tool. action='search' searches the user's local library only — for catalog (Apple Music's full library) use catalog(action='search'). For search, types can be 'songs' (default), 'artists', 'albums', 'all', or 'genre' — types='genre' lists the user's own tracks whose genre matches query (e.g. query='Rock'); genre filtering is macOS-only (local Music app). Search returns one page: limit (default 25) caps results and offset pages through larger result sets — the text header shows 'start-end of total' so you know when more remain. action='favorites' lists songs marked Favorite (loved) in Music.app. action='add' adds catalog tracks/albums to your library over the API (needs the user's MusicKit key and sign-in); there is no UI-automation fallback. In api mode, search/browse read via the API and love/dislike rate via the API; star ratings (rate get/set) need native mode (local Music.app). With track empty and artist set, action='rate' acts on the ARTIST (Favorite, the red star in Music's All Artists): rate_action 'love' favorites, 'clear' removes, 'get' says which; artist is a name or catalog artist ID; needs the sign-in (`applemusic-mcp-secure login`)."""
     action = action.lower().strip().replace("-", "_")
 
     if action == "search":
         if not query:
-            return "Error: query is required for search action"
+            return safe_output.fail("invalid_request", "Error: query is required for search action")
         return _library_search(
             query, types, limit, offset, format, export, full, fetch_explicit, clean_only
         )
@@ -6863,7 +7122,10 @@ def library(
             return _library_replay_recap(year, types, limit, offset, format, export, full)
         if sub == "add":
             return _library_replay_add(year)
-        return f"Error: replay_action must be recap (default) or add (got {replay_action!r})"
+        return safe_output.fail(
+            "invalid_request",
+            f"Error: replay_action must be recap (default) or add (got {replay_action!r})",
+        )
     elif action == "recently_added":
         return _library_recently_added(limit, format, export, full)
     elif action == "browse":
@@ -6878,7 +7140,10 @@ def library(
         if rate_action.lower().strip() in _RATING_CHANGES:
             destructive.deny()
         if not rate_action:
-            return "Error: rate_action required (love, dislike, clear, get, set)"
+            return safe_output.fail(
+                "invalid_request",
+                "Error: rate_action required (love, dislike, clear, get, set)",
+            )
         return _library_rate(rate_action, track, artist, stars)
     elif action == "remove":
         destructive.deny()
@@ -6907,7 +7172,11 @@ def library(
         else:
             return _library_snapshot_default()
     else:
-        return f"Unknown action: {action}. Use: search, add, recently_played, recently_added, replay, browse, favorites, rate, remove, snapshot"
+        return safe_output.fail(
+            "invalid_request",
+            f"Unknown action: {action}. Use: search, add, recently_played, recently_added, replay, "
+            "browse, favorites, rate, remove, snapshot",
+        )
 
 
 def _library_search_by_words(query: str, headers: dict, limit: int) -> list[dict]:
@@ -6992,6 +7261,9 @@ def _library_search(
                     else:
                         track["explicit"] = "Unknown"
 
+            # The next page starts after what was read, not after what is shown below.
+            page_end = offset + len(results)
+
             # Deduplicate by track ID (AppleScript can return duplicates)
             results = _deduplicate_by_id(results, keep_no_id=True)
 
@@ -7009,6 +7281,7 @@ def _library_search(
                 total_count=total,
                 offset=offset,
             )
+            out += _page_facts("yes" if page_end < total else "no", page_end)
             return _with_clean_note(out, clean_note, format)
         if not success:
             # Capture so the API-fallback error path can surface what really
@@ -7016,7 +7289,7 @@ def _library_search(
             # would only show "Developer token not found" — hiding the cause.
             asc_error = redaction.safe_text(as_err or "AppleScript search failed")
             if types != "genre" and not (capabilities.current().network and _can_use_library_api()):
-                return f"Error: {_format_applescript_error(asc_error, 'search library')}"
+                return "Error: " + _format_applescript_error(asc_error, 'search library')
         else:
             # AS succeeded with zero results — the song is genuinely not in
             # the user's library. On a tokenless macOS host, cascading to
@@ -7033,9 +7306,11 @@ def _library_search(
             # and wrongly tell a macOS user genre search "isn't available"
             # when it ran fine and simply matched nothing.
             if types == "genre":
-                return f"No tracks found in library with genre matching " f"'{query}'."
+                return safe_output.nothing(
+                    f"No tracks found in library with genre matching '{query}'."
+                )
             if not (capabilities.current().network and _can_use_library_api()):
-                return (
+                return safe_output.nothing(
                     f"No {types} found in library. "
                     f"To search the Apple Music catalog instead, use "
                     f"catalog(action='search', query='...')."
@@ -7049,9 +7324,10 @@ def _library_search(
     # a clear message instead of silently degrading to wrong results.
     if types == "genre":
         hint = f" (AppleScript error: {asc_error})" if asc_error else ""
-        return (
+        return safe_output.fail(
+            "unavailable",
             "Searching the library by genre needs the local Music app on macOS; "
-            f"it isn't available through the Apple Music API.{hint}"
+            f"it isn't available through the Apple Music API.{hint}",
         )
 
     # API fallback (or primary on non-macOS)
@@ -7071,16 +7347,23 @@ def _library_search(
         response.raise_for_status()
         data = response.json()
 
-        songs = data.get("results", {}).get("library-songs", {}).get("data", [])
+        found = data.get("results", {}).get("library-songs", {})
+        songs = found.get("data", [])
+        # The answer holds one page of 25 at most, and no total.
+        page_end = offset + len(songs)
+        more = "yes" if found.get("next") else "unknown" if len(songs) >= min(limit, 25) else "no"
         if not songs and offset == 0:
             songs = _library_search_by_words(query, headers, limit)
+            more = "unknown" if songs else "no"
+            page_end = 0
         if not songs:
             msg = "No songs found"
             if asc_error:
                 # AS failure + zero API hits is the exact case the legacy
                 # error swallowed silently — surface what AS reported.
                 msg += f"\n\n(AppleScript also failed: {asc_error})"
-            return msg
+                return safe_output.fail(_failure_code(None), msg)
+            return safe_output.nothing(msg)
 
         song_data = [extract_track_data(s, full) for s in songs]
 
@@ -7091,13 +7374,14 @@ def _library_search(
         song_data, clean_note = _apply_clean_filter(song_data, clean_only)
 
         out = format_output(song_data, format, export, full, f"search_{query[:20]}")
+        out += _page_facts(more, page_end or None)
         return _with_clean_note(out, clean_note, format)
 
     except requests.exceptions.RequestException as e:
         msg = f"API Error: {redaction.safe_text(e)}"
         if asc_error:
             msg += f"\n\n(AppleScript also failed: {asc_error})"
-        return msg
+        return safe_output.fail(_failure_code(getattr(e.response, "status_code", None)), msg)
     except (FileNotFoundError, ValueError) as e:
         msg = redaction.safe_text(e)
         if asc_error:
@@ -7336,6 +7620,7 @@ def _library_recently_played(
     try:
         headers = get_headers()
         all_tracks = []
+        failed: Optional[int] = None
         max_limit = min(limit, 50)
 
         # API limits to 10 per request, paginate up to max
@@ -7348,6 +7633,7 @@ def _library_recently_played(
                 timeout=REQUEST_TIMEOUT,
             )
             if response.status_code != 200:
+                failed = response.status_code
                 break
             tracks = response.json().get("data", [])
             if not tracks:
@@ -7355,10 +7641,17 @@ def _library_recently_played(
             all_tracks.extend(tracks)
 
         if not all_tracks:
-            return "No recently played tracks"
+            text = "No recently played tracks"
+            if failed is not None:
+                return safe_output.fail(_failure_code(failed), text)
+            return safe_output.nothing(text)
 
         track_data = [extract_track_data(t, full) for t in all_tracks]
-        return format_output(track_data, format, export, full, "recently_played")
+        # The history has no total, so a full page says nothing about what follows it.
+        whole = failed is None and len(all_tracks) < max_limit
+        return format_output(track_data, format, export, full, "recently_played") + _page_facts(
+            "no" if whole else "unknown"
+        )
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -7367,7 +7660,7 @@ def _library_recently_played(
 
 
 _REPLAY_KINDS = ("songs", "albums", "artists")
-_REPLAY_OFF_MSG = (
+_REPLAY_OFF_MSG = safe_output.nothing(
     "Apple Music Replay has nothing for this account yet. Replay needs to be on "
     "(music.apple.com/replay) and builds up as you listen."
 )
@@ -7474,10 +7767,10 @@ def _library_replay_recap(
 ) -> str:
     """Apple Music Replay: a year's (or all-time) top songs, albums and artists."""
     if limit < 0 or offset < 0:
-        return "Error: limit and offset must be 0 or greater"
+        return safe_output.fail("invalid_request", "Error: limit and offset must be 0 or greater")
     kinds, err = _replay_kinds(types)
     if err:
-        return err
+        return safe_output.fail("invalid_request", err)
     if _replay_from_music_app():
         return _library_replay_recap_music_app(year, kinds, limit, offset, format, export, full)
     try:
@@ -7488,10 +7781,10 @@ def _library_replay_recap(
             return _replay_list(periods, format)
         period, err = _replay_pick_period(periods, year)
         if err:
-            return err
+            return safe_output.fail("invalid_request", err)
         summary = amp_api.replay_summary(period["id"], kinds)
         if summary is None:
-            return f"Error: Apple Music has no Replay for {period['name']}"
+            return safe_output.nothing(f"Error: Apple Music has no Replay for {period['name']}")
     except amp_api.ReplayError as e:
         return _replay_error(e)
     except (FileNotFoundError, ValueError) as e:
@@ -7506,14 +7799,16 @@ def _library_replay_recap(
         entries = summary["views"].get(kind, [])
         page, total, perr = _apply_pagination(entries, limit, offset)
         if perr and len(kinds) == 1:
-            return f"Error: {perr}"
+            return safe_output.fail("invalid_request", f"Error: {perr}")
         totals[kind] = total
         sections[kind] = [
             _replay_row(kind, e, rank, label, full) for rank, e in enumerate(page, start=offset + 1)
         ]
 
     if not any(totals.values()):
-        return f"Apple Music Replay {label} has no top {' or '.join(kinds)} yet."
+        return safe_output.nothing(
+            f"Apple Music Replay {label} has no top {' or '.join(kinds)} yet."
+        )
 
     facts = []
     for key, noun in (
@@ -7567,16 +7862,29 @@ def _replay_list(periods: list[dict], format: str) -> str:
                 "in_library": None if have is None else pid in have,
             }
         )
+    listed = functools.partial(
+        safe_output.Typed,
+        # No link or playlist ID: a recap is read by its year.
+        items=[
+            {
+                "type": "year" if isinstance(r["year"], int) else "all-time",
+                "name": r["playlist_name"],
+                "year": r["year"] if isinstance(r["year"], int) else None,
+            }
+            for r in rows
+        ],
+        more="no",
+    )
     if format == "json":
-        return json.dumps(rows)
+        return listed(json.dumps(rows))
     if format == "csv":
         buf = io.StringIO()
         writer = csv.DictWriter(buf, fieldnames=list(rows[0]) if rows else ["id"])
         writer.writeheader()
         writer.writerows(rows)
-        return buf.getvalue()
+        return listed(buf.getvalue())
     if format == "none":
-        return ""
+        return listed("")
     lines = ["Apple Music Replay:"]
     for r in rows:
         line = f"{r['name']}: {r['playlist_name']}"
@@ -7603,7 +7911,7 @@ def _replay_list(periods: list[dict], format: str) -> str:
             f"Add one with {add}, then play it by name, or play a link with "
             "playback(action='play', url=...)."
         )
-    return "\n".join(lines)
+    return listed("\n".join(lines))
 
 
 def _replay_error(e: "amp_api.ReplayError") -> str:
@@ -7611,7 +7919,7 @@ def _replay_error(e: "amp_api.ReplayError") -> str:
         return _SESSION_EXPIRED_MSG
     if e.status == 429:
         return _SESSION_THROTTLED_MSG
-    return f"Error reading Apple Music Replay: {e}"
+    return safe_output.fail("upstream_error", f"Error reading Apple Music Replay: {e}")
 
 
 def _library_replay_add(year: str) -> str:
@@ -7677,29 +7985,37 @@ def _library_replay_recap_music_app(
     Music.app can't read the Home page's Replay shelf, only playlists the user
     added, and has no Replay play counts or album and artist rankings."""
     if not APPLESCRIPT_AVAILABLE:
-        return "Error: Apple Music Replay is read from Music.app, which needs macOS."
+        return safe_output.fail(
+            "unavailable", "Error: Apple Music Replay is read from Music.app, which needs macOS."
+        )
     if "songs" not in kinds:
-        return f"Error: Music.app has only the Replay songs playlists; {_REPLAY_LOCAL_ONLY}."
+        return safe_output.fail(
+            "unavailable",
+            f"Error: Music.app has only the Replay songs playlists; {_REPLAY_LOCAL_ONLY}.",
+        )
     y = (year or "").strip().lower()
     all_time = y.replace("_", "-").replace(" ", "-") in ("all-time", "alltime", "all")
     ok, names = asc.get_playlist_names_starting_with("Replay ")
     if not ok:
-        return f"Error: {_format_applescript_error(str(names), 'read Replay playlists')}"
+        return "Error: " + _format_applescript_error(str(names), 'read Replay playlists')
     found = {m.group(1) for n in names if (m := _REPLAY_LOCAL_RE.fullmatch(n))}
     years = sorted((v for v in found if v.isdigit()), reverse=True)
     periods = (["All Time"] if "All Time" in found else []) + years
     if not periods:
-        return (
+        return safe_output.nothing(
             "No Replay playlists in your Music library. Add them in Music from Replay: Your "
             "Top Music on the Home page (or music.apple.com/replay)."
         )
     available = ", ".join(periods)
     if y == "list":
-        if format == "json":
-            return json.dumps(
-                [{"name": n, "year": int(n) if n.isdigit() else None} for n in periods]
-            )
-        return f"Replay playlists in Music.app: {available}"
+        years_held = [{"name": n, "year": int(n) if n.isdigit() else None} for n in periods]
+        return safe_output.Typed(
+            json.dumps(years_held)
+            if format == "json"
+            else f"Replay playlists in Music.app: {available}",
+            [{"type": "year" if r["year"] else "all-time", **r} for r in years_held],
+            more="no",
+        )
     if all_time:
         label = "All Time"
     elif not y or y == "latest":
@@ -7707,15 +8023,16 @@ def _library_replay_recap_music_app(
     else:
         label = y
     if label not in periods:
-        return (
+        return safe_output.fail(
+            "invalid_request",
             f"Error: no Replay {'All Time' if all_time else year} playlist in Music.app. "
             f"Available: {available}. Add it in Music from Replay: Your Top Music on the "
-            "Home page."
+            "Home page.",
         )
     playlist = f"Replay {label}"
     ok, tracks, total = asc.get_playlist_tracks_page(playlist, offset, limit or asc.ALL_TRACKS)
     if not ok:
-        return f"Error: {_format_applescript_error(str(tracks), 'read the Replay playlist')}"
+        return "Error: " + _format_applescript_error(str(tracks), 'read the Replay playlist')
     rows = [{**t, "rank": rank, "replay": label} for rank, t in enumerate(tracks, start=offset + 1)]
     header = [f"Apple Music Replay {label}, from your {playlist} playlist in Music.app"]
     head = {"replay": label, "source": "Music.app", "playlist": playlist}
@@ -7757,6 +8074,12 @@ def _replay_output(
                     )
                 )
 
+    ends = [
+        offset + len(rows)
+        for kind, rows in sections.items()
+        if offset + len(rows) < totals[kind]
+    ]
+
     if format == "json":
         payload = dict(head)
         for kind, rows in sections.items():
@@ -7796,7 +8119,22 @@ def _replay_output(
                 _more_items_hint(format, len(rows), offset, totals[kind], noun=kind).strip()
             )
         body = "\n".join(line for line in lines if line)
-    return "\n".join(part for part in [body, *exported] if part)
+    return safe_output.Typed(
+        "\n".join(part for part in [body, *exported] if part),
+        [
+            {
+                **{k: v for k, v in row.items() if k not in ("year", "plays")},
+                "type": kind[:-1],
+                "year": int(label) if label.isdigit() else None,
+                "play_count": row.get("plays"),
+            }
+            for kind, rows in sections.items()
+            for row in rows
+        ],
+        more="yes" if ends else "no",
+        # Several lists move on together, so only one list has a next page of its own.
+        next_offset=ends[0] if ends and len(sections) == 1 else None,
+    )
 
 
 # ============ CATALOG SEARCH ============
@@ -7863,7 +8201,10 @@ def _catalog_search(
 
     # Require query for non-music-videos types
     if not query and types != "music-videos":
-        return "Error: query required (except for types='music-videos' which shows featured)"
+        return safe_output.fail(
+            "invalid_request",
+            "Error: query required (except for types='music-videos' which shows featured)",
+        )
 
     try:
         # Without a developer credential songs still have a public source (tier 0 of
@@ -7901,6 +8242,12 @@ def _catalog_search(
             response.raise_for_status()
             data = response.json()
             results = data.get("results", {})
+
+        page = min(limit, 25)
+        states = {_page_state(found, page) for found in results.values()}
+        if public_songs is not None:
+            states = {"unknown" if len(public_songs) >= limit else "no"}
+        more = next((state for state in ("yes", "unknown") if state in states), "no")
 
         # Collect all data for JSON format
         all_data = {"songs": [], "albums": [], "artists": [], "playlists": [], "music-videos": []}
@@ -7973,9 +8320,22 @@ def _catalog_search(
                 ).split("\n")[-1]
             )
 
+        rows = [
+            {
+                **row,
+                "type": kind[:-1],
+                "release_date": row.get("year"),
+                "genre": row.get("genre") or ", ".join(row.get("genres", [])),
+                "description": row.get("curator"),
+            }
+            for kind, found_rows in all_data.items()
+            for row in found_rows
+        ]
+        listed = functools.partial(safe_output.Typed, items=rows, more=more)
+
         # JSON format - return all data
         if format == "json":
-            return json.dumps(all_data, indent=2) + export_msg
+            return listed(json.dumps(all_data, indent=2) + export_msg)
 
         # Text format
         output = []
@@ -8011,7 +8371,9 @@ def _catalog_search(
             for v in all_data["music-videos"]:
                 output.append(f"  {v['name']} - {v['artist']} ({v['duration']}) {v['id']}")
 
-        return ("\n".join(output) + export_msg) if output else "No results found"
+        if not output:
+            return safe_output.nothing("No results found")
+        return listed("\n".join(output) + export_msg)
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -8076,16 +8438,19 @@ def _catalog_resolve_isrc(isrcs: str, format: str = "text", full: bool = False) 
     travels with it, so the caller can tell an unambiguous hit from a judgement call.
     """
     if not isrcs.strip():
-        return "Error: isrcs required (comma-separated or a JSON array)"
+        return safe_output.fail(
+        "invalid_request", "Error: isrcs required (comma-separated or a JSON array)"
+    )
 
     wanted, invalid = _parse_isrc_list(isrcs)
     if not wanted:
         # Easy to land here by passing titles to the wrong action — say so, rather
         # than leaving the caller to guess what a "valid ISRC" is.
-        return (
+        return safe_output.fail(
+            "invalid_request",
             f"Error: no valid ISRCs in input (rejected: {', '.join(invalid[:5])}). "
             "An ISRC looks like USABC1234567. If these are titles, use "
-            "catalog(action='match', tracks=...) instead."
+            "catalog(action='match', tracks=...) instead.",
         )
 
     resolved: dict[str, dict] = {}
@@ -8138,8 +8503,23 @@ def _catalog_resolve_isrc(isrcs: str, format: str = "text", full: bool = False) 
     unmatched = [i for i in asked if i not in resolved]
     never_asked = [i for i in wanted if i not in asked]
 
+    verdicts = {
+        **{i: {**song, "match": "exact"} for i, song in resolved.items()},
+        **{i: {"isrc": i, "match": "none"} for i in unmatched},
+        **{i: {"isrc": i, "match": "unknown"} for i in never_asked},
+    }
+    listed = functools.partial(
+        safe_output.Typed,
+        items=[
+            *({**verdicts[i], "type": "song"} for i in wanted),
+            *({"query": i, "match": "invalid", "type": "song"} for i in invalid),
+        ],
+        code="rate_limited" if throttled and not asked else "ok",
+        more="no",
+    )
+
     if format == "json":
-        return json.dumps(
+        text = json.dumps(
             {
                 "resolved": resolved,
                 "unmatched": unmatched,
@@ -8150,6 +8530,7 @@ def _catalog_resolve_isrc(isrcs: str, format: str = "text", full: bool = False) 
             },
             indent=2,
         )
+        return listed(text)
 
     lines = [f"=== Resolved {len(resolved)}/{len(wanted)} ISRCs in {requests_made} request(s) ==="]
     for isrc, song in resolved.items():
@@ -8168,7 +8549,7 @@ def _catalog_resolve_isrc(isrcs: str, format: str = "text", full: bool = False) 
             "never asked about — their status is UNKNOWN, not 'not in the catalog'. "
             "Re-run with just those once the window clears."
         )
-    return "\n".join(lines)
+    return listed("\n".join(lines))
 
 
 # ============ DRY-RUN TRACK MATCHING ============
@@ -8198,7 +8579,10 @@ def _catalog_match_tracks(
     lookup needed). The ids come back ready to paste into ``playlist(action="add")``.
     """
     if not tracks.strip():
-        return "Error: tracks required (comma-separated, newline-separated, or a JSON array)"
+        return safe_output.fail(
+        "invalid_request",
+        "Error: tracks required (comma-separated, newline-separated, or a JSON array)",
+    )
 
     inputs = _resolve_track(tracks, artist)
     # Deliberately NOT the tool's `limit` — that one means "how many search results",
@@ -8209,22 +8593,26 @@ def _catalog_match_tracks(
     matched: list[dict] = []
     unmatched: list[dict] = []
     never_asked: list[str] = []
+    rows: list[dict[str, Any]] = []  # one per input, in the order they were given
     requests_made = 0
     throttled = False
 
     for i, r in enumerate(considered):
         if r.error:
             unmatched.append({"input": r.raw or r.value, "reason": r.error})
+            rows.append({"query": r.raw or r.value, "match": "invalid"})
             continue
         if r.input_type == InputType.CATALOG_ID:
             # Already an exact reference — spending a request to confirm it would
             # be the same wasted probe the 429 work just removed elsewhere.
             matched.append({"input": r.value, "id": r.value, "confidence": "id"})
+            rows.append({"query": r.value, "id": r.value, "match": "id"})
             continue
         if r.input_type not in (InputType.NAME, InputType.JSON_OBJECT):
             unmatched.append(
                 {"input": r.raw or r.value, "reason": f"{r.input_type.value} can't be name-matched"}
             )
+            rows.append({"query": r.raw or r.value, "match": "invalid"})
             continue
 
         song, err, fuzzy = _find_matching_catalog_song(r.value, r.artist or artist)
@@ -8237,6 +8625,7 @@ def _catalog_match_tracks(
                 never_asked.extend(x.value or x.raw for x in considered[i:])
                 break
             unmatched.append({"input": r.value, "reason": err or "Not found in catalog"})
+            rows.append({"query": r.value, "match": "none"})
             continue
 
         attrs = song.get("attributes", {})
@@ -8251,9 +8640,29 @@ def _catalog_match_tracks(
                 "confidence": fuzzy.match_type if fuzzy else "exact",
             }
         )
+        best = matched[-1]
+        rows.append(
+            {
+                **best,
+                "query": best["input"],
+                "match": best["confidence"],
+                "release_date": best["year"],
+            }
+        )
+
+    rows.extend(
+        {"query": name, "match": "unknown"}
+        for name in [*never_asked, *(x.value or x.raw for x in deferred)]
+    )
+    listed = functools.partial(
+        safe_output.Typed,
+        items=[{**row, "type": "song"} for row in rows],
+        code="rate_limited" if throttled and len(never_asked) == len(considered) else "ok",
+        more="no",
+    )
 
     if format == "json":
-        return json.dumps(
+        text = json.dumps(
             {
                 "matched": matched,
                 "unmatched": unmatched,
@@ -8265,6 +8674,7 @@ def _catalog_match_tracks(
             },
             indent=2,
         )
+        return listed(text)
 
     total = len(considered)
     lines = [
@@ -8313,7 +8723,7 @@ def _catalog_match_tracks(
             "without an artist can land on a different act entirely, and one title often maps to several catalog editions:"
         )
         lines.extend(f"   {m['input']!r} -> {m['name']} - {m['artist']}" for m in inexact)
-    return "\n".join(lines)
+    return listed("\n".join(lines))
 
 
 def _catalog_album_tracks(
@@ -8327,7 +8737,7 @@ def _catalog_album_tracks(
 ) -> str:
     """Internal: Get album tracks."""
     if not album:
-        return "Error: Provide album parameter"
+        return safe_output.fail("invalid_request", "Error: Provide album parameter")
 
     # Resolve album input
     resolved = _resolve_album(album, artist)
@@ -8336,7 +8746,7 @@ def _catalog_album_tracks(
 
     r = resolved[0]  # Only use first resolved album
     if r.error:
-        return f"Error: {r.error}"
+        return safe_output.fail("invalid_request", f"Error: {r.error}")
 
     album_id = None
 
@@ -8346,6 +8756,7 @@ def _catalog_album_tracks(
         album_id = r.value
     elif r.input_type == InputType.NAME:
         # Search for album by name
+        failed = ""  # an unanswered search is not an album that doesn't exist
         try:
             headers = get_headers()
             search_term = f"{r.value} {r.artist}".strip() if r.artist else r.value
@@ -8355,7 +8766,9 @@ def _catalog_album_tracks(
                 params={"term": search_term, "types": "albums", "limit": 5},
                 timeout=REQUEST_TIMEOUT,
             )
-            if response.status_code == 200:
+            if response.status_code != 200:
+                failed = _failure_code(response.status_code)
+            else:
                 albums = response.json().get("results", {}).get("albums", {}).get("data", [])
                 for a in albums:
                     attrs = a.get("attributes", {})
@@ -8368,10 +8781,12 @@ def _catalog_album_tracks(
         except Exception as e:
             if _is_refused_store(e):
                 raise
+            failed = _failure_code(None)
         if not album_id:
-            return f"Album not found: {r.value}"
+            text = f"Album not found: {r.value}"
+            return safe_output.fail(failed, text) if failed else safe_output.nothing(text)
     else:
-        return f"Unsupported input type for album lookup"
+        return safe_output.fail("invalid_request", "Unsupported input type for album lookup")
 
     try:
         headers = get_headers()
@@ -8405,7 +8820,7 @@ def _catalog_album_tracks(
             api_offset += 100
 
         if not all_tracks:
-            return "No tracks found"
+            return safe_output.nothing("No tracks found")
 
         # Extract track data with extras for numbered display
         track_data = [extract_track_data(t, include_extras=True) for t in all_tracks]
@@ -8440,7 +8855,7 @@ def _catalog_album_details(
 ) -> str:
     """Internal: Get complete album details including metadata and tracks."""
     if not album:
-        return "Error: Provide album parameter"
+        return safe_output.fail("invalid_request", "Error: Provide album parameter")
 
     # Resolve album input
     resolved = _resolve_album(album, artist)
@@ -8449,7 +8864,7 @@ def _catalog_album_details(
 
     r = resolved[0]  # Only use first resolved album
     if r.error:
-        return f"Error: {r.error}"
+        return safe_output.fail("invalid_request", f"Error: {r.error}")
 
     album_id = None
 
@@ -8461,10 +8876,13 @@ def _catalog_album_details(
         # Search for album by name using fuzzy matching
         album_match, error, fuzzy_result = _find_matching_catalog_album(r.value, r.artist)
         if error:
-            return f"Album not found: {r.value}"
+            text = f"Album not found: {r.value}"
+            if amp_api.throttled_recently():
+                return safe_output.fail("rate_limited", text)
+            return safe_output.nothing(text)
         album_id = album_match.get("id")
     else:
-        return f"Unsupported input type for album lookup"
+        return safe_output.fail("invalid_request", "Unsupported input type for album lookup")
 
     try:
         headers = get_headers()
@@ -8480,7 +8898,7 @@ def _catalog_album_details(
         album_data = album_response.json().get("data", [])
 
         if not album_data:
-            return "Album not found"
+            return safe_output.nothing("Album not found")
 
         album_obj = album_data[0]
         attrs = album_obj.get("attributes", {})
@@ -8522,6 +8940,20 @@ def _catalog_album_details(
                 break
             api_offset += 100
 
+        genres = attrs.get("genreNames") or [""]
+        rows = [
+            {
+                "type": "album",
+                "id": album_id,
+                "name": attrs.get("name"),
+                "artist": attrs.get("artistName"),
+                "release_date": attrs.get("releaseDate"),
+                "genre": genres[0],
+                "track_count": attrs.get("trackCount"),
+                "description": attrs.get("recordLabel"),
+            }
+        ]
+
         # Format tracks
         for i, track in enumerate(all_tracks, 1):
             track_attrs = track.get("attributes", {})
@@ -8529,8 +8961,20 @@ def _catalog_album_details(
             duration_ms = track_attrs.get("durationInMillis", 0)
             duration = f"{duration_ms // 60000}:{(duration_ms % 60000) // 1000:02d}"
             output_lines.append(f"{i}. {track_name} ({duration})")
+            rows.append(
+                {
+                    "type": "song",
+                    "id": track.get("id"),
+                    "name": track_name,
+                    "artist": track_attrs.get("artistName"),
+                    "duration": duration,
+                    "track_number": i,
+                    "isrc": track_attrs.get("isrc"),
+                    "explicit": _rating_from_song_object(track),
+                }
+            )
 
-        return "\n".join(output_lines)
+        return safe_output.Typed("\n".join(output_lines), rows, more="no")
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -8551,7 +8995,7 @@ def _with_clean_note(out: str, note: str, format: str) -> str:
     """
     if not note or format not in ("text", ""):
         return out
-    return f"{note}\n\n{out}"
+    return f"{note}\n\n" + out
 
 
 # Cap on catalog lookups per call when verifying content ratings. Web sign-in
@@ -8807,27 +9251,32 @@ def _library_browse(
             success, as_songs, true_total, as_err = asc.get_library_songs_page(offset, limit)
             if success:
                 if true_total == 0:
-                    return f"No {item_type} in library"
+                    return safe_output.nothing(f"No {item_type} in library")
                 if offset >= true_total:
-                    return f"Offset {offset} exceeds library size of {true_total} songs"
+                    return safe_output.fail(
+                        "invalid_request",
+                        f"Offset {offset} exceeds library size of {true_total} songs",
+                    )
                 data, clean_note = _build_library_track_data(as_songs, fetch_explicit, clean_only)
                 return _with_clean_note(
                     format_output(
                         data, format, export, full, "songs", total_count=true_total, offset=offset
-                    ),
+                    )
+                    # A page can be shorter than the part of the library it covers.
+                    + _page_facts("yes" if offset + limit < true_total else "no", offset + limit),
                     clean_note,
                     format,
                 )
             as_error = as_err or "AppleScript get_library_songs_page failed"
-            return (
-                f"Error browsing library: {_format_applescript_error(as_error, 'browse library')}"
+            return "Error browsing library: " + _format_applescript_error(
+                as_error, "browse library"
             )
         else:
             # Full fetch: limit=0 (all songs).
             success, as_songs = asc.get_library_songs(0)
             if success:
                 if not as_songs:
-                    return f"No {item_type} in library"
+                    return safe_output.nothing(f"No {item_type} in library")
                 # Paginate BEFORE verifying: rating lookups are network calls,
                 # so they must be bounded by what is actually returned rather
                 # than swept across the whole library.
@@ -8847,8 +9296,8 @@ def _library_browse(
             # found" when the real cause is Music.app not running or
             # Automation permissions denied. Same defense as _playlist_list.
             as_error = str(as_songs) if as_songs else "AppleScript get_library_songs failed"
-            return (
-                f"Error browsing library: {_format_applescript_error(as_error, 'browse library')}"
+            return "Error browsing library: " + _format_applescript_error(
+                as_error, "browse library"
             )
 
     # Fall back to API (non-macOS, or non-songs item_type)
@@ -8863,7 +9312,10 @@ def _library_browse(
             "videos": "library/music-videos",
         }
         if item_type not in type_map:
-            return f"Invalid type: {item_type}. Use: songs, albums, artists, or videos"
+            return safe_output.fail(
+                "invalid_request",
+                f"Invalid type: {item_type}. Use: songs, albums, artists, or videos",
+            )
 
         endpoint = type_map[item_type]
         all_items = []
@@ -8894,7 +9346,13 @@ def _library_browse(
             api_offset += 100
 
         if not all_items:
-            return f"No {item_type} in library"
+            return safe_output.nothing(f"No {item_type} in library")
+
+        # Read up to the limit, with no total: nothing says whether more follows. After a
+        # clean filter the offsets count other rows, so none is given.
+        facts = ""
+        if len(all_items) >= max_to_fetch:
+            facts = _page_facts("unknown", None if clean_only else offset + limit)
 
         # Extract data based on type
         if item_type == "songs":
@@ -8948,7 +9406,8 @@ def _library_browse(
                 f"library_{item_type}",
                 total_count=total_count,
                 offset=offset,
-            ),
+            )
+            + facts,
             clean_note,
             format,
         )
@@ -8983,13 +9442,13 @@ def _library_favorites(
     success, as_songs = asc.get_loved_songs(0)
     if not success:
         as_error = str(as_songs) if as_songs else "AppleScript get_loved_songs failed"
-        return f"Error listing favorites: {_format_applescript_error(as_error, 'list favorites')}"
+        return "Error listing favorites: " + _format_applescript_error(as_error, 'list favorites')
     if not as_songs:
-        return "No favorite songs in library"
+        return safe_output.nothing("No favorite songs in library")
 
     data, clean_note = _build_library_track_data(as_songs, fetch_explicit, clean_only)
     if not data:
-        return "No favorite songs in library"
+        return safe_output.nothing("No favorite songs in library")
     data, total_count, error = _apply_pagination(data, limit, offset)
     if error:
         return error
@@ -9017,12 +9476,15 @@ def _discover_recommendations(limit: int, format: str, export: str, full: bool) 
         data = response.json()
 
         all_items = []
+        more = _page_state(data, 10)
         for rec in data.get("data", []):
             attrs = rec.get("attributes", {})
             title = attrs.get("title", {}).get("stringForDisplay", "Recommendation")
             relationships = rec.get("relationships", {})
             contents = relationships.get("contents", {}).get("data", [])
 
+            if len(contents) > 8:
+                more = "yes"
             for item in contents[:8]:
                 item_attrs = item.get("attributes", {})
                 all_items.append(
@@ -9037,10 +9499,16 @@ def _discover_recommendations(limit: int, format: str, export: str, full: bool) 
                 )
 
         # Apply user's limit to final results
+        if 0 < limit < len(all_items):
+            more = "yes"
         if limit > 0:
             all_items = all_items[:limit]
 
-        return format_output(all_items, format, export, full, "recommendations")
+        return safe_output.Typed(
+            format_output(all_items, format, export, full, "recommendations"),
+            [{**item, "group": item["category"]} for item in all_items],
+            more=more,
+        )
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -9062,7 +9530,7 @@ def _discover_heavy_rotation(format: str, export: str, full: bool) -> str:
 
         items = data.get("data", [])
         if not items:
-            return "No heavy rotation data"
+            return safe_output.nothing("No heavy rotation data")
 
         item_data = []
         for item in items:
@@ -9085,7 +9553,11 @@ def _discover_heavy_rotation(format: str, export: str, full: bool) -> str:
                 }
             )
 
-        return format_output(item_data, format, export, full, "heavy_rotation")
+        return safe_output.Typed(
+            format_output(item_data, format, export, full, "heavy_rotation"),
+            [{**item, "type": item["type"].replace(" ", "-")} for item in item_data],
+            more="yes" if data.get("next") else "unknown",  # Apple states no page size here
+        )
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -9121,7 +9593,7 @@ def _library_recently_added(limit: int, format: str, export: str, full: bool) ->
             offset += 25
 
         if not all_items:
-            return "No recently added content"
+            return safe_output.nothing("No recently added content")
 
         item_data = []
         for item in all_items:
@@ -9144,7 +9616,8 @@ def _library_recently_added(limit: int, format: str, export: str, full: bool) ->
                 }
             )
 
-        return format_output(item_data, format, export, full, "recently_added")
+        more = "unknown" if len(all_items) >= max_to_fetch else "no"
+        return format_output(item_data, format, export, full, "recently_added") + _page_facts(more)
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -9167,7 +9640,9 @@ def _discover_personal_station() -> str:
 
         stations = data.get("data", [])
         if not stations:
-            return "No personal station found (may require more listening history)"
+            return safe_output.nothing(
+                "No personal station found (may require more listening history)"
+            )
 
         station = stations[0]
         attrs = station.get("attributes", {})
@@ -9182,7 +9657,8 @@ def _discover_personal_station() -> str:
             "",
             "This station plays music based on your listening history and preferences.",
         ]
-        return "\n".join(output)
+        row = {"type": "station", "id": station_id, "name": attrs.get("name")}
+        return safe_output.Typed("\n".join(output), [row], more="no")
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -9223,24 +9699,34 @@ def discover(
             return _discover_charts(chart_type, sf)
         elif action == "top_songs":
             if not artist:
-                return "Error: artist required for top_songs"
+                return safe_output.fail("invalid_request", "Error: artist required for top_songs")
             return _discover_top_songs(artist, sf)
         elif action == "similar_artists":
             if not artist:
-                return "Error: artist required for similar_artists"
+                return safe_output.fail(
+                    "invalid_request",
+                    "Error: artist required for similar_artists",
+                )
             return _discover_similar_artists(artist, sf)
         elif action == "song_station":
             if not song_id:
-                return "Error: song_id required for song_station"
+                return safe_output.fail(
+                    "invalid_request",
+                    "Error: song_id required for song_station",
+                )
             return _discover_song_station(song_id, sf)
         else:
-            return f"Unknown action: {action}. Use: recommendations, heavy_rotation, personal_station, charts, top_songs, similar_artists, song_station"
+            return safe_output.fail(
+                "invalid_request",
+                f"Unknown action: {action}. Use: recommendations, heavy_rotation, "
+                "personal_station, charts, top_songs, similar_artists, song_station",
+            )
 
 
 def _discover_top_songs(artist: str, storefront: str = "") -> str:
     """Internal: Get artist's top songs."""
     if not artist:
-        return "Error: Provide artist parameter"
+        return safe_output.fail("invalid_request", "Error: Provide artist parameter")
 
     try:
         headers = get_headers()
@@ -9274,7 +9760,7 @@ def _discover_top_songs(artist: str, storefront: str = "") -> str:
             artists = search_response.json().get("results", {}).get("artists", {}).get("data", [])
 
             if not artists:
-                return f"No artist found matching '{artist}'"
+                return safe_output.nothing(f"No artist found matching '{artist}'")
 
             artist_data = artists[0]
             artist_id = artist_data.get("id")
@@ -9287,9 +9773,11 @@ def _discover_top_songs(artist: str, storefront: str = "") -> str:
             timeout=REQUEST_TIMEOUT,
         )
         response.raise_for_status()
-        songs = response.json().get("data", [])
+        data = response.json()
+        songs = data.get("data", [])
 
         output = [f"=== Top Songs by {artist_actual_name} ==="]
+        rows = []
         for i, song in enumerate(songs, 1):
             attrs = song.get("attributes", {})
             name = attrs.get("name", "Unknown")
@@ -9298,8 +9786,23 @@ def _discover_top_songs(artist: str, storefront: str = "") -> str:
             output.append(
                 f"{i}. {name}" + (f" ({album})" if album else "") + f" [catalog ID: {song_id}]"
             )
+            rows.append(
+                {
+                    "type": "song",
+                    "rank": i,
+                    "id": song_id,
+                    "name": attrs.get("name"),
+                    "artist": attrs.get("artistName"),
+                    "album": album,
+                    "duration": format_duration(attrs.get("durationInMillis", 0)),
+                    "explicit": _rating_from_song_object(song),
+                }
+            )
 
-        return "\n".join(output) if len(output) > 1 else "No top songs found"
+        if not rows:
+            return safe_output.nothing("No top songs found")
+        more = "yes" if data.get("next") else "unknown"
+        return safe_output.Typed("\n".join(output), rows, more=more)
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -9310,7 +9813,7 @@ def _discover_top_songs(artist: str, storefront: str = "") -> str:
 def _discover_similar_artists(artist: str, storefront: str = "") -> str:
     """Internal: Get similar artists."""
     if not artist:
-        return "Error: Provide artist parameter"
+        return safe_output.fail("invalid_request", "Error: Provide artist parameter")
 
     try:
         headers = get_headers()
@@ -9344,7 +9847,7 @@ def _discover_similar_artists(artist: str, storefront: str = "") -> str:
             artists = search_response.json().get("results", {}).get("artists", {}).get("data", [])
 
             if not artists:
-                return f"No artist found matching '{artist}'"
+                return safe_output.nothing(f"No artist found matching '{artist}'")
 
             artist_data = artists[0]
             artist_id = artist_data.get("id")
@@ -9357,17 +9860,23 @@ def _discover_similar_artists(artist: str, storefront: str = "") -> str:
             timeout=REQUEST_TIMEOUT,
         )
         response.raise_for_status()
-        similar = response.json().get("data", [])
+        data = response.json()
+        similar = data.get("data", [])
 
         output = [f"=== Artists Similar to {artist_actual_name} ==="]
+        rows = []
         for artist in similar:
             attrs = artist.get("attributes", {})
             name = attrs.get("name", "Unknown")
             genres = ", ".join(attrs.get("genreNames", [])[:2])
             artist_id = artist.get("id")
             output.append(f"{name} ({genres}) [artist ID: {artist_id}]")
+            rows.append({"type": "artist", "id": artist_id, "name": attrs.get("name")})
 
-        return "\n".join(output) if len(output) > 1 else "No similar artists found"
+        if not rows:
+            return safe_output.nothing("No similar artists found")
+        more = "yes" if data.get("next") else "unknown"
+        return safe_output.Typed("\n".join(output), rows, more=more)
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -9391,14 +9900,19 @@ def _discover_song_station(song_id: str, storefront: str = "") -> str:
 
         stations = data.get("data", [])
         if not stations:
-            return "No station found for this song"
+            return safe_output.nothing("No station found for this song")
 
         station = stations[0]
         attrs = station.get("attributes", {})
         name = attrs.get("name", "Unknown Station")
         station_id = station.get("id")
 
-        return f"Station: {name}\nStation ID: {station_id}\n\nUse this station to discover music similar to this song."
+        return safe_output.Typed(
+            f"Station: {name}\nStation ID: {station_id}\n\n"
+            "Use this station to discover music similar to this song.",
+            [{"type": "station", "id": station_id, "name": attrs.get("name")}],
+            more="no",
+        )
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -9460,27 +9974,47 @@ def _rate_artist(action: str, artist: str) -> str:
     if action.lower().strip() in _RATING_CHANGES:
         destructive.deny()
     if action not in ("love", "clear", "get"):
-        return "Error: artists can only be loved (favorited) or cleared; get shows which"
+        return safe_output.fail(
+            "invalid_request",
+            "Error: artists can only be loved (favorited) or cleared; get shows which",
+        )
     # Favorite artists exist only in the web player's own service.
     capabilities.require("web", "Favorite artists")
     if not _can_use_library_api():
-        return (
+        return safe_output.fail(
+            "unavailable",
             "Error: favoriting artists needs the Apple Music sign-in; Music.app has no "
-            f"way to favorite an artist. {_credentials_needed()}"
+            f"way to favorite an artist. {_credentials_needed()}",
         )
     try:
         matches = _find_catalog_artists(artist.strip())
         if not matches:
-            return f"Error: No artist named '{artist}' found. Try the catalog artist ID."
+            return safe_output.nothing(
+                f"Error: No artist named '{artist}' found. Try the catalog artist ID."
+            )
         if len(matches) > 1:
             options = ", ".join(f"{n} ({g}) [ID {i}]" for i, n, g in matches)
-            return f"Error: '{artist}' matches several artists: {options}. Pass the artist ID."
+            return safe_output.fail(
+                "invalid_request",
+                f"Error: '{artist}' matches several artists: {options}. Pass the artist ID.",
+            )
         aid, name, _ = matches[0]
         if action == "get":
             state = amp_api.artist_in_favorites(aid, get_storefront())
             if state is None:
                 return f"Error: couldn't read whether {name} is a favorite"
-            return f"{name}: {'Favorite' if state else 'not a favorite'}"
+            return safe_output.Typed(
+                f"{name}: {'Favorite' if state else 'not a favorite'}",
+                [
+                    {
+                        "type": "artist",
+                        "id": aid,
+                        "name": name,
+                        "rating": "favorite" if state else "none",
+                    }
+                ],
+                more="no",
+            )
         want = action == "love"
         ok, msg = amp_api.favorite_artist(aid, want)
         if not ok:
@@ -9509,13 +10043,19 @@ def _library_rate(
         return _rate_artist(action, artist)
 
     if not track:
-        return "Error: Provide track parameter"
+        return safe_output.fail("invalid_request", "Error: Provide track parameter")
 
     if action == "clear":
-        return "Error: clear is for artists (give artist, no track). Songs: love, dislike, get, set"
+        return safe_output.fail(
+            "invalid_request",
+            "Error: clear is for artists (give artist, no track). Songs: love, dislike, get, set",
+        )
 
     if action not in ("love", "dislike", "get", "set"):
-        return f"Invalid action: {action}. Use: love, dislike, get, set"
+        return safe_output.fail(
+            "invalid_request",
+            f"Invalid action: {action}. Use: love, dislike, get, set",
+        )
 
     # Resolve track input (only single track supported for rating)
     resolved = _resolve_track(track, artist)
@@ -9524,7 +10064,7 @@ def _library_rate(
 
     r = resolved[0]  # Only use first resolved track
     if r.error:
-        return f"Error: {r.error}"
+        return safe_output.fail("invalid_request", f"Error: {r.error}")
 
     track_name = ""
     track_artist = r.artist or artist
@@ -9546,7 +10086,7 @@ def _library_rate(
 
         # For get/set, need to look up track name for AppleScript
         if not APPLESCRIPT_AVAILABLE:
-            return _STAR_NATIVE_ONLY
+            return safe_output.fail("unavailable", _STAR_NATIVE_ONLY)
         try:
             headers = get_headers()
             response = apple_api.get(
@@ -9564,34 +10104,46 @@ def _library_rate(
             if _is_refused_store(e):
                 raise
         if not track_name:
-            return f"Error: Could not find track info for catalog ID {catalog_id}"
+            return safe_output.fail(
+                "upstream_error",
+                f"Error: Could not find track info for catalog ID {catalog_id}",
+            )
 
     elif r.input_type == InputType.PERSISTENT_ID:
         # Persistent IDs can't be used for rating - need track name or catalog ID
-        return f"Error: Persistent ID {r.value} not supported for rating - use track name or catalog ID"
+        return safe_output.fail(
+            "invalid_request",
+            f"Error: Persistent ID {r.value} not supported for rating - "
+            "use track name or catalog ID",
+        )
 
     elif r.input_type in (InputType.NAME, InputType.JSON_OBJECT):
         track_name = r.value
         track_artist = r.artist or artist
 
     elif r.input_type == InputType.LIBRARY_ID:
-        return (
-            f"Error: Library ID {r.value} not supported for rating - use track name or catalog ID"
+        return safe_output.fail(
+            "invalid_request",
+            f"Error: Library ID {r.value} not supported for rating - use track name or catalog ID",
         )
 
     # Now we have track_name, handle each action
     if action == "get":
         if not APPLESCRIPT_AVAILABLE:
-            return _STAR_NATIVE_ONLY
+            return safe_output.fail("unavailable", _STAR_NATIVE_ONLY)
         success, rating_val = asc.get_rating(track_name, track_artist if track_artist else None)
         if success:
             s = rating_val // 20
-            return f"{track_name}: {'★' * s}{'☆' * (5 - s)} ({rating_val}/100)"
-        return f"Error: {_format_applescript_error(str(rating_val), 'get star rating')}"
+            return safe_output.Typed(
+                f"{track_name}: {'★' * s}{'☆' * (5 - s)} ({rating_val}/100)",
+                [{"type": "song", "name": track_name, "artist": track_artist, "stars": s}],
+                more="no",
+            )
+        return "Error: " + _format_applescript_error(str(rating_val), 'get star rating')
 
     if action == "set":
         if not APPLESCRIPT_AVAILABLE:
-            return _STAR_NATIVE_ONLY
+            return safe_output.fail("unavailable", _STAR_NATIVE_ONLY)
         rating_val = max(0, min(5, stars)) * 20
         success, result = asc.set_rating(
             track_name, rating_val, track_artist if track_artist else None
@@ -9603,7 +10155,7 @@ def _library_rate(
                 {"track": track_desc, "type": "set_stars", "value": stars, "method": "applescript"},
             )
             return f"Set {track_name} to {'★' * stars}{'☆' * (5 - stars)}"
-        return f"Error: {_format_applescript_error(str(result), 'set star rating')}"
+        return "Error: " + _format_applescript_error(str(result), 'set star rating')
 
     # Love/dislike by name - try AppleScript first (native engine only; api
     # mode goes straight to the catalog-rating API path below).
@@ -9624,7 +10176,7 @@ def _library_rate(
         # found in library) should still cascade so the catalog API can
         # rate songs the user doesn't have downloaded.
         if asc.classify_error(result) != asc.ERROR_UNKNOWN:
-            return f"Error: {_format_applescript_error(result, action + ' track')}"
+            return "Error: " + _format_applescript_error(result, f"{action} track")
 
     # API fallback for love/dislike (catalog rating path)
     search_term = f"{track_name} {track_artist}".strip() if track_artist else track_name
@@ -9669,7 +10221,7 @@ def _catalog_song_details(song_id: str) -> str:
 
         songs = data.get("data", [])
         if not songs:
-            return "Song not found"
+            return safe_output.nothing("Song not found")
 
         attrs = songs[0].get("attributes", {})
         duration = format_duration(attrs.get("durationInMillis", 0)) or "Unknown"
@@ -9684,7 +10236,22 @@ def _catalog_song_details(song_id: str) -> str:
             f"ISRC: {attrs.get('isrc', 'N/A')}",
         ]
 
-        return "\n".join(output)
+        row = {
+            "type": "song",
+            "id": songs[0].get("id"),
+            "name": attrs.get("name"),
+            "artist": attrs.get("artistName"),
+            "album": attrs.get("albumName"),
+            "genre": ", ".join(attrs.get("genreNames", [])),
+            "duration": format_duration(attrs.get("durationInMillis", 0)),
+            "release_date": attrs.get("releaseDate"),
+            "explicit": _rating_from_song_object(songs[0]),
+            "isrc": attrs.get("isrc"),
+            "track_number": attrs.get("trackNumber"),
+            "disc_number": attrs.get("discNumber"),
+            "url": attrs.get("url"),
+        }
+        return safe_output.Typed("\n".join(output), [row], more="no")
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -9695,7 +10262,9 @@ def _catalog_song_details(song_id: str) -> str:
 def _catalog_artist_details(artist: str) -> str:
     """Internal: Get artist details."""
     if not artist:
-        return "Error: Provide artist parameter"
+        return safe_output.fail(
+        "invalid_request", "Error: Provide artist parameter"
+    )
 
     try:
         headers = get_headers()
@@ -9711,10 +10280,13 @@ def _catalog_artist_details(artist: str) -> str:
                 timeout=REQUEST_TIMEOUT,
             )
             if response.status_code != 200:
-                return f"Artist with ID {artist_id} not found"
+                text = f"Artist with ID {artist_id} not found"
+                if response.status_code == 404:
+                    return safe_output.nothing(text)
+                return safe_output.fail(_failure_code(response.status_code), text)
             data = response.json().get("data", [])
             if not data:
-                return f"Artist with ID {artist_id} not found"
+                return safe_output.nothing(f"Artist with ID {artist_id} not found")
             artist_data = data[0]
             attrs = artist_data.get("attributes", {})
         else:
@@ -9730,7 +10302,7 @@ def _catalog_artist_details(artist: str) -> str:
 
             artists = search_data.get("results", {}).get("artists", {}).get("data", [])
             if not artists:
-                return f"No artist found matching '{artist}'"
+                return safe_output.nothing(f"No artist found matching '{artist}'")
 
             artist_data = artists[0]
             artist_id = artist_data.get("id")
@@ -9744,6 +10316,16 @@ def _catalog_artist_details(artist: str) -> str:
         if "inFavorites" in attrs:  # only present with the sign-in
             output.append(f"Favorite: {'Yes' if attrs['inFavorites'] else 'No'}")
 
+        rows = [
+            {
+                "type": "artist",
+                "id": artist_id,
+                "name": attrs.get("name"),
+                "genre": ", ".join(attrs.get("genreNames", [])),
+            }
+        ]
+        more = "unknown"
+
         # Get artist's albums
         albums_response = apple_api.get(
             f"{BASE_URL}/catalog/{get_storefront()}/artists/{artist_id}/albums",
@@ -9754,6 +10336,7 @@ def _catalog_artist_details(artist: str) -> str:
         if albums_response.status_code == 200:
             albums_data = albums_response.json()
             albums = albums_data.get("data", [])
+            more = _page_state(albums_data, 10)
             if albums:
                 output.append("\nRecent Albums:")
                 for album in albums[:10]:
@@ -9762,8 +10345,16 @@ def _catalog_artist_details(artist: str) -> str:
                     year = album_attrs.get("releaseDate", "")[:4]
                     album_id = album.get("id")
                     output.append(f"  - {name} ({year}) [catalog ID: {album_id}]")
+                    rows.append(
+                        {
+                            "type": "album",
+                            "id": album_id,
+                            "name": album_attrs.get("name"),
+                            "release_date": album_attrs.get("releaseDate"),
+                        }
+                    )
 
-        return "\n".join(output)
+        return safe_output.Typed("\n".join(output), rows, more=more)
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -9786,12 +10377,15 @@ def _discover_charts(chart_type: str = "songs", storefront: str = "") -> str:
         data = response.json()
 
         output = []
+        rows = []
+        states = set()
         results = data.get("results", {})
 
         for chart_name, chart_data in results.items():
             for chart in chart_data:
                 chart_title = chart.get("name", chart_name)
                 output.append(f"=== {chart_title} ===")
+                states.add(_page_state(chart, 20))
 
                 for i, item in enumerate(chart.get("data", [])[:20], 1):
                     attrs = item.get("attributes", {})
@@ -9801,8 +10395,22 @@ def _discover_charts(chart_type: str = "songs", storefront: str = "") -> str:
                         output.append(f"  {i}. {name} - {artist}")
                     else:
                         output.append(f"  {i}. {name}")
+                    rows.append(
+                        {
+                            "group": chart_title,
+                            "rank": i,
+                            "type": item.get("type"),
+                            "id": item.get("id"),
+                            "name": attrs.get("name"),
+                            "artist": artist,
+                            "album": attrs.get("albumName"),
+                        }
+                    )
 
-        return "\n".join(output) if output else "No chart data available"
+        if not output:
+            return safe_output.nothing("No chart data available")
+        more = next((state for state in ("yes", "unknown") if state in states), "no")
+        return safe_output.Typed("\n".join(output), rows, more=more)
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -9824,13 +10432,17 @@ def _catalog_genres() -> str:
         data = response.json()
 
         output = []
+        rows = []
         for genre in data.get("data", []):
             attrs = genre.get("attributes", {})
             name = attrs.get("name", "Unknown")
             genre_id = genre.get("id")
             output.append(f"{name} (ID: {genre_id})")
+            rows.append({"type": "genre", "id": genre_id, "name": attrs.get("name")})
 
-        return "\n".join(output) if output else "No genres found"
+        if not output:
+            return safe_output.nothing("No genres found")
+        return safe_output.Typed("\n".join(output), rows, more=_page_state(data, 50))
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -9853,13 +10465,18 @@ def _catalog_suggestions(term: str) -> str:
 
         suggestions = data.get("results", {}).get("suggestions", [])
         output = ["=== Search Suggestions ==="]
+        rows = []
         for suggestion in suggestions:
             if suggestion.get("kind") == "terms":
                 search_term = suggestion.get("searchTerm", "")
                 display = suggestion.get("displayTerm", search_term)
                 output.append(f"  {display}")
+                rows.append({"type": "suggestion", "name": display, "query": search_term})
 
-        return "\n".join(output) if len(output) > 1 else "No suggestions found"
+        if not rows:
+            return safe_output.nothing("No suggestions found")
+        more = "unknown" if len(suggestions) >= 10 else "no"
+        return safe_output.Typed("\n".join(output), rows, more=more)
 
     except requests.exceptions.RequestException as e:
         return _api_error(e)
@@ -9926,7 +10543,10 @@ def catalog(
         except (FileNotFoundError, ValueError):
             if policy.in_read_only_call():
                 # The search in Music.app types and clicks: not a read.
-                return "Error: catalog search needs the Apple Music API, which isn't available."
+                return safe_output.fail(
+                    "unavailable",
+                    "Error: catalog search needs the Apple Music API, which isn't available.",
+                )
             if APPLESCRIPT_AVAILABLE and query:
                 ok, results, why = asc.ui_search_catalog(query)
                 if ok and results:
@@ -9944,7 +10564,11 @@ def catalog(
                 asc.ui_clear_search()
                 if why:
                     return f"Error: UI search failed — {why}"
-            return "Error: API token required for catalog search. Set up API access or use UI search on macOS."
+            return safe_output.fail(
+                "invalid_request",
+                "Error: API token required for catalog search. "
+                "Set up API access or use UI search on macOS.",
+            )
     elif action in ("resolve", "resolve_isrc", "match", "match_tracks", "resolve_tracks"):
         # ONE action, routed by which identifier you have. `resolve_isrc` and
         # `match` are the 0.17.0 names, kept working but no longer advertised:
@@ -9958,24 +10582,28 @@ def catalog(
         return _catalog_album_tracks(album, artist, limit, offset, format, export, full)
     elif action == "album_details":
         if not album:
-            return "Error: album required for album_details"
+            return safe_output.fail("invalid_request", "Error: album required for album_details")
         return _catalog_album_details(album, artist, format, export, full)
     elif action == "song_details":
         if not song_id:
-            return "Error: song_id required for song_details"
+            return safe_output.fail("invalid_request", "Error: song_id required for song_details")
         return _catalog_song_details(song_id)
     elif action == "artist_details":
         if not artist:
-            return "Error: artist required for artist_details"
+            return safe_output.fail("invalid_request", "Error: artist required for artist_details")
         return _catalog_artist_details(artist)
     elif action == "genres":
         return _catalog_genres()
     elif action == "suggestions":
         if not term:
-            return "Error: term required for suggestions"
+            return safe_output.fail("invalid_request", "Error: term required for suggestions")
         return _catalog_suggestions(term)
     else:
-        return f"Unknown action: {action}. Use: search, resolve, album_tracks, album_details, song_details, artist_details, genres, suggestions"
+        return safe_output.fail(
+            "invalid_request",
+            f"Unknown action: {action}. Use: search, resolve, album_tracks, album_details, "
+            "song_details, artist_details, genres, suggestions",
+        )
 
 
 # ============ SYSTEM MANAGEMENT ============
@@ -10028,7 +10656,10 @@ def config(
                 return f"Error: set-pref requires 'preference' parameter. Valid: {', '.join(all_prefs)}"
 
             if preference not in all_prefs:
-                return f"Error: preference must be one of: {', '.join(all_prefs)}"
+                return safe_output.fail(
+                    "invalid_request",
+                    f"Error: preference must be one of: {', '.join(all_prefs)}",
+                )
 
             # Determine the value to set
             if preference in string_prefs:
@@ -10098,18 +10729,26 @@ def config(
                 data = response.json()
 
                 output = ["=== Available Storefronts ===", ""]
+                rows = []
                 for storefront in data.get("data", []):
                     sf_id = storefront.get("id", "")
                     attrs = storefront.get("attributes", {})
                     name = attrs.get("name", "Unknown")
                     output.append(f"  {sf_id}: {name}")
+                    rows.append({"id": sf_id, "name": attrs.get("name")})
 
                 output.append("")
                 output.append(f"Current: {get_storefront()}")
                 output.append(
                     "Set via: config(action='set-pref', preference='storefront', string_value='xx')"
                 )
-                return "\n".join(output)
+                more = "yes" if data.get("next") else "unknown"
+                return safe_output.Typed("\n".join(output), rows, more=more)
+            except requests.exceptions.RequestException as e:
+                code = getattr(e.response, "status_code", None)
+                return safe_output.fail(
+                    _failure_code(code), f"Error listing storefronts: {redaction.safe_text(e)}"
+                )
             except Exception as e:
                 return f"Error listing storefronts: {redaction.safe_text(e)}"
 
@@ -10122,13 +10761,9 @@ def config(
 
         # === CLEAR EXPORT FILES ===
         if action == "clear-exports":
-            cache_dir = get_cache_dir()
-            if not cache_dir.exists():
-                return "Cache directory doesn't exist"
-
-            export_files = _export_files(cache_dir)
+            export_files = _export_files()
             if not export_files:
-                return "No export files in cache"
+                return "No export files"
 
             now = time.time()
             cutoff = now - (days_old * 86400) if days_old > 0 else now + 1
@@ -10138,7 +10773,7 @@ def config(
 
             for name, info in export_files:
                 if days_old == 0 or info.st_mtime < cutoff:
-                    paths.Folder(cache_dir).unlink(name)
+                    paths.exports().unlink(name)
                     deleted.append(name)
                     total_size += info.st_size
                 else:
@@ -10158,8 +10793,18 @@ def config(
 
         # === AUDIT LOG ===
         if action == "audit-log":
-            entries = audit_log.get_recent_entries(limit=limit)
-            return audit_log.format_entries_for_display(entries, limit=limit)
+            # One more than asked for, to know whether the list goes on.
+            entries = audit_log.get_recent_entries(limit=limit + 1)
+            more = "yes" if len(entries) > limit else "no"
+            entries = entries[:limit]
+            return safe_output.Typed(
+                audit_log.format_entries_for_display(entries, limit=limit),
+                [
+                    {"time": e["timestamp"], "action": e["action"], "state": e["outcome"]}
+                    for e in entries
+                ],
+                more=more,
+            )
 
         # === CLEAR AUDIT LOG ===
         if action == "clear-audit-log":
@@ -10222,10 +10867,9 @@ def config(
                 output.append(f"  Clear: config(action='clear-tracks')")
             output.append("")
 
-            # Export Files
-            cache_dir = get_cache_dir()
-            if cache_dir.exists():
-                export_files = _export_files(cache_dir)
+            # Export Files. A client gets no list of what is on this computer.
+            if not read_only:
+                export_files = _export_files()
                 if export_files:
                     total_size = sum(info.st_size for _, info in export_files)
                     total_str = (
@@ -10254,14 +10898,10 @@ def config(
 
                     if len(export_files) > 10:
                         output.append(f"  ... and {len(export_files) - 10} more")
-                    if not read_only:
-                        output.append(f"  Clear: config(action='clear-exports')")
+                    output.append("  Clear: config(action='clear-exports')")
                 else:
                     output.append("Export Files: None")
-            else:
-                output.append("Export Files: Cache directory doesn't exist yet")
-
-            output.append("")
+                output.append("")
 
             # Audit Log
             log_path = audit_log.get_audit_log_path()
@@ -10297,7 +10937,22 @@ def config(
                 output.append(f"  Reset: library(action='snapshot', query='new')")
             output.append(f"  History: library(action='snapshot', query='history')")
 
-            return "\n".join(output)
+            return safe_output.Typed(
+                "\n".join(output),
+                [
+                    {
+                        "type": "server",
+                        "version": _pkg_version,
+                        "level": lvl.name,
+                        "mode": access_report.mode(lvl),
+                        "storefront": prefs["storefront"],
+                    },
+                    {"type": "store", "name": "track cache", "count": num_tracks},
+                    {"type": "store", "name": "library baselines", "count": len(baseline)},
+                    {"type": "store", "name": "library diffs", "count": len(diff_files)},
+                ],
+                more="no",
+            )
 
         # === AUTH (status / signin / logout / reset) ===
         if action in ("auth-status", "auth_status", "status", "signin", "login", "logout", "reset"):
@@ -10558,6 +11213,7 @@ def _library_history() -> str:
     diff_files = [name for name, _ in reversed(folder.list("diff-*.json"))]
 
     output = ["=== Library History ===", ""]
+    rows: list[dict[str, Any]] = []
 
     if baseline:
         _, baseline_path = baseline
@@ -10570,20 +11226,27 @@ def _library_history() -> str:
 
     if not diff_files:
         output.append("No changes recorded yet.")
-        return "\n".join(output)
+        return safe_output.nothing("\n".join(output))
 
     output.append(f"Changes recorded: {len(diff_files)}")
     output.append("")
 
+    unread = 0
     for name in diff_files[:20]:
         try:
             diff = json.loads(folder.read_text(name))
             # Build one-line summary
             parts = []
+            changes: list[tuple[str, str, int]] = []
             if diff.get("track_count_change"):
                 parts.append(
                     f"tracks {'+' if diff['track_count_change'] > 0 else ''}{diff['track_count_change']}"
                 )
+                net = diff["track_count_change"]
+                changes.append(("tracks", "added" if net > 0 else "removed", abs(net)))
+            for how in ("added", "removed", "changed"):
+                if diff.get(f"playlists_{how}"):
+                    changes.append(("playlists", how, len(diff[f"playlists_{how}"])))
             if diff.get("playlists_added"):
                 parts.append(f"+{len(diff['playlists_added'])} playlists")
             if diff.get("playlists_removed"):
@@ -10593,10 +11256,21 @@ def _library_history() -> str:
             summary = ", ".join(parts) if parts else "no library changes"
             ts = diff.get("timestamp", Path(name).stem.replace("diff-", ""))
             output.append(f"  {ts}: {summary}")
+            rows.extend(
+                {
+                    "type": kind,
+                    "snapshot_id": Path(name).stem.replace("diff-", ""),
+                    "change": how,
+                    "count": count,
+                }
+                for kind, how, count in changes or [("library", "none", 0)]
+            )
         except (ValueError, OSError):
             output.append(f"  {name}: (unreadable)")
+            unread += 1
 
-    return "\n".join(output)
+    more = "yes" if len(diff_files) > 20 else "unknown" if unread else "no"
+    return safe_output.Typed("\n".join(output), rows, more=more)
 
 
 def _library_snapshot_list() -> str:
@@ -10606,7 +11280,7 @@ def _library_snapshot_list() -> str:
     diffs = folder.list("diff-*.json")[::-1]
 
     if not baselines and not diffs:
-        return "No snapshots saved yet. Take one: library(action='snapshot')"
+        return safe_output.nothing("No snapshots saved yet. Take one: library(action='snapshot')")
 
     def _size_str(size: int) -> str:
         if size < 1024:
@@ -10624,7 +11298,16 @@ def _library_snapshot_list() -> str:
     output.append("")
     output.append(f"Location: {redaction.display_path(folder.path)}")
     output.append("Delete: library(action='snapshot', query='delete FILENAME')")
-    return "\n".join(output)
+    # The file names and the folder stay in the text, which a client never gets.
+    rows = [
+        {
+            "type": kind,
+            "snapshot_id": Path(name).stem.removeprefix(before).removesuffix("-baseline"),
+        }
+        for kind, before, files in (("baseline", "snapshot-", baselines), ("diff", "diff-", diffs))
+        for name, _ in files
+    ]
+    return safe_output.Typed("\n".join(output), rows, more="no")
 
 
 def _library_snapshot_delete(filename: str) -> str:
@@ -10663,7 +11346,10 @@ def _read_only_auth_status() -> str:
 
     Built from the startup settings and stored files: asking for the status sends
     no request and wakes no app (ADR 0003)."""
-    return access_report.report(capabilities.current(), "your MCP client app")
+    level = capabilities.current()
+    return safe_output.Typed(
+        access_report.report(level, "your MCP client app"), access_report.rows(level), more="no"
+    )
 
 
 def _auth_action(action: str = "status") -> str:
@@ -10756,7 +11442,7 @@ def _format_queue(data: dict, limit: Optional[int] = None) -> str:
     items = data.get("items", [])
     autoplay = " · autoplay on" if data.get("autoplay") else ""
     if not items:
-        return f"Up Next is empty{autoplay}"
+        return safe_output.nothing(f"Up Next is empty{autoplay}")
     pos = data.get("position", -1)
     # When limited, center the window on the current item so the relevant part of a
     # long queue shows (the thing just played/jumped to, plus what's coming).
@@ -10773,7 +11459,22 @@ def _format_queue(data: dict, limit: Optional[int] = None) -> str:
         marker = "▶ " if it["index"] == pos else "  "
         artist = f" — {it['artist']}" if it.get("artist") else ""
         lines.append(f"{marker}{it['index']}. {it['name']}{artist}")
-    return "\n".join(lines)
+    rows = [
+        {
+            "type": "song",
+            "position": it["index"],
+            "current": it["index"] == pos,
+            "id": it.get("id"),
+            "name": it["name"],
+            "artist": it.get("artist"),
+            "album": it.get("album"),
+        }
+        for it in shown
+    ]
+    end = shown[-1]["index"] if shown else -1
+    return safe_output.Typed(
+        "\n".join(lines), rows, more="yes" if end < items[-1]["index"] else "no"
+    )
 
 
 def _queue_failed(msg: str) -> str:
@@ -10824,6 +11525,7 @@ def queue(
     index: int = -1,
     enabled: Optional[bool] = None,
     engine: str = "",
+    limit: int = 50,
 ) -> str:
     """The Up Next play queue — the web player's own MusicKit state (the same Up Next
     you see in the player). It runs on a web engine: Safari on macOS (no Chrome
@@ -10846,13 +11548,15 @@ def queue(
 
     eng = _queue_engine(engine)
     if eng == "none":
-        return "Error: " + _no_player_msg(engine, for_queue=True)
+        return safe_output.fail("unavailable", "Error: " + _no_player_msg(engine, for_queue=True))
     if policy.in_read_only_call():
         # Only `list` gets here. It looks at a Safari tab that is already open.
         if eng != "safari":
-            return f"Error: {_CHROME_NOT_READ_MSG}"
+            return "Error: " + _CHROME_NOT_READ_MSG
         ok, data = _web_player(eng).queue_list_if_ready()
-        return _format_queue(data) if ok else f"Error: {data}"
+        if not ok:
+            return safe_output.fail("unavailable", f"Error: {data}")
+        return _format_queue(data, limit)
     wp = _web_player(eng)
 
     if action in ("list", "show", "up_next"):
@@ -10889,7 +11593,7 @@ def queue(
         return _queue_after(wp, msg)
     if action == "remove":
         if index < 0:
-            return "Error: index required (0-based) for remove"
+            return safe_output.fail("invalid_request", "Error: index required (0-based) for remove")
         ok, msg = wp.queue_remove(index)
         return _queue_after(wp, msg) if ok else f"Error: {msg}"
     if action == "clear":
@@ -10935,10 +11639,11 @@ def queue(
 # Music.app — chosen by the `mode` preference (auto/native/web) or a per-call
 # engine= override. reveal/airplay are macOS-only and gated at runtime.
 
-_PLAYBACK_NEEDS_BROWSER = (
+_PLAYBACK_NEEDS_BROWSER = safe_output.fail(
+    "unavailable",
     "Native (Music.app) playback needs macOS, and this host isn't macOS. "
     'Set the web engine — config(action="set-pref", preference="mode", string_value="web") '
-    "or pass engine='web' for this one call."
+    "or pass engine='web' for this one call.",
 )
 
 
@@ -10997,7 +11702,10 @@ def playback(
         "auto",
         "api",
     ):
-        return f"Error: engine must be one of native, safari, chrome, web, auto (got {engine!r})"
+        return safe_output.fail(
+            "invalid_request",
+            f"Error: engine must be one of native, safari, chrome, web, auto (got {engine!r})",
+        )
     eng = _playback_engine(override) if (action == "play" or override) else _get_active_playback()
 
     if action == "play":
@@ -11017,7 +11725,10 @@ def playback(
         return res
     elif action == "control":
         if not control:
-            return "Error: control param required. Use: play, pause, stop, next, previous, seek"
+            return safe_output.fail(
+                "invalid_request",
+                "Error: control param required. Use: play, pause, stop, next, previous, seek",
+            )
         if eng == "none":
             return "Error: " + _no_player_msg(override)
         if eng == "native":
@@ -11077,16 +11788,20 @@ def playback(
             # An authorized read looks at a tab that is already open, never opens one.
             ok, np = wp.now_playing_if_ready() if read_only else (True, wp.now_playing())
             if not ok:
-                primary = str(np)  # not open, not loaded or not signed in
+                # Not open, not loaded or not signed in.
+                primary = safe_output.fail("unavailable", str(np))
             elif np:
-                primary = _compact(_ENGINE_LABELS[eng], np)
+                primary = safe_output.Typed(
+                    _compact(_ENGINE_LABELS[eng], np), [_playing_row(eng, np)], more="no"
+                )
             else:
-                primary = f"Nothing playing ({_ENGINE_LABELS[eng]})"
+                primary = safe_output.nothing(f"Nothing playing ({_ENGINE_LABELS[eng]})")
         else:  # none — no player resolved (e.g. api mode)
-            primary = _no_player_msg(override)
+            primary = safe_output.fail("unavailable", _no_player_msg(override))
 
         # Other engines also playing (peek-only), so a split is visible.
         others = []
+        other_rows = []
         for key in ["native", "safari", "chrome"]:
             if key == eng:
                 continue
@@ -11095,8 +11810,12 @@ def playback(
             np = _peek(key)
             if np and np.get("name"):
                 others.append(f"  also on {_compact(_ENGINE_LABELS[key], np)}")
+                other_rows.append(_playing_row(key, np))
 
-        out = primary
+        # One player that can't be read doesn't hide what another one is playing.
+        out = safe_output.joined("", [primary, safe_output.Typed("", other_rows, more="no")]) if (
+            other_rows
+        ) else primary
         if others:
             out += "\n\nOther engines also playing:\n" + "\n".join(others)
             out += (
@@ -11126,7 +11845,10 @@ def playback(
     elif action == "reveal":
         name = track_name or track
         if not name and not url:
-            return "Error: track_name, track, or url required for reveal action"
+            return safe_output.fail(
+                "invalid_request",
+                "Error: track_name, track, or url required for reveal action",
+            )
         if eng in ("safari", "chrome"):
             target = url
             if not target:
@@ -11761,14 +12483,45 @@ def _playback_control(action: str, seconds: float = 0) -> str:
     return f"Playback: {action}" + (f" (Music.app: {state})" if state else "")
 
 
+def _playing_row(player: str, info: dict) -> dict[str, Any]:
+    """What one player is playing, as an output row.
+
+    Args:
+        player: "native", "safari" or "chrome".
+        info: What the player said. Music.app sends its times as text.
+    """
+
+    def seconds(key: str) -> Optional[float]:
+        try:
+            value = float(info.get(key) or 0)
+        except (TypeError, ValueError):
+            return None  # some locales write a decimal comma
+        return round(value, 1) if math.isfinite(value) else None
+
+    state = info.get("state")
+    return {
+        "type": player,
+        "state": state if isinstance(state, str) else None,
+        "name": info.get("name"),
+        "artist": info.get("artist"),
+        "album": info.get("album"),
+        "position": seconds("position") if "position" in info else None,
+        "duration_seconds": seconds("duration") if "duration" in info else None,
+    }
+
+
 def _playback_now_playing() -> str:
     """Get currently playing track and player state (macOS)."""
     success, info = asc.get_current_track()
     if not success:
-        return f"Error: {_format_applescript_error(str(info), 'read what is playing')}"
+        return "Error: " + _format_applescript_error(str(info), 'read what is playing')
 
     if info.get("state") == "stopped":
-        return "State: stopped\nNot currently playing"
+        return safe_output.Typed(
+            "State: stopped\nNot currently playing",
+            [{"type": "native", "state": "stopped"}],
+            more="no",
+        )
 
     parts = []
     # Add player state first
@@ -11791,7 +12544,11 @@ def _playback_now_playing() -> str:
         except (ValueError, TypeError):
             pass
 
-    return "\n".join(parts) if parts else "Playing (no track info available)"
+    return safe_output.Typed(
+        "\n".join(parts) if parts else "Playing (no track info available)",
+        [_playing_row("native", info)],
+        more="no",
+    )
 
 
 def _playback_settings(

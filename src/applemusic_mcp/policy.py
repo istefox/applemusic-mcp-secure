@@ -29,6 +29,7 @@ from typing import Any, Final, Optional
 
 from . import capabilities, destructive
 from .capabilities import Level
+from .safe_output import MAX_LIMIT, TRUST_NOTICE
 
 
 class Mode(Enum):
@@ -223,10 +224,8 @@ TOOLS: Final[Mapping[str, Mapping[str, Rule]]] = MappingProxyType(
     }
 )
 
-# Resources only return files that are already in the export folder.
-RESOURCES: Final[Mapping[str, Access]] = MappingProxyType(
-    {"exports://list": Access.READ, "exports://{filename}": Access.READ}
-)
+# The server offers no resource: exported files stay on this computer (ADR 0004).
+RESOURCES: Final[Mapping[str, Access]] = MappingProxyType({})
 
 # Parameters that add an effect to a call. The reads ignore most of them, but a
 # client that sets one expects a change, so it gets an answer instead of silence.
@@ -732,8 +731,7 @@ _DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxy
             (
                 "search covers the user's own library only. types can be 'songs' (default), "
                 "'artists', 'albums', 'all', or 'genre' (macOS: tracks whose genre matches "
-                "query). It returns one page: limit (default 25) and offset; the header shows "
-                "'start-end of total'.",
+                "query).",
                 False,
                 False,
             ),
@@ -741,8 +739,7 @@ _DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxy
             (
                 "replay is Apple Music Replay, the yearly listening recap, read from the Replay "
                 "playlists already in Music.app (macOS, top songs only): year='' is the latest "
-                "year, '2018' a past one, 'all-time' everything, 'list' the years available; "
-                "limit=0 for all.",
+                "year, '2018' a past one, 'all-time' everything, 'list' the years available.",
                 False,
                 False,
             ),
@@ -766,7 +763,8 @@ _DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxy
                 "resolve turns identifiers into catalog IDs; use it instead of repeated "
                 "searches. resolve(isrcs=...) is exact, 25 per request. resolve(tracks=...) "
                 "matches titles and artists and reports how sure each match is, one request "
-                "per track, capped at 25 (raise with max_tracks, not limit).",
+                "per track, capped at 25 (raise with max_tracks). limit cuts the rows of the "
+                "answer.",
                 True,
                 False,
             ),
@@ -807,7 +805,7 @@ _DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxy
         ),
         "config": (
             (
-                "info: level, preferences, cache and exported files. auth-status: what this "
+                "info: version, level, mode, storefront and what is stored. auth-status: what this "
                 "server may reach and which permissions that needs, without asking macOS or "
                 "Apple. audit-log: past changes made by this server.",
                 False,
@@ -830,6 +828,8 @@ def describe(tool: str, level: Level, music_app: bool = True) -> str:
             _SUMMARY[tool],
             "Read-only: it changes nothing in Apple Music. The server still updates its own "
             "cache and audit log.",
+            f"Answers are JSON: ok, code, message, data.items, meta. {TRUST_NOTICE} "
+            f"limit is 1 to {MAX_LIMIT}; meta.more says whether rows are left.",
             f"Actions: {', '.join(available_actions(tool, level, music_app))}.",
             *details,
         ]
