@@ -157,7 +157,13 @@ Keep this order: without the installed Python, the credentials can be deleted on
    "$HOME/Library/Application Support/applemusic-mcp-secure/applemusic-mcp-secure" reset --all --force
    ```
 
-3. Check that both keychain items are gone. If the config folder no longer existed, the command above ended well and left them. These two only look, and don't show what is stored:
+3. Read how the command ended. Only "Full reset complete" means that it deleted the credentials and the folders:
+
+   - "The reset did not include the keychain", exit code 0: the config folder didn't exist. The other folders are deleted, the keychain wasn't touched.
+   - "none of the directories exists", exit code 1: there was no folder to delete, and the keychain wasn't touched. A credential can still be there.
+   - Any other refusal, or an incomplete reset: see [deleting local data](configuration.md#deleting-local-data) before you go on.
+
+   In every case, also after exit code 1, check both keychain items. Run both commands: one item can be gone and the other still there. They only look, and don't show what is stored:
 
    ```bash
    security find-generic-password -s applemusic-mcp-secure -a musickit-private-key

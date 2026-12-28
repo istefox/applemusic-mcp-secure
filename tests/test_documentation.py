@@ -671,6 +671,46 @@ def check_key_file_path(docs: Docs) -> list[str]:
     return problems
 
 
+def check_removal(docs: Docs) -> list[str]:
+    """The removal steps tell the ends of ``reset --all`` apart and always check the keychain.
+
+    Without the config folder the keychain is left alone, with exit code 0 if another
+    folder was deleted and 1 if there was none. Neither shows that the credentials are gone.
+    """
+    # Not _section, which leaves out the blocks: two of the commands are in one.
+    guide = docs[LOCAL_INSTALL].partition("\n## Remove it\n")[2].partition("\n## ")[0]
+    source = "".join(
+        (ROOT / "src" / "applemusic_mcp" / name).read_text(encoding="utf-8")
+        for name in ("cli.py", "full_reset.py")
+    )
+    problems = []
+    # The words of the program, so that a reader finds on the page what the screen says.
+    for message, code in (
+        ("Full reset complete", ""),
+        ("The reset did not include the keychain", ", exit code 0"),
+        ("none of the directories exists", ", exit code 1"),
+    ):
+        if message not in source:
+            problems.append(f"the program no longer says {message!r}")
+        if f'"{message}"{code}' not in guide:
+            problems.append(f"{LOCAL_INSTALL}: the end {message!r}{code} is not explained")
+    # In this order: look at both items, delete what is left, delete the folder made by that.
+    position = 0
+    for words in (
+        "In every case, also after exit code 1, check both keychain items",
+        "-a musickit-private-key",
+        "-a music-user-token",
+        "If one is still there, run `applemusic-mcp-secure reset`",
+        "then repeat step 2",
+    ):
+        found = guide.find(words, position)
+        if found < 0:
+            problems.append(f"{LOCAL_INSTALL}: missing or out of order: {words!r}")
+        else:
+            position = found
+    return problems
+
+
 CHECKS: tuple[Check, ...] = (
     check_command_lines,
     check_environment,
@@ -686,6 +726,7 @@ CHECKS: tuple[Check, ...] = (
     check_what_is_sent,
     check_archive_option,
     check_key_file_path,
+    check_removal,
 )
 
 
@@ -735,6 +776,10 @@ def test_the_guides_match_the_program(check: Check) -> None:
             "/Users/YOU/Downloads/AuthKey_ABC123.p8",
         ),
         (check_key_file_path, CONFIGURATION, "The full path of the", "The"),
+        (check_removal, LOCAL_INSTALL, 'exists", exit code 1', 'exists", exit code 0'),
+        (check_removal, LOCAL_INSTALL, "In every case, also after exit code 1, check", "Check"),
+        (check_removal, LOCAL_INSTALL, "-a music-user-token", "-a musickit-private-key"),
+        (check_removal, LOCAL_INSTALL, "then repeat step 2", "then stop"),
     ],
 )
 def test_each_check_notices_a_mistake(check: Check, page: str, old: str, new: str) -> None:
