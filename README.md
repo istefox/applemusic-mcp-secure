@@ -23,14 +23,16 @@ The server runs only the actions that it classifies as reads. Everything else is
 
 You decide this in your client's settings, before the server starts. The assistant can't change it, and a tool that needs more is not offered to it.
 
-| `--level` | It can reach | What leaves your Mac through the server |
+| `--level` | It can reach | What the server itself sends to Apple |
 |---|---|---|
-| `api` (recommended) | Music.app, Apple's public song search and, with a key of your own, the official catalog | The search text and the identifiers of what is looked up |
+| `api` (recommended) | Music.app, Apple's public song search and, with a key of your own, the official catalog | The search text, the identifiers of what is looked up and the country of the catalog. Requests to the official catalog also carry a developer token as authorization |
 | `music` (what you get without `--level`) | Music.app only | Nothing |
 
 Choose `music` if you don't need the catalog. The [capability matrix](docs/configuration.md#capability-matrix) lists each access, why it exists and which permission it needs.
 
-At both levels the answers go to your MCP client, and from there to the provider of the assistant you use. This server has no say in what they keep.
+The developer token is made on your Mac from your key, lasts up to one hour and names your key and team. The private key itself is never sent. The [network section](docs/configuration.md#network) lists the addresses. Requests that Music.app makes on its own are not in this table.
+
+**Your assistant's provider is a separate destination, at both levels.** The answers, with the names of your playlists and songs, go to your MCP client, and from there to the provider of the assistant you use. So `music` sends nothing to Apple, but it doesn't keep the answers on your Mac. This server has no say in what the client and the provider keep.
 
 ## Setup
 

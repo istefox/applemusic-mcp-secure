@@ -35,6 +35,7 @@ SOURCE = ROOT / "src" / "applemusic_mcp"
 README = "README.md"
 CONFIGURATION = "docs/configuration.md"
 LOCAL_INSTALL = "docs/local-install.md"
+SIGN_IN = "docs/sign-in.md"
 USAGE = "docs/usage.md"
 SKILL = "SKILL.md"
 SKILL_COPY = "plugin/skills/apple-music/SKILL.md"
@@ -51,7 +52,7 @@ GUIDES = (
     "docs/fork.md",
     LOCAL_INSTALL,
     CONFIGURATION,
-    "docs/sign-in.md",
+    SIGN_IN,
     USAGE,
     "docs/logging-policy.md",
 )
@@ -573,6 +574,52 @@ def check_skill_and_credit(docs: Docs) -> list[str]:
     return problems
 
 
+def check_keychain_refusals(docs: Docs) -> list[str]:
+    """The credentials guide says that no dialog comes, and how to get past a refusal."""
+    section = _section(docs[SIGN_IN], "## Keychain dialogs and refusals")
+    key = credential_store.PRIVATE_KEY
+    shown = [message for message, _ in _table(section, "Message in the terminal", "What to do")]
+    # Compared with the real messages, because the reader looks for what the terminal shows.
+    real = [
+        # The error puts its own name first. The guide quotes only the sentence.
+        str(error).removeprefix(f"{type(error).__name__}: ").split(".")[0]
+        for error in (
+            credential_store._locked(),
+            credential_store._denied(key),
+            credential_store._delete_refused(key),
+        )
+    ]
+    problems = _difference("keychain messages", [cell.strip('"') for cell in shown], real)
+    for words in (
+        "Don't expect a Keychain dialog",
+        "choose Deny",
+        "local-install.md#go-to-another-version",
+        "local-install.md#if-an-update-stops-halfway",
+        "local-install.md#remove-it",
+        "applemusic-mcp-secure reset",
+        "applemusic-mcp-secure import-key",
+        *(f"`{account}`" for account in credential_store.KINDS),
+    ):
+        if words not in section:
+            problems.append(f"{SIGN_IN}: the section on refusals does not say {words!r}")
+    return problems
+
+
+def check_what_is_sent(docs: Docs) -> list[str]:
+    """The README keeps apart what Apple gets and what the assistant's provider gets."""
+    section = _section(docs[README], "## Choose how much it can reach")
+    rows = _table(section, "`--level`", "It can reach", "What the server itself sends to Apple")
+    sent = {_codes(row[0])[0]: row[2] for row in rows}
+    problems = _difference("levels in the README", sent, ("api", "music"))
+    if "developer token" not in sent.get("api", ""):
+        problems.append(f"{README}: the authorization of the official catalog is not named")
+    if sent.get("music") != "Nothing":
+        problems.append(f"{README}: level music sends nothing to Apple")
+    if "provider is a separate destination, at both levels" not in section:
+        problems.append(f"{README}: the assistant's provider is not named for both levels")
+    return problems
+
+
 CHECKS: tuple[Check, ...] = (
     check_command_lines,
     check_environment,
@@ -584,6 +631,8 @@ CHECKS: tuple[Check, ...] = (
     check_only_this_fork_is_installed,
     check_examples_are_safe,
     check_skill_and_credit,
+    check_keychain_refusals,
+    check_what_is_sent,
 )
 
 
@@ -616,6 +665,12 @@ def test_the_guides_match_the_program(check: Check) -> None:
         (check_examples_are_safe, README, "## License", "MUSIC_TOKEN=abc"),
         (check_skill_and_credit, SKILL_COPY, "version:", "Version:"),
         (check_skill_and_credit, README, "Eric Pheterson", "the author"),
+        (check_keychain_refusals, SIGN_IN, "macOS refused access to", "macOS blocked"),
+        (check_keychain_refusals, SIGN_IN, "choose Deny", "choose Allow"),
+        (check_keychain_refusals, SIGN_IN, "#go-to-another-version", ""),
+        (check_what_is_sent, README, "a developer token as authorization", "a header"),
+        (check_what_is_sent, README, "sends to Apple |", "sends |"),
+        (check_what_is_sent, README, "destination, at both levels", "destination"),
     ],
 )
 def test_each_check_notices_a_mistake(check: Check, page: str, old: str, new: str) -> None:
