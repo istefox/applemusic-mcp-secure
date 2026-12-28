@@ -2,7 +2,7 @@
 
 import json
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -306,6 +306,68 @@ class TestGetAuditLogPath:
                 result = log_dir / "audit_log.jsonl"
 
         assert result.parent.exists()
+
+
+class TestPeriod:
+    """Rows are kept from 30 days before the clock to 24 hours after it."""
+
+    NOW = datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)
+    SECOND = timedelta(seconds=1)
+    KEPT = [
+        -audit_log.RETENTION,
+        timedelta(0),
+        audit_log.CLOCK_TOLERANCE - SECOND,
+        audit_log.CLOCK_TOLERANCE,
+    ]
+    DROPPED = [
+        -audit_log.RETENTION - SECOND,
+        audit_log.CLOCK_TOLERANCE + SECOND,
+        timedelta(days=3650),
+    ]
+
+    @pytest.fixture
+    def files(self, mock_audit_log_for_all_tests, monkeypatch):
+        """The current file and its copy, each with every row, and a fixed clock."""
+        monkeypatch.setattr(audit_log, "_now", lambda: self.NOW)
+        current = mock_audit_log_for_all_tests
+        both = (current, current.with_suffix(".jsonl.1"))
+        for path in both:
+            path.write_text("".join(map(self._row, self.DROPPED + self.KEPT)))
+        return both
+
+    def _row(self, offset):
+        when = (self.NOW + offset).isoformat()
+        return json.dumps({"timestamp": when, "action": "rating", "details": {}}) + "\n"
+
+    def _shown(self):
+        return [
+            datetime.fromisoformat(entry["timestamp"]) - self.NOW
+            for entry in audit_log.get_recent_entries()
+        ]
+
+    def test_both_files_keep_the_same_period(self, files):
+        assert self._shown() == self.KEPT[::-1]
+        for path in files:
+            assert path.read_text() == "".join(map(self._row, self.KEPT))
+
+    def test_reading_applies_the_period_when_maintenance_cannot(self, files, monkeypatch):
+        before = [path.read_bytes() for path in files]
+
+        def denied(*args, **kwargs):
+            raise PermissionError("denied")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(audit_log.os, "replace", denied)
+            assert self._shown() == self.KEPT[::-1]
+        assert [path.read_bytes() for path in files] == before
+        assert self._shown() == self.KEPT[::-1]
+        assert files[0].read_text() == "".join(map(self._row, self.KEPT))
+
+    def test_one_clock_reading_per_read(self, files, monkeypatch):
+        readings = []
+        monkeypatch.setattr(audit_log, "_now", lambda: readings.append(1) or self.NOW)
+        audit_log.get_recent_entries()
+        assert len(readings) == 1
 
 
 class TestPathOverrideIsUndone:

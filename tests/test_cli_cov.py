@@ -123,6 +123,26 @@ def test_import_key_reports_a_refused_save(monkeypatch, capsys, keychain, key_fi
     assert "locked" in out and "stored" not in out
 
 
+def test_import_key_display_contract(monkeypatch, capsys, keychain, key_file):
+    def refused(message):
+        def fail(*args, **kwargs):
+            raise ValueError(message)
+
+        return fail
+
+    monkeypatch.setattr(auth, "get_developer_token", refused("Not usable. token=SENTINEL"))
+    assert run(monkeypatch, "import-key", str(key_file), *IDS) == 1
+    assert capsys.readouterr().out == "Error: Not usable. token=[REDACTED]\n"
+
+    def unreadable(*args, **kwargs):
+        raise OSError(5, "Input/output error, token=SENTINEL")
+
+    monkeypatch.setattr(cli, "open", unreadable, raising=False)
+    assert run(monkeypatch, "import-key", str(key_file), *IDS) == 1
+    out = capsys.readouterr().out
+    assert out == "Error: the key file cannot be read (Input/output error, token=[REDACTED]).\n"
+
+
 # --- login -----------------------------------------------------------------
 
 
@@ -212,6 +232,20 @@ def test_logout_refused_is_not_reported_as_done(monkeypatch, capsys, signed_in, 
 
 
 # --- reset -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", [("logout",), ("reset", "--force")], ids=["logout", "reset"])
+def test_delete_display_contract(monkeypatch, capsys, signed_in, cleared, command):
+    def refused(kind):
+        raise cs.StoreAccessDenied("The keychain refused. token=SENTINEL")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(cs.get_store(), "delete", refused)
+        assert run(patched, *command) == 1
+    out = capsys.readouterr().out
+    assert "NOT deleted. StoreAccessDenied: The keychain refused. token=[REDACTED]\n" in out
+    assert "SENTINEL" not in out
+    assert run(monkeypatch, *command) == 0
 
 
 def test_reset_asks_first(monkeypatch, capsys, signed_in, cleared):
@@ -697,6 +731,16 @@ def test_status_shows_level(monkeypatch, capsys, production_level):
     monkeypatch.setenv("APPLEMUSIC_LEVEL", "api")
     assert _status(monkeypatch, production_level, None) == 0
     assert "Permission level: api (set when the server started)" in capsys.readouterr().out
+
+
+def test_status_display_contract(monkeypatch, capsys, production_level):
+    def refused(*args):
+        raise ValueError("Unknown level. token=SENTINEL")
+
+    monkeypatch.setattr(cli.access_report, "report", refused)
+    assert run(monkeypatch, "status") == 0
+    out = capsys.readouterr().out
+    assert "Permission level: invalid (Unknown level. token=[REDACTED])\n" in out
 
 
 def test_status_explains_an_invalid_setting(monkeypatch, capsys, production_level):

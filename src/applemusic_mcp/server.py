@@ -11209,6 +11209,8 @@ def _library_history() -> str:
         size = info.st_size if info else 0
         size_str = f"{size / 1024:.0f}KB" if size >= 1024 else f"{size}B"
         output.append(f"Baseline: {baseline_path.name} ({size_str})")
+    elif policy.in_read_only_call():
+        output.append("Baseline: None")  # taking one is not a read
     else:
         output.append("Baseline: None — take one with library(action='snapshot')")
 
@@ -11268,7 +11270,10 @@ def _library_snapshot_list() -> str:
     diffs = folder.list("diff-*.json")[::-1]
 
     if not baselines and not diffs:
-        return safe_output.nothing("No snapshots saved yet. Take one: library(action='snapshot')")
+        text = "No snapshots saved yet."
+        if not policy.in_read_only_call():
+            text += " Take one: library(action='snapshot')"
+        return safe_output.nothing(text)
 
     def _size_str(size: int) -> str:
         if size < 1024:
@@ -11285,7 +11290,8 @@ def _library_snapshot_list() -> str:
 
     output.append("")
     output.append(f"Location: {redaction.display_path(folder.path)}")
-    output.append("Delete: library(action='snapshot', query='delete FILENAME')")
+    if not policy.in_read_only_call():
+        output.append("Delete: library(action='snapshot', query='delete FILENAME')")
     # The file names and the folder stay in the text, which a client never gets.
     rows = [
         {

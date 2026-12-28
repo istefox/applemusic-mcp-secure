@@ -22,9 +22,10 @@ import pytest
 import requests
 import responses
 
-from applemusic_mcp import server
+from applemusic_mcp import policy, server
 
 from .fake_keychain import sign_in
+from .served import answer, rows
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -3109,3 +3110,29 @@ def test_csv_carries_explicit_so_a_clean_only_export_is_not_silently_unlabelled(
     out = srv.format_output(rows, "csv", "none", False, "t")
     assert "explicit" in out.splitlines()[0]
     assert "Unknown" in out
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["empty", "saved"])
+@pytest.mark.parametrize("query", ["history", "list"])
+def test_snapshot_display_contract(query, saved, tmp_path, monkeypatch):
+    """A read-only answer holds the same data, without pointing at other actions."""
+    tmp_path = tmp_path / "snapshots"
+    tmp_path.mkdir()
+    if saved:
+        (tmp_path / "diff-20260102-000000.json").write_text('{"track_count_change": 2}')
+        if query == "list":
+            (tmp_path / "snapshot-20260101-000000-baseline.json").write_text("{}")
+    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
+    monkeypatch.setattr(server, "_get_snapshot_dir", lambda: tmp_path)
+    before = sorted(p.name for p in tmp_path.iterdir())
+
+    sent, shown = answer("library", action="snapshot", query=query)
+    assert "library(action=" not in shown and "library(action=" not in sent
+    assert len(rows(sent)) == (0 if not saved else 2 if query == "list" else 1)
+    assert json.loads(sent)["meta"]["more"] == "no"
+
+    assert not policy.in_read_only_call()
+    direct = server.library(action="snapshot", query=query)
+    assert "library(action='snapshot'" in direct
+    assert set(shown.split()) <= set(direct.split())
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
