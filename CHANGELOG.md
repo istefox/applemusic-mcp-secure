@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.3] - 2026-12-28
+
 ### Added
 
 - **`applemusic-mcp-secure migrate-legacy`** shows the credentials that an earlier version left in files, without changing anything. With `--apply` it asks about each one and removes those you confirm. It needs a terminal. See [the documentation](docs/configuration.md#credentials-left-by-an-earlier-version).
@@ -15,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The variables that move the folders** can't point to the default folders of the original project any more, or to anything inside them. The server doesn't start, and `reset --all` deletes nothing.
 - **When the server starts**, it prints `applemusic-mcp-secure migrate-legacy` on stderr if files of an earlier version are there. It looks at names only.
+
+### Fixed
+
+- **`reset --all`** no longer refuses a cache folder that holds exported files. It accepts the CSV and JSON files that this version writes in `exports`, and still deletes nothing if anything else is there, links included.
 
 ## [0.25.2] - 2026-12-27
 

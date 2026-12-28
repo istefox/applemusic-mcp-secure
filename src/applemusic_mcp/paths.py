@@ -26,7 +26,9 @@ import errno
 import fnmatch
 import json
 import os
+import re
 import stat
+import time
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
@@ -70,6 +72,7 @@ _CACHE_NAMES: Final = (
 )
 SNAPSHOTS: Final = "snapshots"
 EXPORTS: Final = "exports"
+_EXPORT_NAME: Final = re.compile(r"export_([0-9]{8}_[0-9]{6})_[0-9a-f]{8}\.(csv|json)")
 # Signed-in browser data. The server knows the name and never opens the folder.
 _PROFILE: Final = "chrome"
 # macOS drops this in any folder that was opened in the Finder.
@@ -684,6 +687,18 @@ def snapshots() -> Folder:
 def exports() -> Folder:
     """The folder for exported files. Only the export writer creates it."""
     return Folder(cache_dir() / EXPORTS)
+
+
+def is_export_name(name: str) -> bool:
+    """Whether the name is one that the export writer gives, with a real date."""
+    match = _EXPORT_NAME.fullmatch(name)
+    if match is None:
+        return False
+    try:
+        time.strptime(match.group(1), "%Y%m%d_%H%M%S")
+    except ValueError:
+        return False
+    return True
 
 
 # -- ownership ----------------------------------------------------------------

@@ -41,6 +41,7 @@ _real_audit_log_path = audit_log.get_audit_log_path
 PHRASE = "delete all applemusic-mcp-secure data"
 PROMPT = "to go on: "
 REFUSED = "Nothing was deleted"
+EXPORT = "export_20260101_101010_1a2b3c4d.csv"
 # Without a controlling terminal, Ctrl+C is only a character and interrupts nothing.
 TAKE_TERMINAL = "import fcntl, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0)"
 RUN = "from applemusic_mcp import cli; import sys; sys.argv = ['x', 'reset', *A]; cli.main()"
@@ -111,6 +112,9 @@ class Sandbox:
             (self.cache / name).write_text("x")
         (self.cache / "snapshots").mkdir()
         (self.cache / "snapshots" / "diff-20260101-101010.json").write_text("{}")
+        (self.cache / "exports").mkdir()
+        for name in (EXPORT, "export_20260101_101010_0a1b2c3d.json"):
+            (self.cache / "exports" / name).write_text("x")
         return self
 
     def run(
@@ -198,6 +202,22 @@ def test_reset_deletes_its_directories_and_nothing_else(sandbox: Sandbox) -> Non
         assert str(root) in output.split(PROMPT)[0]
     assert ".p8" in output.split(PROMPT)[0]
     assert "Excluded operation denied" not in output
+
+
+def test_reset_deletes_what_the_exporter_writes(
+    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exporter makes the directory and names the files, so a new name fails here."""
+    documents = _digest(sandbox.documents)
+    monkeypatch.setenv("APPLEMUSIC_CACHE_DIR", str(sandbox.cache))
+    rows = [{"id": "1", "name": "Made-up song", "artist": "Nobody", "album": "Nothing"}]
+    names = {server._write_export(rows, kind) for kind in ("csv", "json")}
+    assert {path.name for path in (sandbox.cache / "exports").iterdir()} == names
+    assert {name.rpartition(".")[2] for name in names} == {"csv", "json"}
+    code, output = sandbox.run()
+    assert code == 0, output
+    assert not sandbox.cache.exists()
+    assert _digest(sandbox.documents) == documents
 
 
 def test_reset_with_the_base_moved(sandbox: Sandbox) -> None:
@@ -373,6 +393,25 @@ def _parent_link(s: Sandbox) -> None:
     s.cache.parent.symlink_to(s.home / "real-parent")
 
 
+def _export_as(make: Callable[[Path, Path], object]) -> Callable[[Sandbox], None]:
+    """Put something that is no plain file under a name the exporter gives."""
+
+    def damage(s: Sandbox) -> None:
+        make(s.cache / "exports" / EXPORT.replace("1a2b", "ffff"), s.documents / "thesis.txt")
+
+    return damage
+
+
+def _exports_as(make: Callable[[Path, Path], object]) -> Callable[[Sandbox], None]:
+    """Put something else in the place of the exports folder."""
+
+    def damage(s: Sandbox) -> None:
+        shutil.rmtree(s.cache / "exports")
+        make(s.cache / "exports", s.documents)
+
+    return damage
+
+
 def _put(root: str, name: str) -> Callable[[Sandbox], None]:
     def damage(s: Sandbox) -> None:
         path = getattr(s, root) / name
@@ -384,6 +423,7 @@ def _put(root: str, name: str) -> Callable[[Sandbox], None]:
 
 NO_PROOF = "no valid ownership marker"
 FOREIGN = "did not put there"
+NOT_PLAIN = "holds a link or a special file"
 UPSTREAM = "default directory of the original project"
 
 DAMAGE: list[tuple[str, Callable[[Sandbox], object], str]] = [
@@ -418,6 +458,41 @@ DAMAGE: list[tuple[str, Callable[[Sandbox], object], str]] = [
     ("a folder with a known name", lambda s: (s.config / "x.p8").mkdir(), FOREIGN),
     ("a document among the snapshots", _put("cache", "snapshots/letter.json"), FOREIGN),
     ("Finder's file", _put("cache", ".DS_Store"), FOREIGN),
+    ("a document among the exports", _put("cache", "exports/letter.csv"), FOREIGN),
+    ("an old name among the exports", _put("cache", "exports/songs_20260101_101010.csv"), FOREIGN),
+    ("an export with a suffix", _put("cache", f"exports/{EXPORT}.bak"), FOREIGN),
+    (
+        "an export with capitals",
+        _put("cache", f"exports/{EXPORT.replace('1a2b', 'FFFF')}"),
+        FOREIGN,
+    ),
+    (
+        "an export with digits of another script",
+        _put("cache", f"exports/{EXPORT.replace('2026', chr(0xFF12) + '026')}"),
+        FOREIGN,
+    ),
+    (
+        "an export with an impossible date",
+        _put("cache", f"exports/{EXPORT.replace('0101_', '0230_')}"),
+        FOREIGN,
+    ),
+    (
+        "an export with an impossible time",
+        _put("cache", f"exports/{EXPORT.replace('_101010_', '_251010_')}"),
+        FOREIGN,
+    ),
+    ("an export with a line break", _put("cache", f"exports/{EXPORT}\n"), FOREIGN),
+    ("an export outside its folder", _put("cache", f"snapshots/{EXPORT}"), FOREIGN),
+    ("a folder among the exports", lambda s: (s.cache / "exports" / "old").mkdir(), FOREIGN),
+    ("a folder named as an export", _export_as(lambda at, _: at.mkdir()), FOREIGN),
+    ("an export is a link", _export_as(lambda at, to: at.symlink_to(to)), NOT_PLAIN),
+    ("an export is a broken link", _export_as(lambda at, _: at.symlink_to("gone")), NOT_PLAIN),
+    ("an export has a second name", _export_as(lambda at, to: os.link(to, at)), NOT_PLAIN),
+    ("an export is a pipe", _export_as(lambda at, _: os.mkfifo(at)), NOT_PLAIN),
+    ("the exports folder is a link", _exports_as(lambda at, to: at.symlink_to(to)), FOREIGN),
+    ("the exports folder is a file", _exports_as(lambda at, _: at.write_text("x")), FOREIGN),
+    ("exports in the config folder", lambda s: (s.config / "exports").mkdir(), FOREIGN),
+    ("exports in the data folder", lambda s: (s.data / "exports").mkdir(), FOREIGN),
 ]
 
 
@@ -551,11 +626,23 @@ def _replace_cache(s: Sandbox) -> None:
         _root_link,
         _parent_link,
         _put("cache", "letter.txt"),
+        _put("cache", "exports/letter.csv"),
+        _export_as(lambda at, to: at.symlink_to(to)),
         lambda s: (s.cache / paths.MARKER_NAME).unlink(),
         lambda s: s.cache.rename(s.home / "moved"),
         lambda s: s.config.parent.rename(s.home / "moved"),
     ],
-    ids=["replaced", "linked", "parent linked", "document", "no marker", "moved", "parent moved"],
+    ids=[
+        "replaced",
+        "linked",
+        "parent linked",
+        "document",
+        "document among the exports",
+        "export linked",
+        "no marker",
+        "moved",
+        "parent moved",
+    ],
 )
 def test_a_change_during_the_question_stops_everything(
     sandbox: Sandbox, change: Callable[[Sandbox], object]
