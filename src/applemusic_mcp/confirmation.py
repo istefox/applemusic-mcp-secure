@@ -1,0 +1,1053 @@
+"""The engine that turns a person's answer into one write (docs/adr/0002-write-confirmation.md).
+
+Nothing in this package imports it yet, and no setting can: the window, the checks of the
+Mac and the writes to Apple Music are not built. Whoever creates an ``Engine`` passes all
+of them as Python objects, and there is no default for any.
+
+The rules that everything here serves:
+
+- An approval is never an object. It is the way from the answer of the window to the
+  first write, inside one thread, so there is nothing to keep, return or use again.
+- Any doubt is a refusal. Checks have to give the one safe value, not just a true one.
+- Once a write may have started, no text says that nothing changed, and it isn't repeated.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import secrets
+import threading
+from dataclasses import dataclass, field, replace
+from enum import Enum
+from pathlib import Path
+from typing import Final, Optional, Protocol, Union
+
+from . import paths
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
+
+# Seconds. The values and their reasons are in the ADR, section "Times".
+PREVIEW_AGE: Final = 600.0
+WINDOW_DEADLINE: Final = 125.0
+EARLIEST_ANSWER: Final = 3.0  # until the opening time of the real window is measured
+APPROVAL_AGE: Final = 60.0
+EXECUTION: Final = 300.0
+REQUEST_WAIT: Final = 45.0
+STATUS_WAIT: Final = 30.0
+SHUTDOWN_WAIT: Final = 5.0
+TICK: Final = 0.5  # the ADR asks for a check at least once a second
+SHORT_PAUSE: Final = 60.0
+LONG_PAUSE: Final = 600.0
+STALE_PAUSE: Final = 3600.0
+REPORT_AGE: Final = 3600.0
+
+MAX_PREPARED: Final = 5
+MAX_REPORTS: Final = 20
+MAX_TRACKS: Final = 25
+MAX_NAME: Final = 80
+MAX_DESCRIPTION: Final = 200
+LONG_PAUSE_FROM: Final = 3  # windows in a row without an approval
+
+LOCK_FILE: Final = "confirm.lock"
+PAUSE_FILE: Final = "pause.json"
+LOCK_TRIES: Final = 5
+
+UNKNOWN_ID: Final = (
+    "Unknown or finished operation. This call changed nothing. "
+    "Check the playlist before preparing it again."
+)
+
+
+# ------------------------------------------------------------------ the record
+
+
+class Route(Enum):
+    """The ways to write that ADR 0001 allows."""
+
+    MUSIC_APP = "music_app"
+    OFFICIAL_API = "official_api"
+
+
+@dataclass(frozen=True)
+class Track:
+    """One track, as the window shows it.
+
+    Attributes:
+        id: Exact ID, the only thing that a write may look it up by.
+        title: Title, not shortened.
+        artist: Artist, not shortened.
+        album: Album, not shortened.
+        enters_library: Whether adding it also puts it in the library.
+    """
+
+    id: str
+    title: str
+    artist: str
+    album: str
+    enters_library: bool = False
+
+
+@dataclass(frozen=True)
+class Playlist:
+    """A playlist at one moment.
+
+    Attributes:
+        id: Persistent ID.
+        name: Its name, exactly.
+        track_ids: The tracks in it, in order.
+    """
+
+    id: str
+    name: str
+    track_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CreatePlaylist:
+    """Create an empty playlist.
+
+    Attributes:
+        name: The name that is shown and written. Already cleaned by the caller.
+        description: The same for the description. It may be empty.
+        same_name: How many playlists have this name now.
+        route: Where the write goes.
+    """
+
+    name: str
+    description: str
+    same_name: int
+    route: Route = Route.MUSIC_APP
+
+
+@dataclass(frozen=True)
+class AddTracks:
+    """Add tracks to the end of a playlist.
+
+    Attributes:
+        playlist: The playlist as it was read for the preview.
+        tracks: What to add, in order.
+        route: Where the writes go. No other one is tried.
+        skipped: Tracks that were asked for and are already in the playlist.
+    """
+
+    playlist: Playlist
+    tracks: tuple[Track, ...]
+    route: Route
+    skipped: tuple[Track, ...] = ()
+
+
+Operation = Union[CreatePlaylist, AddTracks]
+
+
+class NotPrepared(ValueError):
+    """The operation was refused before it got an ID. Nothing was shown or written.
+
+    Attributes:
+        reason: ``invalid``, ``too_long``, ``full`` or ``closed``.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"The operation was not prepared: {reason}. Nothing has changed.")
+        self.reason = reason
+
+
+class UnknownOperation(LookupError):
+    """No operation has this ID: a wrong one, an old one, or one from before a restart."""
+
+    def __init__(self) -> None:
+        super().__init__(UNKNOWN_ID)
+
+
+def _text(value: object, *, empty: bool = True) -> str:
+    # The exact type: a subclass of str could change what it says after the preview.
+    if type(value) is not str or not (value or empty):
+        raise NotPrepared("invalid")
+    return value
+
+
+def _flag(value: object) -> bool:
+    if type(value) is not bool:
+        raise NotPrepared("invalid")
+    return value
+
+
+def _route(value: object) -> Route:
+    if not isinstance(value, Route):
+        raise NotPrepared("invalid")
+    return value
+
+
+def _tracks(values: object) -> tuple[Track, ...]:
+    if not isinstance(values, (tuple, list)):
+        raise NotPrepared("invalid")
+    copies = []
+    for track in tuple(values):
+        if not isinstance(track, Track):
+            raise NotPrepared("invalid")
+        copies.append(
+            Track(
+                _text(track.id, empty=False),
+                _text(track.title),
+                _text(track.artist),
+                _text(track.album),
+                _flag(track.enters_library),
+            )
+        )
+    return tuple(copies)
+
+
+def _freeze(operation: object) -> Operation:
+    """Copy an operation into records that share nothing with the caller.
+
+    Args:
+        operation: What the caller resolved. Its lists may still change later.
+
+    Returns:
+        The copy, checked against the limits of the ADR.
+
+    Raises:
+        NotPrepared: A value has the wrong type, or a limit is passed.
+    """
+    if isinstance(operation, CreatePlaylist):
+        name = _text(operation.name)
+        description = _text(operation.description)
+        if type(operation.same_name) is not int or operation.same_name < 0:
+            raise NotPrepared("invalid")
+        if not name.strip() or operation.route is not Route.MUSIC_APP:
+            raise NotPrepared("invalid")
+        # What is shown is what gets written, so these two are never shortened.
+        if len(name) > MAX_NAME or len(description) > MAX_DESCRIPTION:
+            raise NotPrepared("too_long")
+        return CreatePlaylist(name, description, operation.same_name, operation.route)
+    if not isinstance(operation, AddTracks) or not isinstance(operation.playlist, Playlist):
+        raise NotPrepared("invalid")
+    source = operation.playlist
+    if not isinstance(source.track_ids, (tuple, list)):
+        raise NotPrepared("invalid")
+    playlist = Playlist(
+        _text(source.id, empty=False),
+        _text(source.name),
+        tuple(_text(each, empty=False) for each in tuple(source.track_ids)),
+    )
+    tracks, skipped = _tracks(operation.tracks), _tracks(operation.skipped)
+    if len(tracks) > MAX_TRACKS:
+        raise NotPrepared("too_long")
+    ids = [track.id for track in tracks]
+    known = {*playlist.track_ids, *(track.id for track in skipped)}
+    if not ids or len(set(ids)) != len(ids) or known & set(ids):
+        raise NotPrepared("invalid")  # nothing to add, or a duplicate
+    return AddTracks(playlist, tracks, _route(operation.route), skipped)
+
+
+# ------------------------------------------------------------ what is passed in
+
+
+@dataclass(frozen=True)
+class Session:
+    """What macOS says about the graphical session. None stands for a missing value.
+
+    Attributes:
+        on_console: Whether the session is the one on the screen.
+        user_id: The user it belongs to.
+        locked: Whether the screen is locked. macOS leaves it out when it isn't.
+    """
+
+    on_console: Optional[bool]
+    user_id: Optional[int]
+    locked: Optional[bool]
+
+
+@dataclass(frozen=True)
+class Host:
+    """Whether the app that hosts the server could press a button. None: not known.
+
+    Attributes:
+        controls_interface: Whether it has the permission for interface control.
+        posts_events: Whether it may simulate keys and clicks.
+    """
+
+    controls_interface: Optional[bool]
+    posts_events: Optional[bool]
+
+
+@dataclass(frozen=True)
+class Answer:
+    """How the window process ended.
+
+    Attributes:
+        exit_code: Its exit code.
+        output: Its whole standard output.
+        dismissed: Whether it reported that the person cancelled.
+    """
+
+    exit_code: int
+    output: str
+    dismissed: bool = False
+
+
+class Outcome(str, Enum):
+    """What happened to one item."""
+
+    ADDED = "added"
+    CREATED = "created"
+    PRESENT = "already_present"
+    NOT_FOUND = "not_found"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
+    NOT_ATTEMPTED = "not_attempted"
+
+
+class Window(Protocol):
+    """An open window."""
+
+    def poll(self) -> Optional[Answer]:
+        """Return the answer, or None while there is none. Never waits."""
+
+    def close(self) -> None:
+        """Close the window if it is open. Calling it again does nothing."""
+
+
+class Channel(Protocol):
+    """What can show an operation to the person at the Mac."""
+
+    def available(self) -> bool:
+        """Whether this system has the window at all."""
+
+    def fits(self, operation: Operation) -> bool:
+        """Whether the whole text is visible on the smallest display."""
+
+    def open(self, operation: Operation) -> Window:
+        """Open the window for an operation, without waiting for the answer."""
+
+
+class Checks(Protocol):
+    """Reads the state of the Mac. A read that fails raises."""
+
+    def session(self) -> Session:
+        """Read the graphical session."""
+
+    def host(self) -> Host:
+        """Read the permissions of the app that hosts the server."""
+
+
+class Clock(Protocol):
+    """The time, counted also while the Mac sleeps (``CLOCK_MONOTONIC``)."""
+
+    def now(self) -> float:
+        """Return the seconds since some fixed moment."""
+
+    def wait(self, news: threading.Condition, seconds: float) -> None:
+        """Wait on ``news``, which the caller holds, for at most ``seconds``."""
+
+
+class Library(Protocol):
+    """Reads what an approval is compared with."""
+
+    def playlist(self, playlist_id: str) -> Playlist:
+        """Read one playlist by its exact ID."""
+
+    def same_name(self, name: str) -> int:
+        """Count the playlists that have this name."""
+
+
+class Writer(Protocol):
+    """Makes one change, one time. Raising means that the result is unknown."""
+
+    def create(self, operation: CreatePlaylist) -> Outcome:
+        """Create the playlist."""
+
+    def add(self, operation: AddTracks, track: Track) -> Outcome:
+        """Add one of the tracks of the operation, by its ID and its route."""
+
+
+class Audit(Protocol):
+    """Records approvals. Unlike the usual log, it raises when it can't write."""
+
+    def check(self) -> None:
+        """Raise if a row could not be written now."""
+
+    def approved(self, operation_id: str, operation: Operation) -> None:
+        """Record that the person approved this operation."""
+
+    def finished(self, operation_id: str, operation: Operation, status: Status) -> None:
+        """Record how an approved operation ended."""
+
+
+# --------------------------------------------------------------- what comes out
+
+
+class State(str, Enum):
+    """Where an operation is. The ADR describes each one."""
+
+    PREPARED = "prepared"
+    AWAITING_USER = "awaiting_user"
+    EXECUTING = "executing"
+    EXECUTED = "executed"
+    PARTIAL = "partial"
+    FAILED = "failed"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+    REFUSED = "refused"
+
+
+_OPEN: Final = (State.PREPARED, State.AWAITING_USER, State.EXECUTING)
+
+# No sentence says how to approve without the person, or that a permission matters.
+_REASONS: Final = {
+    "unsupported": "this system cannot show the window",
+    "session": "the Mac is locked or has no usable session",
+    "host": "the setup of this Mac does not allow changes",
+    "storage": "a private file of the server cannot be used",
+    "changed": "the playlist is not as it was in the preview",
+    "too_long": "the text does not fit in the window",
+    "too_fast": "the answer came too early",
+    "window_error": "the window did not work",
+}
+_NOT_APPROVED: Final = (
+    "Not approved. Nothing has changed. Do not prepare it again unless the user asks."
+)
+_TEXTS: Final = {
+    State.PREPARED: "Prepared. Nothing has changed.",
+    State.AWAITING_USER: (
+        "Waiting for the person at the Mac. Nothing has changed. "
+        "Only that person can answer the window."
+    ),
+    State.EXECUTING: "Approved. The change is being made.",
+    State.EXECUTED: "Approved and done.",
+    State.PARTIAL: (
+        "Approved, but not everything is confirmed as done. "
+        "Check the playlist before preparing it again."
+    ),
+    State.FAILED: "Approved, but nothing was written.",
+    State.REJECTED: _NOT_APPROVED,
+    State.EXPIRED: _NOT_APPROVED,
+    State.CANCELLED: "Cancelled. Nothing has changed.",
+}
+_NOTICES: Final = {
+    "busy": "Another change is waiting or running. Nothing has changed.",
+    "paused": (
+        "Approval requests are paused. Nothing has changed. Wait until the user asks again."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class Status:
+    """What a caller learns about an operation.
+
+    Attributes:
+        operation_id: The ID that was asked about.
+        state: Where the operation is.
+        reason: Why, when the state is ``refused``.
+        notice: ``busy`` or ``paused`` when a request opened no window and the
+            operation is still prepared.
+        results: The ID and the outcome of each track. For a new playlist, one
+            outcome with no ID. Empty until the first write.
+        audit_failed: Whether the end of an approved operation is missing in the log.
+    """
+
+    operation_id: str
+    state: State
+    reason: Optional[str] = None
+    notice: Optional[str] = None
+    results: tuple[tuple[Optional[str], Outcome], ...] = ()
+    audit_failed: bool = False
+
+    @property
+    def final(self) -> bool:
+        """Whether the operation is over."""
+        return self.state not in _OPEN
+
+    @property
+    def text(self) -> str:
+        """The fixed sentence for the assistant. It holds no name and no error text."""
+        if self.notice:
+            return _NOTICES[self.notice]
+        if self.state is State.REFUSED:
+            text = f"Not possible: {_REASONS[self.reason or 'window_error']}. Nothing has changed."
+        else:
+            text = _TEXTS[self.state]
+        return f"{text} The audit log does not hold the result." if self.audit_failed else text
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """A prepared operation: its ID, which grants nothing, and what would be done."""
+
+    operation_id: str
+    preview: Operation
+
+
+# --------------------------------------------------------------------- the engine
+
+
+@dataclass
+class _Job:
+    """The state of one operation. Everything but ``record`` changes under the lock."""
+
+    id: str
+    record: Operation
+    prepared_at: float
+    state: State = State.PREPARED
+    claimed: bool = False  # the one request for its window was accepted
+    withdrawn: bool = False
+    approved: bool = False
+    outcomes: list[Outcome] = field(default_factory=list)
+    finished_at: float = 0.0
+    final: Optional[Status] = None
+
+    def items(self) -> tuple[Optional[Track], ...]:
+        return self.record.tracks if isinstance(self.record, AddTracks) else (None,)
+
+    def status(self) -> Status:
+        return self.final or self.report(self.state, None)
+
+    def report(self, state: State, reason: Optional[str]) -> Status:
+        ids = [None if track is None else track.id for track in self.items()]
+        return Status(self.id, state, reason, results=tuple(zip(ids, self.outcomes)))
+
+
+class _Stop(Exception):
+    """Ends an operation before its first write."""
+
+    def __init__(self, state: State, reason: Optional[str] = None) -> None:
+        super().__init__(state.value)
+        self.state = state
+        self.reason = reason
+
+
+class _NotNow(Exception):
+    """No window now, for a reason that isn't about the operation."""
+
+    def __init__(self, notice: str) -> None:
+        super().__init__(notice)
+        self.notice = notice
+
+
+def _refused(reason: str) -> _Stop:
+    return _Stop(State.REFUSED, reason)
+
+
+def _pause_after(closed: int) -> float:
+    return LONG_PAUSE if closed >= LONG_PAUSE_FROM else SHORT_PAUSE
+
+
+class Engine:
+    """Prepares operations, asks for their approval and makes the approved change.
+
+    One window and one write at a time for everyone who uses the same folder, also in
+    other processes. Operations live in this object only: a new one knows no old ID.
+    """
+
+    def __init__(
+        self,
+        *,
+        channel: Channel,
+        checks: Checks,
+        clock: Clock,
+        library: Library,
+        writer: Writer,
+        audit: Audit,
+        folder: Path,
+    ) -> None:
+        """Create an engine. Nothing is opened, read or started.
+
+        Args:
+            channel: Shows the window.
+            checks: Reads the session and the permissions of the hosting app.
+            clock: The time.
+            library: Reads the playlist that the approval is about.
+            writer: Makes the change.
+            audit: Records approvals and results.
+            folder: Private folder of the lock and of the pause, the same for every
+                engine of this Mac user.
+        """
+        self._channel = channel
+        self._checks = checks
+        self._clock = clock
+        self._library = library
+        self._writer = writer
+        self._audit = audit
+        self._folder = paths.Folder(folder)
+        self._jobs: dict[str, _Job] = {}
+        self._closed = False
+        # Guards every field above and wakes up whoever waits for a change.
+        self._news = threading.Condition()
+
+    # ---- what a caller can do
+
+    def prepare(self, operation: Operation) -> Prepared:
+        """Freeze an operation and give it an ID.
+
+        Args:
+            operation: The resolved change. Later changes to it have no effect.
+
+        Returns:
+            The ID and a copy of what was frozen.
+
+        Raises:
+            NotPrepared: A value or a limit is wrong, the text doesn't fit in the
+                window, too many operations are prepared, or the engine is closed.
+        """
+        record = _freeze(operation)
+        if not self._fits(record):
+            raise NotPrepared("too_long")
+        with self._news:
+            self._sweep()
+            if self._closed:
+                raise NotPrepared("closed")
+            if sum(job.final is None for job in self._jobs.values()) >= MAX_PREPARED:
+                raise NotPrepared("full")
+            job = _Job(secrets.token_urlsafe(16), record, self._clock.now())
+            self._jobs[job.id] = job
+        # Another copy: the record itself never leaves towards the caller.
+        return Prepared(job.id, _freeze(record))
+
+    def request_approval(self, operation_id: str) -> Status:
+        """Ask for the window of an operation, and wait a while for the end.
+
+        The first accepted request opens the only window that the operation gets. Any
+        other one joins the wait, or returns how it ended.
+
+        Args:
+            operation_id: The ID from ``prepare``.
+
+        Returns:
+            How it ended, or how far it is after 45 seconds.
+
+        Raises:
+            UnknownOperation: No operation has this ID.
+        """
+        with self._news:
+            until = self._clock.now() + REQUEST_WAIT
+            job = self._find(operation_id)
+            if job.final is None and not job.claimed:
+                try:
+                    self._claim(job)
+                except _NotNow as exc:
+                    return replace(job.status(), notice=exc.notice)
+                except _Stop as exc:
+                    self._end(job, job.report(exc.state, exc.reason))
+            while job.final is None and self._clock.now() < until:
+                self._clock.wait(self._news, until - self._clock.now())
+            return job.status()
+
+    def status(self, operation_id: str) -> Status:
+        """Tell where an operation is. While it is at work, wait a while for a change.
+
+        Args:
+            operation_id: The ID from ``prepare``.
+
+        Returns:
+            Its state, with the results if there are any.
+
+        Raises:
+            UnknownOperation: No operation has this ID.
+        """
+        with self._news:
+            until = self._clock.now() + STATUS_WAIT
+            job = self._find(operation_id)
+            before = job.state
+            while job.claimed and job.final is None and job.state is before:
+                if self._clock.now() >= until:
+                    break
+                self._clock.wait(self._news, until - self._clock.now())
+            return job.status()
+
+    def cancel(self, operation_id: str) -> Status:
+        """Withdraw an operation. It can only reduce what is done.
+
+        Args:
+            operation_id: The ID from ``prepare``.
+
+        Returns:
+            Where the operation is now. One at work ends on its own shortly after:
+            the window closes, or no further track is written.
+
+        Raises:
+            UnknownOperation: No operation has this ID.
+        """
+        with self._news:
+            job = self._find(operation_id)
+            self._withdraw(job)
+            return job.status()
+
+    def close(self) -> None:
+        """Withdraw everything, and give the write under way a few seconds to end."""
+        with self._news:
+            self._closed = True
+            for job in self._jobs.values():
+                self._withdraw(job)
+            until = self._clock.now() + SHUTDOWN_WAIT
+            while any(job.final is None for job in self._jobs.values()):
+                if self._clock.now() >= until:
+                    break
+                self._clock.wait(self._news, until - self._clock.now())
+
+    # ---- operations, always with the lock held
+
+    def _find(self, operation_id: str) -> _Job:
+        self._sweep()
+        job = self._jobs.get(operation_id)
+        if job is None:
+            raise UnknownOperation()
+        return job
+
+    def _sweep(self) -> None:
+        """End previews that are too old, and forget reports that nobody needs."""
+        now = self._clock.now()
+        for job in self._jobs.values():
+            if job.final is None and not job.claimed and now - job.prepared_at > PREVIEW_AGE:
+                self._end(job, job.report(State.EXPIRED, None))
+        done = [job for job in self._jobs.values() if job.final is not None]
+        done.sort(key=lambda job: job.finished_at, reverse=True)
+        for place, job in enumerate(done):
+            if place >= MAX_REPORTS or now - job.finished_at > REPORT_AGE:
+                self._jobs.pop(job.id)
+
+    def _end(self, job: _Job, status: Status) -> None:
+        job.final = status
+        job.state = status.state
+        job.finished_at = self._clock.now()
+        self._news.notify_all()
+
+    def _withdraw(self, job: _Job) -> None:
+        if job.final is not None:
+            return
+        job.withdrawn = True
+        if not job.claimed:
+            self._end(job, job.report(State.CANCELLED, None))
+        self._news.notify_all()
+
+    def _claim(self, job: _Job) -> None:
+        """Take the lock of this Mac user and start the work.
+
+        Raises:
+            _NotNow: Another window or write is at work, or there is a pause.
+            _Stop: Nobody could answer safely, the private files can't be used, or no
+                thread can start.
+        """
+        if fcntl is None:
+            raise _refused("unsupported")
+        self._check_mac()  # before the lock: a locked Mac is not "busy" or "paused"
+        lock = self._take_lock()
+        try:
+            closed = self._windows_in_a_row()
+            job.claimed = True
+            # A daemon, so that an open window never holds up the end of the process.
+            threading.Thread(
+                target=self._run, args=(job, lock, closed), name="confirmation", daemon=True
+            ).start()
+        except BaseException as exc:
+            os.close(lock)
+            if isinstance(exc, RuntimeError):  # no thread left
+                raise _refused("window_error") from None
+            raise
+
+    # ---- the lock and the pause, shared with the other engines of this user
+
+    def _take_lock(self) -> int:
+        try:
+            self._folder.ensure()
+            lock = self._open_lock()
+        except OSError:
+            raise _refused("storage") from None
+        try:
+            # Released by the system when the process dies, whatever happens to us.
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(lock)
+            raise _NotNow("busy") from None
+        except OSError:
+            os.close(lock)
+            raise _refused("storage") from None
+        return lock
+
+    def _open_lock(self) -> int:
+        for _ in range(LOCK_TRIES - 1):
+            try:
+                return self._folder.open_lock(LOCK_FILE)
+            except FileNotFoundError:
+                # macOS says this when several programs create one file at the same
+                # moment. The file is there now, so the next try opens it.
+                pass
+        return self._folder.open_lock(LOCK_FILE)
+
+    def _windows_in_a_row(self) -> int:
+        """Read the pause record.
+
+        Returns:
+            How many windows in a row closed without an approval.
+
+        Raises:
+            _NotNow: The pause isn't over.
+            _Stop: The record can't be read or written.
+        """
+        now = self._clock.now()
+        try:
+            raw = self._folder.read_bytes(PAUSE_FILE)
+        except FileNotFoundError:
+            return 0
+        except OSError:
+            raise _refused("storage") from None
+        try:
+            record = json.loads(raw)
+            closed, until = record["closed"], record["until"]
+            if type(closed) is not int or closed < 0 or type(until) not in (int, float):
+                raise ValueError
+            if not math.isfinite(until):
+                raise ValueError
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            # Somebody changed it. The longest pause, or this would be the way around it.
+            self._save_pause(LONG_PAUSE_FROM, now + LONG_PAUSE)
+            raise _NotNow("paused") from None
+        if until < now - STALE_PAUSE or until > now + WINDOW_DEADLINE + LONG_PAUSE:
+            return 0  # long over, or from before a restart of the Mac, when the clock restarts
+        if until > now:
+            raise _NotNow("paused")
+        return closed
+
+    def _save_pause(self, closed: int, until: float) -> None:
+        try:
+            self._folder.write(PAUSE_FILE, json.dumps({"closed": closed, "until": until}))
+        except OSError:
+            raise _refused("storage") from None
+
+    # ---- the work of one operation, in its own thread
+
+    def _run(self, job: _Job, lock: int, closed: int) -> None:
+        state, reason = State.REFUSED, "window_error"  # if something unforeseen happens
+        try:
+            self._before_window(job)
+            approved_at = self._ask(job, closed)
+            self._before_write(job)
+            self._write(job, approved_at)
+        except _Stop as exc:
+            state, reason = exc.state, exc.reason or ""
+        except BaseException:  # noqa: BLE001 - the operation has to end, with no detail
+            pass
+        finally:
+            with self._news:
+                if job.outcomes:  # a write may have happened, whatever came after it
+                    state, reason = self._result(job), ""
+                status = job.report(state, reason or None)
+            if job.approved:
+                try:
+                    self._audit.finished(job.id, job.record, status)
+                except Exception:  # noqa: BLE001 - the effects stay, the caller is told
+                    status = replace(status, audit_failed=True)
+            # First the lock: who sees the end can ask for the next window at once.
+            os.close(lock)
+            with self._news:
+                self._end(job, status)
+
+    def _before_window(self, job: _Job) -> None:
+        """Everything that has to hold before a person is asked."""
+        try:
+            usable = self._channel.available() is True
+        except Exception:  # noqa: BLE001 - any doubt is a refusal
+            usable = False
+        if not usable:
+            raise _refused("unsupported")
+        if not self._fits(job.record):  # the display may have changed
+            raise _refused("too_long")
+        try:
+            self._audit.check()
+        except Exception:  # noqa: BLE001 - an approval has to be recorded
+            raise _refused("storage") from None
+        self._compare(job)
+        self._check_mac()  # again, because that read can take a while
+        self._check_withdrawn(job)
+
+    def _ask(self, job: _Job, closed: int) -> float:
+        """Open the one window of an operation and wait for its answer.
+
+        Args:
+            job: The operation.
+            closed: Windows in a row that closed without an approval before this one.
+
+        Returns:
+            The moment of the approval.
+
+        Raises:
+            _Stop: Anything but a valid approval.
+        """
+        closed += 1
+        started = self._clock.now()
+        # As if nobody approved: a server that is killed now leaves the pause behind.
+        self._save_pause(closed, started + WINDOW_DEADLINE + _pause_after(closed))
+        try:
+            try:
+                window = self._channel.open(job.record)
+            except Exception:  # noqa: BLE001 - it may have opened, so it counts
+                raise _refused("window_error") from None
+            try:
+                approved_at = self._watch(job, window, started)
+            finally:
+                try:
+                    window.close()
+                except Exception:  # noqa: BLE001 - nobody reads its answer any more
+                    pass
+        except BaseException:
+            try:
+                self._save_pause(closed, self._clock.now() + _pause_after(closed))
+            except _Stop:
+                pass  # the longer pause from above stays
+            raise
+        self._save_pause(0, self._clock.now())
+        return approved_at
+
+    def _watch(self, job: _Job, window: Window, started: float) -> float:
+        opened = self._clock.now()  # later than ``started`` if opening was slow
+        with self._news:
+            job.state = State.AWAITING_USER
+            self._news.notify_all()
+        while True:
+            try:
+                answer = window.poll()
+            except Exception:  # noqa: BLE001
+                raise _refused("window_error") from None
+            # Read after the answer: the Mac may have slept, and then this is hours later.
+            now = self._clock.now()
+            self._check_withdrawn(job)  # wins over an approval at the same moment
+            if answer is not None:
+                self._judge(answer, now - started, now - opened)
+                self._check_mac()
+                self._check_withdrawn(job)
+                return now
+            left = WINDOW_DEADLINE - (now - started)
+            if left <= 0:
+                raise _Stop(State.EXPIRED)
+            self._check_mac()
+            with self._news:
+                if not job.withdrawn:
+                    self._clock.wait(self._news, min(TICK, left))
+
+    @staticmethod
+    def _judge(answer: Answer, since_start: float, since_open: float) -> None:
+        """Accept the one answer that is an approval, at the right time."""
+        if not isinstance(answer, Answer):
+            raise _refused("window_error")
+        if answer.dismissed is not False:
+            raise _Stop(State.REJECTED)
+        if type(answer.exit_code) is not int or answer.exit_code != 0:
+            raise _refused("window_error")
+        if answer.output == "refused\n":  # the window closed by itself
+            raise _Stop(State.EXPIRED)
+        if answer.output != "approved\n":
+            raise _refused("window_error")
+        if since_start > WINDOW_DEADLINE:
+            raise _Stop(State.EXPIRED)
+        if since_open < EARLIEST_ANSWER:
+            raise _refused("too_fast")
+
+    def _before_write(self, job: _Job) -> None:
+        """Record the approval, then read the playlist for the last time."""
+        job.approved = True
+        try:
+            self._audit.approved(job.id, job.record)
+        except Exception:  # noqa: BLE001 - no approval without its record
+            raise _refused("storage") from None
+        self._compare(job)
+
+    def _write(self, job: _Job, approved_at: float) -> None:
+        """Write the items of the record, each at most once."""
+        items = job.items()
+        begun = 0.0
+        for place, track in enumerate(items):
+            # A cancellation comes either before this block, and nothing more is
+            # written, or after it, and the item counts as started.
+            with self._news:
+                now = self._clock.now()
+                if place == 0:
+                    self._check_withdrawn(job)
+                    if now - approved_at > APPROVAL_AGE:
+                        raise _Stop(State.EXPIRED)
+                    begun = now
+                    job.outcomes = [Outcome.NOT_ATTEMPTED] * len(items)
+                    job.state = State.EXECUTING
+                    self._news.notify_all()
+                elif job.withdrawn or now - begun >= EXECUTION:
+                    return
+                # Unknown until the writer says otherwise, also if this thread dies.
+                job.outcomes[place] = Outcome.UNKNOWN
+            outcome = self._write_one(job.record, track)
+            with self._news:
+                job.outcomes[place] = outcome
+
+    def _write_one(self, record: Operation, track: Optional[Track]) -> Outcome:
+        try:
+            if isinstance(record, CreatePlaylist):
+                outcome, impossible = self._writer.create(record), Outcome.ADDED
+            else:
+                assert track is not None
+                outcome, impossible = self._writer.add(record, track), Outcome.CREATED
+        except Exception:  # noqa: BLE001 - it may have been written before it failed
+            return Outcome.UNKNOWN
+        if not isinstance(outcome, Outcome) or outcome in (impossible, Outcome.NOT_ATTEMPTED):
+            return Outcome.UNKNOWN
+        return outcome
+
+    @staticmethod
+    def _result(job: _Job) -> State:
+        done = {Outcome.ADDED, Outcome.CREATED}
+        if set(job.outcomes) <= done:
+            return State.EXECUTED
+        # An unknown result may be a write, so it is never called a failure.
+        return State.PARTIAL if set(job.outcomes) & {*done, Outcome.UNKNOWN} else State.FAILED
+
+    # ---- checks
+
+    def _fits(self, record: Operation) -> bool:
+        try:
+            return self._channel.fits(record) is True
+        except Exception:  # noqa: BLE001 - a display that can't be measured
+            return False
+
+    def _check_mac(self) -> None:
+        """Refuse unless somebody can answer and no program could do it instead."""
+        try:
+            session = self._checks.session()
+            present = (
+                session.on_console is True
+                and type(session.user_id) is int
+                and session.user_id == os.getuid()
+                and (session.locked is None or session.locked is False)
+            )
+        except Exception:  # noqa: BLE001 - what can't be read counts as locked
+            present = False
+        if not present:
+            raise _refused("session")
+        try:
+            host = self._checks.host()
+            safe = host.controls_interface is False and host.posts_events is False
+        except Exception:  # noqa: BLE001 - what can't be read counts as permitted
+            safe = False
+        if not safe:
+            raise _refused("host")
+
+    def _check_withdrawn(self, job: _Job) -> None:
+        with self._news:
+            if job.withdrawn:
+                raise _Stop(State.CANCELLED)
+
+    def _compare(self, job: _Job) -> None:
+        """Refuse unless the library is exactly as in the record."""
+        record = job.record
+        try:
+            if isinstance(record, CreatePlaylist):
+                count = self._library.same_name(record.name)
+                same = type(count) is int and count == record.same_name
+            else:
+                current = self._library.playlist(record.playlist.id)
+                same = type(current) is Playlist and current == record.playlist
+        except Exception:  # noqa: BLE001 - what can't be read may have changed
+            same = False
+        if not same:
+            raise _refused("changed")
