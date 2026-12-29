@@ -14,11 +14,30 @@ They can be stored only on a Mac, and only by the Python interpreter signed for 
 You need an [Apple Developer Program](https://developer.apple.com/programs/) membership.
 
 1. [Developer Portal → Keys](https://developer.apple.com/account/resources/authkeys/list) → **+** → check **MusicKit** → Register → download the `.p8` (one time). Make a key only for this tool, with only the media service enabled. Note your **Key ID** and **Team ID**.
-2. Run `applemusic-mcp-secure import-key AuthKey_ABC123.p8`. It asks for the two IDs (or pass `--team-id` and `--key-id`), checks the key, and stores it in the login keychain. With `-` instead of a path it reads the key from standard input.
+2. Run `applemusic-mcp-secure import-key "/Users/YOU/Downloads/AuthKey_ABC123.p8"`, with the full path of your file in quotes. The launcher works in a folder of its own, so the file name alone is not found, even from the folder that holds it. The command asks for the two IDs (or pass `--team-id` and `--key-id`), checks the key, and stores it in the login keychain. With `-` instead of a path it reads the key from standard input.
 3. Delete the `.p8` file and empty the Trash. Think of copies in backups and synced folders too.
 4. Start the server at level `api`, and check with `APPLEMUSIC_LEVEL=api applemusic-mcp-secure status`.
 
-The server makes a developer token from the key when it needs one. The token lives for up to one hour and stays in memory. At level `music` the server never opens the keychain. If the keychain is locked, a read that needs the key says so, and song search goes on through the public service.
+The server makes a developer token from the key when it needs one. The token lives for up to one hour and stays in memory. At level `music` the server never opens the keychain. If the key can't be used, the assistant gets the code `unavailable` for a read that needs it, and song search goes on through the public service. `APPLEMUSIC_LEVEL=api applemusic-mcp-secure status` shows the reason in the terminal.
+
+## Keychain dialogs and refusals
+
+**Don't expect a Keychain dialog.** The server and its commands switch these dialogs off for themselves before they use a credential, and use none if that fails. When macOS would ask, they get a refusal instead. If a dialog asks for access to an item called `applemusic-mcp-secure`, it doesn't come from them: choose Deny. The question about controlling Music is a different one, see [macOS permissions](configuration.md#macos-permissions).
+
+| Message in the terminal | What to do |
+|---|---|
+| "The login keychain is locked" | Unlock it, for example in Keychain Access, and try again |
+| "macOS refused access to the MusicKit private key item" | The item was probably saved by the Python of another installed version. Follow the steps below |
+| "The MusicKit private key is still in the keychain" | macOS refused to delete the item. Go to step 3 below |
+
+macOS ties each item to the signed Python that saved it. When a new version comes with another Python, [`update`](local-install.md#go-to-another-version) moves the credentials while both are installed. An item can stay behind if you deleted the old installation by hand and then installed a version with another Python. `import-key` doesn't replace an item that it can't read: it stops and changes nothing. To recover:
+
+1. If an update stopped halfway, follow [its own steps](local-install.md#if-an-update-stops-halfway) instead. If the old version is still the active one, run `update`.
+2. Make sure that you have the `.p8` file, or [make a new key](#import-the-private-key) at Apple. Then run `applemusic-mcp-secure reset`, which also deletes `config.json`.
+3. If `reset` can't delete the item, open Keychain Access, look in the login keychain for `applemusic-mcp-secure`, and delete the item with the account `musickit-private-key`. For a Music User Token the account is `music-user-token`.
+4. Run `applemusic-mcp-secure import-key "/Users/YOU/Downloads/AuthKey_ABC123.p8"` again, with the full path of your file. If you made a new key, revoke the old one at Apple.
+
+To take everything away instead, [remove the installation](local-install.md#remove-it), which also checks that both items are gone.
 
 ## Your account data
 

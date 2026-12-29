@@ -2,11 +2,13 @@
 
 ## Reporting a vulnerability
 
-Please report security issues privately via [GitHub Security Advisories](https://github.com/epheterson/applemusic-mcp/security/advisories/new) (or open a minimal issue asking for a private channel — don't include details publicly). You'll get an acknowledgement as soon as possible.
+**This fork has no private channel for reports** (checked on 2026-12-28). It is kept for its owner's personal use and offers no support. Don't put the details of a vulnerability in anything public, such as a pull request or a comment.
+
+If the problem also affects the original project, report it there, through [its private advisory form](https://github.com/epheterson/applemusic-mcp/security/advisories/new). That form is not for problems that exist only in this fork.
 
 ## What this server stores, and where
 
-This is a **local** stdio MCP server. It talks to Apple Music on your behalf and holds the credentials needed to do so. Nothing is sent anywhere except Apple's own endpoints (`amp-api.music.apple.com`, `api.music.apple.com`, `music.apple.com`) and, for catalog resolution, the public iTunes Search API.
+This is a **local** stdio MCP server that only reads. At level `music` it uses no network. At level `api` it sends requests only to `itunes.apple.com/search` and `api.music.apple.com/v1/`, never to the addresses that hold personal data ([network](docs/configuration.md#network)). Its answers go to your MCP client, which passes them to the assistant's provider: this server has no say in what they keep.
 
 - **Credentials** are the MusicKit private key and the Music User Token. They are stored **only in the macOS login keychain**, as items of this project. There is no file, no setting and no fallback that puts them anywhere else. If the keychain is locked, refuses an item, or can't be checked, the operation stops and says so. On Windows and Linux no credential can be stored.
 - **One change at a time.** Saving and deleting take turns, also between processes, so a failed save can't undo another one. If a change can't get its turn within 10 seconds, it stops and nothing is changed. Changes made with other programs, such as Keychain Access, don't take part in this.
@@ -16,7 +18,7 @@ This is a **local** stdio MCP server. It talks to Apple Music on your behalf and
 - **Your `.p8` file** is read once by `import-key` and not changed. Delete it yourself afterwards, together with its copies in backups and synced folders.
 - **Files from earlier versions** (`developer_token.json`, `music_user_token.json` and similar) are not used, and the server never opens them. `applemusic-mcp-secure migrate-legacy` shows them and removes those you confirm, only in a terminal and only in the folders of this application ([details](docs/configuration.md#credentials-left-by-an-earlier-version)). At startup the server checks whether such names exist and, if so, prints that command.
 - **The Chrome profile** of an earlier version (`~/.applemusic-mcp/chrome`) can hold a session with music.apple.com. The server never opens it, and `migrate-legacy` can remove its cookies.
-- The **audit log** (`~/.cache/applemusic-mcp-secure/audit_log.jsonl`) records actions (e.g. "deleted playlist X") and library content — never tokens, cookies, or headers.
+- The **audit log** (`~/.cache/applemusic-mcp-secure/audit_log.jsonl`) records actions, outcomes and identifiers. Names are hidden unless you turn them on. Credentials are filtered out ([logging policy](docs/logging-policy.md)).
 
 To delete the credentials and `config.json`: `applemusic-mcp-secure reset`. It asks first, because the keychain may hold the only copy of your private key. The full uninstall, `reset --all --force`, deletes them too ([deleting local data](docs/configuration.md#deleting-local-data)), except when the config directory no longer exists: then it leaves the keychain alone and says so. Deleting is not revoking: the command also says how to revoke each credential with Apple, and a server that is already running can use its current developer token for up to one hour.
 
@@ -28,9 +30,14 @@ Tokens are no longer taken from Apple's web player or from a signed-in browser.
 
 ## Hardening notes
 
-- Browser features (playback, queue) drive a **local** Chrome via Playwright. The server never opens a network-listening port.
-- User input routed into AppleScript is escaped. Values passed to the Chrome/Playwright engine are sent as `page.evaluate` arguments rather than interpolated into a script body. The Safari engine does interpolate JS into an AppleScript literal, where the value is `json.dumps`-encoded (with `ensure_ascii`, so line separators stay escaped) and then AppleScript-quoted.
+- **Reads only.** An action that isn't classified as a read is refused before it starts, at every level.
+- **Two routes.** Safari, Chrome and clicking inside apps are disabled, and no setting turns them on. The server opens no listening port.
+- **AppleScript.** Only reviewed read templates are run, and what the user or the assistant writes is escaped before it goes into one.
+- **Names are data.** Names of songs, artists and playlists are marked as data that must not be followed as instructions. An assistant can still be misled by one.
+- **Installation.** Every download has a SHA-256 in the reviewed commit, and `verify` compares the installed files with it ([what this does and doesn't protect against](docs/local-install.md#what-this-does-and-doesnt-protect-against)).
+
+These limits are about this server. They can't protect a Mac or a client that is already compromised, or limit another tool that your assistant can use.
 
 ## Supported versions
 
-Fixes land on the latest released version. Please update before reporting.
+There are no releases. Only the current `main` of this fork gets fixes, and an installed copy doesn't update itself: [review and install the newer commit](docs/local-install.md#go-to-another-version).
