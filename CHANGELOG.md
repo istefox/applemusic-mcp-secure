@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`tests/test_documentation.py`** compares the guides, the examples and the skill with the program.
 
+### Fixed
+
+- **Two tools at the same time**, which MCP 2 allows, no longer lose what one of them saved in the cache of tracks and albums. Reading the preferences no longer fails if `config.json` disappears at that moment.
+
 ## [0.25.3] - 2026-12-28
 
 ### Added

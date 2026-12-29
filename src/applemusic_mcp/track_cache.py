@@ -53,6 +53,9 @@ class TrackCache:
     """
 
     def __init__(self) -> None:
+        # MCP 2 runs tools in threads. Held over a change and its save, so that an older
+        # copy never overwrites a newer file, and nothing changes while it is written.
+        self._lock = threading.Lock()
         directory = get_cache_dir()
         self.cache_file = directory / "cache.json"
         self._legacy_file = directory / "track_cache.json"
@@ -94,7 +97,7 @@ class TrackCache:
         return {"tracks": {}, "albums": {}, "name_index": {}}
 
     def _save(self) -> None:
-        """Save cache to disk."""
+        """Save cache to disk. The caller holds the lock."""
         try:
             folder = paths.Folder(self.cache_file.parent)
             folder.write(self.cache_file.name, json.dumps(self._cache, indent=2))
@@ -164,8 +167,6 @@ class TrackCache:
             artist: Artist name for name index (optional)
             album: Album name for disambiguation (optional)
         """
-        tracks = self._cache.setdefault("tracks", {})
-
         # Build metadata dict
         metadata = {"explicit": explicit}
         if isrc:
@@ -182,19 +183,21 @@ class TrackCache:
 
         primary_id = ids_to_cache[0] if ids_to_cache else None
 
-        for track_id in ids_to_cache:
-            if track_id not in tracks:
-                tracks[track_id] = metadata
+        with self._lock:
+            tracks = self._cache.setdefault("tracks", {})
+            for track_id in ids_to_cache:
+                if track_id not in tracks:
+                    tracks[track_id] = metadata
 
-        # Add to name index if name provided
-        if name and primary_id:
-            name_index = self._cache.setdefault("name_index", {})
-            key = _normalize_name_key(name, artist or "")
-            if key not in name_index:
-                name_index[key] = {"type": "track", "id": primary_id}
+            # Add to name index if name provided
+            if name and primary_id:
+                name_index = self._cache.setdefault("name_index", {})
+                key = _normalize_name_key(name, artist or "")
+                if key not in name_index:
+                    name_index[key] = {"type": "track", "id": primary_id}
 
-        # Save to disk
-        self._save()
+            # Save to disk
+            self._save()
 
     def get_track_by_name(self, name: str, artist: str = "") -> Optional[str]:
         """Look up track ID by name and optional artist.
@@ -248,8 +251,6 @@ class TrackCache:
             track_count: Number of tracks (optional)
             year: Release year (optional)
         """
-        albums = self._cache.setdefault("albums", {})
-
         # Build metadata dict
         metadata = {}
         if name:
@@ -265,18 +266,20 @@ class TrackCache:
         ids_to_cache = [id for id in [library_id, catalog_id] if id]
         primary_id = ids_to_cache[0] if ids_to_cache else None
 
-        for album_id in ids_to_cache:
-            if album_id not in albums:
-                albums[album_id] = metadata
+        with self._lock:
+            albums = self._cache.setdefault("albums", {})
+            for album_id in ids_to_cache:
+                if album_id not in albums:
+                    albums[album_id] = metadata
 
-        # Add to name index if name provided
-        if name and primary_id:
-            name_index = self._cache.setdefault("name_index", {})
-            key = _normalize_name_key(name, artist or "")
-            if key not in name_index:
-                name_index[key] = {"type": "album", "id": primary_id}
+            # Add to name index if name provided
+            if name and primary_id:
+                name_index = self._cache.setdefault("name_index", {})
+                key = _normalize_name_key(name, artist or "")
+                if key not in name_index:
+                    name_index[key] = {"type": "album", "id": primary_id}
 
-        self._save()
+            self._save()
 
     def get_album_by_name(self, name: str, artist: str = "") -> Optional[str]:
         """Look up album ID by name and optional artist.
@@ -302,20 +305,23 @@ class TrackCache:
     def clear(self) -> None:
         """Clear entire cache (for testing/maintenance)."""
         destructive.deny()
-        self._cache = {"tracks": {}, "albums": {}, "name_index": {}}
-        self._save()
+        with self._lock:
+            self._cache = {"tracks": {}, "albums": {}, "name_index": {}}
+            self._save()
 
     def clear_tracks(self) -> None:
         """Clear only track cache."""
         destructive.deny()
-        self._cache["tracks"] = {}
-        self._save()
+        with self._lock:
+            self._cache["tracks"] = {}
+            self._save()
 
     def clear_albums(self) -> None:
         """Clear only album cache."""
         destructive.deny()
-        self._cache["albums"] = {}
-        self._save()
+        with self._lock:
+            self._cache["albums"] = {}
+            self._save()
 
     def get_stats(self) -> dict:
         """Get cache statistics.

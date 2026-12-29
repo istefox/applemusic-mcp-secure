@@ -342,3 +342,19 @@ class TestGetUserPreferences:
 
         assert prefs["fetch_explicit"] is True
         assert prefs["clean_only"] is False  # default
+
+
+def test_config_survives_another_thread_that_empties_the_cache(mock_config_dir, monkeypatch):
+    """MCP 2 runs tools in threads: one can empty the cache while another one reads it."""
+    config_file = mock_config_dir / "config.json"
+    config_file.write_text('{"preferences": {"clean_only": true}}')
+    modified = config_file.stat().st_mtime
+
+    class EmptiedWhileRead(tuple):
+        def __getitem__(self, index):
+            monkeypatch.setattr(auth, "_config_cache", None)
+            return super().__getitem__(index)
+
+    cached = EmptiedWhileRead((modified, {"preferences": {"clean_only": True}}))
+    monkeypatch.setattr(auth, "_config_cache", cached)
+    assert auth.get_user_preferences()["clean_only"] is True
