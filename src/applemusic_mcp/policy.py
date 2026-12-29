@@ -737,9 +737,17 @@ _DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxy
             ),
             ("favorites lists the songs marked Favorite in Music.app (macOS).", False, False),
             (
-                "replay is Apple Music Replay, the yearly listening recap, read from the Replay "
-                "playlists already in Music.app (macOS, top songs only): year='' is the latest "
-                "year, '2018' a past one, 'all-time' everything, 'list' the years available.",
+                "replay reads the top songs in Replay playlists already in Music.app (macOS), "
+                "in playlist order and without play counts. Use year='latest' for the most "
+                "recent playlist, 'list' for available periods, or a year or 'all-time' for "
+                "its matching playlist.",
+                False,
+                False,
+            ),
+            (
+                "clean_only removes confirmed explicit songs and keeps unverified songs marked "
+                "as Unknown. Online verification uses the official catalog with a developer "
+                "credential.",
                 False,
                 False,
             ),
@@ -756,6 +764,12 @@ _DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxy
                 "search is discovery: one query in, a ranked list out. Without a stored "
                 "developer credential it finds songs only, through public iTunes Search; every "
                 "other action needs that credential.",
+                True,
+                False,
+            ),
+            (
+                "For songs, clean_only removes confirmed explicit results and leaves unverified "
+                "results marked as Unknown. An unrated catalog song is unverified.",
                 True,
                 False,
             ),

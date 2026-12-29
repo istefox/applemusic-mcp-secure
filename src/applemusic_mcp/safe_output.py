@@ -44,6 +44,8 @@ MESSAGES: Final[Mapping[str, str]] = MappingProxyType(
         "unavailable": "This read has no available source here. Nothing was changed.",
         "denied": "The request was refused. This server only reads.",
         "invalid_request": "The request has a missing or invalid option. Nothing was changed.",
+        "replay_playlist_missing": "Replay needs the matching playlist in Music.app. "
+        "Use year='list' to see the playlists you have.",
         "rate_limited": "Apple Music is limiting requests. Wait before another attempt.",
         "upstream_error": "The source did not give a usable answer.",
     }

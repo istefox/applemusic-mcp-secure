@@ -688,29 +688,27 @@ def format_duration(ms: int | None) -> str:
 
 
 def _rating_from_song_object(track: dict) -> str:
-    """Three-state content rating for an Apple Music API song object.
-
-    Catalog objects (`type: "songs"`) omit `contentRating` on clean tracks, so
-    absent legitimately means "No" there. Library objects (`type:
-    "library-songs"`) never carry the field at all -- the endpoint simply does
-    not return it -- so reading absent as "No" reports every library track as
-    clean without checking anything. That is the whole bug this exists to
-    prevent, and on Windows/Linux the library API is the only source.
-    """
-    attrs = track.get("attributes", {})
-    if attrs.get("contentRating") == "explicit":
-        return "Yes"
-    if track.get("type") == "library-songs" or str(track.get("id", "")).startswith("i."):
-        return "Unknown"
-    return "No"
+    """Three-state content rating for an Apple Music API song object."""
+    rating = amp_api.content_rating(track.get("attributes"))
+    library_song = track.get("type") == "library-songs" or str(track.get("id", "")).startswith("i.")
+    return "Unknown" if library_song and rating == "No" else rating
 
 
-def extract_track_data(track: dict, include_extras: bool = False) -> dict:
+def extract_track_data(
+    track: dict,
+    include_extras: bool = False,
+    *,
+    for_clean_filter: bool = False,
+    from_catalog_search: bool = False,
+) -> dict:
     """Extract track data from API response into standardized dict.
 
     Args:
         track: Raw track dict from Apple Music API response.
         include_extras: If True, include additional metadata (track_number, artwork, etc.)
+        for_clean_filter: Keep the catalog identity for the pending filter when full output
+            displays a different playback catalog ID.
+        from_catalog_search: Require a valid catalog song before using rating evidence.
 
     Returns:
         Dict with standardized keys: name, duration, artist, album, year, genre, id.
@@ -723,10 +721,18 @@ def extract_track_data(track: dict, include_extras: bool = False) -> dict:
     release_date = attrs.get("releaseDate", "") or ""
 
     track_id = track.get("id", "")
+    rating_eligible = not from_catalog_search or (
+        track.get("type") == "songs" and amp_api.is_decimal_catalog_id(track_id)
+    )
+    if from_catalog_search and not isinstance(track_id, str):
+        track_id = ""
+    catalog_id = (
+        track_id if amp_api.is_decimal_catalog_id(track_id) else play_params.get("catalogId", "")
+    )
     name = attrs.get("name", "")
     artist = attrs.get("artistName", "")
     album = attrs.get("albumName", "")
-    explicit = _rating_from_song_object(track)
+    explicit = _rating_from_song_object(track) if rating_eligible else "Unknown"
     isrc = attrs.get("isrc", "")
 
     data = {
@@ -740,20 +746,25 @@ def extract_track_data(track: dict, include_extras: bool = False) -> dict:
         "id": track_id,
         # Carried unconditionally: the rating verifier batches by catalog id,
         # and without it every library track falls back to a fuzzy search.
-        "catalog_id": track_id if str(track_id).isdigit() else play_params.get("catalogId", ""),
+        "catalog_id": catalog_id,
     }
+    if for_clean_filter and not rating_eligible:
+        data["_skip_rating_lookup"] = True
 
     if include_extras:
         previews = attrs.get("previews", [])
+        display_catalog_id = play_params.get("catalogId", catalog_id)
+        if for_clean_filter and display_catalog_id != catalog_id:
+            data["_rating_catalog_id"] = catalog_id
         data.update(
             {
                 "track_number": attrs.get("trackNumber", ""),
                 "disc_number": attrs.get("discNumber", ""),
                 "has_lyrics": attrs.get("hasLyrics", False),
-                "catalog_id": play_params.get("catalogId", ""),
+                "catalog_id": display_catalog_id,
                 "composer": attrs.get("composerName", ""),
                 "isrc": isrc,
-                "is_explicit": explicit == "Yes",
+                "is_explicit": None if explicit == "Unknown" else explicit == "Yes",
                 "preview_url": previews[0].get("url", "") if previews else "",
                 "artwork_url": attrs.get("artwork", {})
                 .get("url", "")
@@ -768,7 +779,6 @@ def extract_track_data(track: dict, include_extras: bool = False) -> dict:
     if track_id and name and explicit in ("Yes", "No"):
         cache = get_track_cache()
         # Determine if this is a catalog or library ID
-        catalog_id = track_id if track_id.isdigit() else play_params.get("catalogId", "")
         library_id = track_id if track_id.startswith("i.") else None
         cache.set_track_metadata(
             explicit=explicit,
@@ -2907,7 +2917,7 @@ def _cache_song_metadata(song: dict) -> None:
     if catalog_id and song_name:
         cache = get_track_cache()
         cache.set_track_metadata(
-            explicit="Yes" if attrs.get("contentRating") == "explicit" else "No",
+            explicit=_rating_from_song_object(song),
             catalog_id=catalog_id,
             isrc=attrs.get("isrc") or None,
             name=song_name,
@@ -2916,12 +2926,15 @@ def _cache_song_metadata(song: dict) -> None:
         )
 
 
-def _search_catalog_songs(query: str, limit: int = 5) -> list[dict]:
+def _search_catalog_songs(
+    query: str, limit: int = 5, storefront: Optional[str] = None
+) -> list[dict]:
     """Search catalog for songs and return raw song data.
 
     Args:
         query: Search term
         limit: Max results (default 5)
+        storefront: Validated storefront for a group of rating lookups, if supplied.
 
     Returns:
         List of song dicts with 'id', 'attributes' (name, artistName, etc.)
@@ -2934,8 +2947,9 @@ def _search_catalog_songs(query: str, limit: int = 5) -> list[dict]:
     """
     try:
         headers = get_headers()
+        region = storefront if storefront is not None else get_storefront()
         response = apple_api.get(
-            f"{BASE_URL}/catalog/{get_storefront()}/search",
+            f"{BASE_URL}/catalog/{region}/search",
             headers=headers,
             params={"term": query, "types": "songs", "limit": min(limit, 25)},
             timeout=REQUEST_TIMEOUT,
@@ -7234,8 +7248,11 @@ def _library_search(
             query, types, offset=offset, limit=limit
         )
         if success and results:
-            # Enrich with explicit status if requested
-            if fetch_explicit or clean_only:
+            if clean_only:
+                # Resolve against exact-ID cache and catalog inside the filter.
+                for track in results:
+                    track["explicit"] = "Unknown"
+            elif fetch_explicit:
                 cache = get_track_cache()
                 for track in results:
                     track_id = track.get("id", "")
@@ -7352,7 +7369,7 @@ def _library_search(
                 return safe_output.fail(_failure_code(None), msg)
             return safe_output.nothing(msg)
 
-        song_data = [extract_track_data(s, full) for s in songs]
+        song_data = [extract_track_data(s, full, for_clean_filter=clean_only) for s in songs]
 
         # Deduplicate by track ID (API can return duplicates)
         song_data = _deduplicate_by_id(song_data)
@@ -7741,9 +7758,7 @@ _REPLAY_LOCAL_RE = re.compile(r"Replay (\d{4}|All Time)")
 
 
 def _replay_from_music_app() -> bool:
-    """Read Replay from the "Replay YYYY" playlists in Music.app: always while the
-    web player's service is off, whatever credentials are stored, since that
-    service is the only other place that has Replay."""
+    """Use Music.app at every supported level; keep the upstream branch dormant."""
     if not capabilities.current().web:
         return True
     return APPLESCRIPT_AVAILABLE and not _can_use_library_api()
@@ -7752,7 +7767,7 @@ def _replay_from_music_app() -> bool:
 def _library_replay_recap(
     year: str, types: str, limit: int, offset: int, format: str, export: str, full: bool
 ) -> str:
-    """Apple Music Replay: a year's (or all-time) top songs, albums and artists."""
+    """Read Replay playlist rankings from Music.app at supported levels."""
     if limit < 0 or offset < 0:
         return safe_output.fail("invalid_request", "Error: limit and offset must be 0 or greater")
     kinds, err = _replay_kinds(types)
@@ -7988,7 +8003,7 @@ def _library_replay_recap_music_app(
     found = {m.group(1) for n in names if (m := _REPLAY_LOCAL_RE.fullmatch(n))}
     years = sorted((v for v in found if v.isdigit()), reverse=True)
     periods = (["All Time"] if "All Time" in found else []) + years
-    if not periods:
+    if not periods and y in ("", "latest", "list"):
         return safe_output.nothing(
             "No Replay playlists in your Music library. Add them in Music from Replay: Your "
             "Top Music on the Home page (or music.apple.com/replay)."
@@ -8011,9 +8026,9 @@ def _library_replay_recap_music_app(
         label = y
     if label not in periods:
         return safe_output.fail(
-            "invalid_request",
+            "replay_playlist_missing",
             f"Error: no Replay {'All Time' if all_time else year} playlist in Music.app. "
-            f"Available: {available}. Add it in Music from Replay: Your Top Music on the "
+            f"Available: {available or 'none'}. Add it in Music from Replay: Your Top Music on the "
             "Home page.",
         )
     playlist = f"Replay {label}"
@@ -8242,10 +8257,16 @@ def _catalog_search(
         clean_note = ""
         if "songs" in results:
             all_data["songs"] = public_songs or [
-                extract_track_data(s, full) for s in results["songs"].get("data", [])
+                extract_track_data(
+                    s, full, for_clean_filter=clean_only, from_catalog_search=True
+                )
+                for s in results["songs"].get("data", [])
+                if isinstance(s, dict)
             ]
             # Deduplicate by track ID (API can return duplicates)
-            all_data["songs"] = _deduplicate_by_id(all_data["songs"])
+            all_data["songs"] = _deduplicate_by_id(
+                all_data["songs"], keep_no_id=public_songs is None
+            )
             # Filter out explicit content if clean_only is True
             if clean_only:
                 all_data["songs"], clean_note = _apply_clean_filter(all_data["songs"], clean_only)
@@ -8985,143 +9006,137 @@ def _with_clean_note(out: str, note: str, format: str) -> str:
     return f"{note}\n\n" + out
 
 
-# Cap on catalog lookups per call when verifying content ratings. Web sign-in
-# uses Apple's shared public quota, so an unbounded sweep over a large result
-# set can trip HTTP 429 and leave every remaining track unverified. Better to
-# verify a bounded number and say plainly how many were not checked.
+# Bound per-track catalog searches when exact catalog IDs are unavailable.
 _CLEAN_VERIFY_BUDGET = 40
 
 
+def _matching_catalog_rating(hits: list[dict], name: str, artist: str) -> str:
+    """Check all matching editions so conflicting ratings stay unverified."""
+    if not isinstance(hits, list):
+        return "Unknown"
+    ratings = set()
+    for hit in hits:
+        if (
+            not isinstance(hit, dict)
+            or hit.get("type") != "songs"
+            or not amp_api.is_decimal_catalog_id(hit.get("id"))
+        ):
+            continue
+        attrs = hit.get("attributes")
+        if not isinstance(attrs, dict):
+            continue
+        found_name = attrs.get("name")
+        found_artist = attrs.get("artistName")
+        if (
+            isinstance(found_name, str)
+            and isinstance(found_artist, str)
+            and _loose_equals(found_name, name)
+            and _loose_equals(found_artist, artist)
+        ):
+            ratings.add(amp_api.content_rating(attrs))
+    return ratings.pop() if len(ratings) == 1 else "Unknown"
+
+
 def _resolve_explicit_ratings(tracks: list[dict], budget: int = _CLEAN_VERIFY_BUDGET) -> dict:
-    """Fill in each track's `explicit` from the cache, then the catalog.
+    """Fill in ratings from the exact-ID cache and the official catalog.
 
-    Music.app cannot be trusted for this: it leaves the property unset on many
-    cloud tracks. The catalog is the authority, so anything still Unknown after
-    the cache is looked up for real, up to `budget` lookups.
-
-    Mutates `tracks` in place. Returns counts for the caller to report.
+    A cached No has no provenance and may mean unrated. Keep current catalog
+    evidence and cached Yes by exact ID. Only rows with no catalog ID can use
+    the bounded title and artist search.
     """
     stats = {"cached": 0, "batched": 0, "looked_up": 0, "unverified": 0, "blocked": ""}
     cache = get_track_cache()
     pending = []
-
-    for t in tracks:
-        if t.get("explicit") in ("Yes", "No"):
+    by_id: dict[str, list[dict]] = {}
+    search = []
+    for track in tracks:
+        cid = track.pop("_rating_catalog_id", track.get("catalog_id"))
+        if track.pop("_skip_rating_lookup", False):
+            stats["unverified"] += 1
             continue
-        tid = t.get("id", "")
-        cached = cache.get_explicit(tid) if tid else None
-        if cached not in ("Yes", "No") and t.get("artist") and t.get("name"):
-            # Name index only, and only with an artist -- a title alone is not
-            # an identity (see the artist check below).
-            by_name = cache.get_track_by_name(t.get("name", ""), t.get("artist", ""))
-            cached = cache.get_explicit(by_name) if by_name else None
-        # "Unknown" is a cached *failure*, not an answer. Treating it as a hit
-        # (it is truthy) would make one failed lookup permanent: the enrichment
-        # path caches Unknown for unmatched tracks, and set_track_metadata
-        # refuses to overwrite an existing entry.
-        if cached in ("Yes", "No"):
-            t["explicit"] = cached
+        if track.get("explicit") in ("Yes", "No"):
+            continue
+        has_catalog_id = cid not in (None, "")
+        valid_catalog_id = amp_api.is_decimal_catalog_id(cid)
+        tid = cid if has_catalog_id else track.get("id")
+        if tid and (not has_catalog_id or valid_catalog_id) and cache.get_explicit(tid) == "Yes":
+            track["explicit"] = "Yes"
             stats["cached"] += 1
-        else:
-            pending.append(t)
+            continue
 
-    # Batch pass: anything carrying a catalog id is answered exactly, in one
-    # request per 250 ids, with no name matching involved at all. This is both
-    # cheaper and more correct than searching per track, so it runs first and
-    # the fuzzy fallback only sees what is left.
-    # It asks the web player's service, so it runs only where that is on.
-    by_id = {t.get("catalog_id", ""): t for t in pending if t.get("catalog_id")}
-    if by_id and capabilities.current().web:
-        try:
-            ratings = amp_api.catalog_content_ratings(list(by_id))
-        except Exception:
-            ratings = {}
-        cache = get_track_cache()
-        for cid, rating in ratings.items():
-            t = by_id.get(cid)
-            if not t:
-                continue
-            t["explicit"] = rating
-            stats["batched"] += 1
-            cache.set_track_metadata(
-                explicit=rating,
-                catalog_id=cid,
-                name=t.get("name") or None,
-                artist=t.get("artist") or None,
-            )
-        pending = [t for t in pending if t.get("explicit") not in ("Yes", "No")]
+        track["explicit"] = "Unknown"
+        pending.append(track)
+        if valid_catalog_id:
+            by_id.setdefault(cid, []).append(track)
+        elif not has_catalog_id:
+            search.append(track)
 
-    # Each lookup needs the official catalogue. Say why there is none instead of
-    # asking once per track; the ratings stay Unknown.
-    if pending and not capabilities.current().network:
+    if not pending:
+        return stats
+    if not capabilities.current().network:
         stats["blocked"] = "the network is off"
-    elif pending and official_tier() < 1:
+    elif official_tier() < 1:
         stats["blocked"] = "no catalog credential"
-    if stats["blocked"]:
+    storefront = None if stats["blocked"] else amp_api.catalog_storefront(get_storefront())
+    if not storefront:
+        stats["blocked"] = stats["blocked"] or "the catalog storefront is invalid"
         stats["unverified"] += len(pending)
         return stats
 
-    for t in pending:
-        if stats["looked_up"] >= budget or not t.get("name"):
-            stats["unverified"] += 1
-            continue
-        try:
-            hits = _search_or_empty(
-                _search_catalog_songs, f"{t.get('name', '')} {t.get('artist', '')}".strip(), 5
+    if by_id:
+        ratings = amp_api.catalog_content_ratings(list(by_id), storefront)
+        for cid, copies in by_id.items():
+            rating = ratings.get(cid)
+            if rating not in ("Yes", "No"):
+                continue
+            for track in copies:
+                track["explicit"] = rating
+            stats["batched"] += len(copies)
+            first = copies[0]
+            cache.set_track_metadata(
+                explicit=rating,
+                catalog_id=cid,
+                name=first.get("name") or None,
+                artist=first.get("artist") or None,
             )
-        except FileNotFoundError:
-            # No credentials: every remaining lookup will fail the same way,
-            # so stop asking and say so once.
-            stats["blocked"] = stats["blocked"] or "not signed in"
-            stats["unverified"] += 1
+
+    for track in search:
+        if stats["looked_up"] >= budget:
+            break
+        name, artist = track.get("name"), track.get("artist")
+        if not isinstance(name, str) or not isinstance(artist, str):
             continue
-        except StoreError as e:
-            stats["blocked"] = stats["blocked"] or str(e)
-            stats["unverified"] += 1
-            continue
-        except requests.exceptions.RequestException as e:
-            stats["blocked"] = stats["blocked"] or (
-                "catalog timed out"
-                if isinstance(e, requests.exceptions.Timeout)
-                else "catalog unreachable"
-            )
-            stats["unverified"] += 1
-            continue
-        except Exception:
-            stats["unverified"] += 1
+        if not _normalize_for_match(name) or not _normalize_for_match(artist):
             continue
         stats["looked_up"] += 1
-        # Match on name AND artist. Matching name alone is how #50 queued an
-        # unrelated song, and a filter that decides what a child hears is the
-        # last place to accept a loose match: a wrong hit here does not just
-        # return the wrong track, it labels an explicit one clean.
-        want_artist = (t.get("artist") or "").strip()
-        if not want_artist:
-            # Without an artist a title match is a coin flip, and the result
-            # would be cached and reused. Leave it unverified instead.
-            stats["unverified"] += 1
-            continue
-        match = None
-        for h in hits:
-            a = h.get("attributes", {})
-            if not _loose_equals(a.get("name", ""), t.get("name", "")):
-                continue
-            if not _loose_equals(a.get("artistName", ""), want_artist):
-                continue
-            match = a
+        try:
+            term = f"{name} {artist}".strip()
+            hits = _search_or_empty(_search_catalog_songs, term, 5, storefront)
+        except FileNotFoundError:
+            stats["blocked"] = stats["blocked"] or "not signed in"
             break
-        if not match:
-            stats["unverified"] += 1
+        except (StoreError, capabilities.CapabilityDenied):
+            stats["blocked"] = stats["blocked"] or "the catalog is unavailable"
+            break
+        except requests.exceptions.RequestException as error:
+            stats["blocked"] = stats["blocked"] or (
+                "catalog timed out"
+                if isinstance(error, requests.exceptions.Timeout)
+                else "catalog unreachable"
+            )
             continue
-        rating = "Yes" if match.get("contentRating") == "explicit" else "No"
-        t["explicit"] = rating
+        rating = _matching_catalog_rating(hits, name, artist)
+        if rating == "Unknown":
+            continue
+        track["explicit"] = rating
         cache.set_track_metadata(
             explicit=rating,
-            persistent_id=t.get("id") or None,
-            name=t.get("name") or None,
-            artist=t.get("artist") or None,
+            persistent_id=track.get("id") or None,
+            name=name,
+            artist=artist,
         )
 
+    stats["unverified"] += sum(track["explicit"] == "Unknown" for track in pending)
     return stats
 
 
@@ -9137,6 +9152,10 @@ def _apply_clean_filter(tracks: list[dict], clean_only: bool) -> tuple[list[dict
         return tracks, ""
 
     stats = _resolve_explicit_ratings(tracks)
+    for track in tracks:
+        if "is_explicit" in track:
+            rating = track.get("explicit")
+            track["is_explicit"] = None if rating == "Unknown" else rating == "Yes"
     kept = [t for t in tracks if t.get("explicit") != "Yes"]
     removed = len(tracks) - len(kept)
     unverified = sum(1 for t in kept if t.get("explicit") != "No")
@@ -9147,7 +9166,7 @@ def _apply_clean_filter(tracks: list[dict], clean_only: bool) -> tuple[list[dict
     if unverified:
         # A throttle is the most likely reason a lookup came back empty, and it
         # is the one the user can act on (wait, or sign in with --dev).
-        if not stats.get("blocked") and amp_api.throttled_recently():
+        if not stats.get("blocked") and amp_api.throttled_recently(rail=amp_api.API):
             stats["blocked"] = "rate limited by Apple"
         why = f" ({stats['blocked']})" if stats.get("blocked") else ""
         parts.append(f"{unverified} could NOT be verified{why}")
@@ -9189,10 +9208,11 @@ def _build_library_track_data(
             "year": s.get("year", ""),
             "id": s.get("id", ""),
             "explicit": "Unknown",
+            **({"catalog_id": s["catalog_id"]} if "catalog_id" in s else {}),
         }
         for s in songs
     ]
-    if fetch_explicit or clean_only:
+    if fetch_explicit and not clean_only:
         cache = get_track_cache()
         for track in data:
             track_id = track.get("id", "")
@@ -9343,7 +9363,7 @@ def _library_browse(
 
         # Extract data based on type
         if item_type == "songs":
-            data = [extract_track_data(s, full) for s in all_items]
+            data = [extract_track_data(s, full, for_clean_filter=clean_only) for s in all_items]
         elif item_type == "albums":
             data = []
             for album in all_items:
@@ -10219,7 +10239,7 @@ def _catalog_song_details(song_id: str) -> str:
             f"Genre: {', '.join(attrs.get('genreNames', ['Unknown']))}",
             f"Duration: {duration}",
             f"Release Date: {attrs.get('releaseDate', 'Unknown')}",
-            f"Explicit: {'Yes' if attrs.get('contentRating') == 'explicit' else 'No'}",
+            f"Explicit: {_rating_from_song_object(songs[0])}",
             f"ISRC: {attrs.get('isrc', 'N/A')}",
         ]
 

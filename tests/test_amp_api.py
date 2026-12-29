@@ -32,6 +32,69 @@ def test_there_are_no_headers_for_this_route(signed_in):
 
 
 @responses.activate
+def test_catalog_ratings_only_accept_clear_ratings_for_requested_songs(signed_in):
+    endpoint = "https://api.music.apple.com/v1/catalog/us/songs"
+    responses.get(
+        endpoint,
+        json={
+            "data": [
+                {"id": "1", "type": "songs", "attributes": {"contentRating": "explicit"}},
+                {"id": "2", "type": "songs", "attributes": {"contentRating": "clean"}},
+                {"id": "3", "type": "songs", "attributes": {}},
+                {"id": "4", "type": "songs", "attributes": {"contentRating": "other"}},
+                {"id": "5", "type": "songs", "attributes": {"contentRating": "explicit"}},
+                {"id": "5", "type": "songs", "attributes": {"contentRating": "clean"}},
+                {"id": "6", "type": "albums", "attributes": {"contentRating": "clean"}},
+                {"id": "7", "type": "songs", "attributes": []},
+                {"id": "8", "type": "songs", "attributes": {"contentRating": ["clean"]}},
+                {"id": "99", "type": "songs", "attributes": {"contentRating": "clean"}},
+                {"id": [], "type": "songs", "attributes": {"contentRating": "clean"}},
+                None,
+            ],
+            "next": "/v1/catalog/us/songs?ids=99",
+        },
+    )
+    ids = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "2", "", "1,99", "１２"]
+    assert amp_api.catalog_content_ratings(ids) == {"1": "Yes", "2": "No"}
+    assert len(responses.calls) == 1
+    sent = responses.calls[0].request
+    assert sent.params == {"ids": "1,2,3,4,5,6,7,8,9"}
+    assert "Music-User-Token" not in sent.headers
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [requests.Timeout("synthetic timeout"), "[broken", {"data": {}}, 429, 500],
+)
+@pytest.mark.parametrize("fail_first", [False, True])
+@responses.activate
+def test_catalog_ratings_keep_the_other_batch_when_one_fails(with_key, failure, fail_first):
+    endpoint = "https://api.music.apple.com/v1/catalog/us/songs"
+    ids = [str(n) for n in range(1, 302)]
+    batches = [ids[:300], ids[300:]]
+    good_id = batches[1 if fail_first else 0][0]
+    for batch in batches:
+        matcher = [responses.matchers.query_param_matcher({"ids": ",".join(batch)})]
+        if batch[0] == good_id:
+            song = {"id": good_id, "type": "songs", "attributes": {"contentRating": "clean"}}
+            responses.get(
+                endpoint,
+                match=matcher,
+                json={"data": [song]},
+            )
+        elif isinstance(failure, int):
+            responses.get(endpoint, match=matcher, status=failure)
+        elif isinstance(failure, dict):
+            responses.get(endpoint, match=matcher, json=failure)
+        else:
+            responses.get(endpoint, match=matcher, body=failure)
+    assert amp_api.catalog_content_ratings(ids) == {good_id: "No"}
+    assert len(responses.calls) == 2
+    assert amp_api.throttled_recently(rail=amp_api.API) == (failure == 429 and not fail_first)
+    assert not amp_api.throttled_recently(rail=amp_api.WEB)
+
+
+@responses.activate
 def test_create_playlist():
     responses.add(
         responses.POST,

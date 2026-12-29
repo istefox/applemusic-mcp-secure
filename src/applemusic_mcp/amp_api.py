@@ -5,10 +5,10 @@ performs, against ``amp-api.music.apple.com`` (more permissive than the public
 ``api.music.apple.com`` — e.g. it accepts playlist DELETE where the public host
 401s). Every call here was captured/verified against the live web player.
 
-Auth: none in this version. The host accepts only the token of Apple's web player,
+Web player auth: none in this version. The host accepts only the token of Apple's web player,
 and ADR 0001 (section 3.2) sends credentials only to ``api.music.apple.com``. Every
-operation here therefore ends in an explicit error before any request. Mapping each
-of them to the official API or to Music.app is a separate piece of work.
+web player operation therefore ends in an explicit error before any request.
+Catalog content ratings use the official API below.
 
 This module is engine-agnostic — it has no AppleScript and works on any platform
 once the user has signed in. The server routes here in ``api`` mode (and in
@@ -23,8 +23,9 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from . import auth, capabilities, destructive, redaction
+from . import apple_api, auth, capabilities, destructive, redaction
 from . import transport as requests
+from .credential_store import StoreError
 
 AMP = "https://amp-api.music.apple.com/v1"
 ORIGIN = "https://music.apple.com"
@@ -734,39 +735,77 @@ def favorite_artist(artist_id: str, on: bool = True) -> tuple[bool, str]:
         return False, redaction.safe_text(e)
 
 
+_CATALOG_RATING_BATCH_SIZE = 300
+
+
+def catalog_storefront(value: object) -> Optional[str]:
+    """Validate a storefront before using it as a catalog path segment."""
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z]{2}", value):
+        return value.lower()
+    return None
+
+
+def is_decimal_catalog_id(value: object) -> bool:
+    return isinstance(value, str) and value.isascii() and value.isdecimal()
+
+
+def content_rating(attributes: object) -> str:
+    """Return a three-state rating from Apple's song attributes."""
+    value = attributes.get("contentRating") if isinstance(attributes, dict) else None
+    if value == "explicit":
+        return "Yes"
+    if value == "clean":
+        return "No"
+    return "Unknown"
+
+
 def catalog_content_ratings(catalog_ids: list[str], storefront: str = "us") -> dict[str, str]:
-    """Look up content ratings for many catalog songs at once.
+    """Read verified ratings by ID from the official catalog.
 
-    Returns {catalog_id: "Yes"|"No"} for every id the catalog answered for.
-    Ids it does not answer for are simply absent -- the caller must treat a
-    missing id as unverified rather than as clean.
-
-    The catalog omits ``contentRating`` on clean tracks, so absent-in-a-present
-    -object means "No" here. That inference is only valid for catalog objects;
-    library objects never carry the field at all.
+    Omitted IDs, unclassified songs and failed batches contribute no rating.
     """
+    region = catalog_storefront(storefront)
+    ids = list(dict.fromkeys(cid for cid in catalog_ids if is_decimal_catalog_id(cid)))
+    if not ids or not region or not capabilities.current().network:
+        return {}
+    url = f"{apple_api.ORIGIN}v1/catalog/{region}/songs"
     out: dict[str, str] = {}
-    ids = [i for i in dict.fromkeys(catalog_ids) if i]
-    if not ids:
-        return out
-    # The endpoint accepts a few hundred ids per request; keep well inside it.
-    for start in range(0, len(ids), 250):
-        chunk = ids[start : start + 250]
+    for start in range(0, len(ids), _CATALOG_RATING_BATCH_SIZE):
+        chunk = ids[start : start + _CATALOG_RATING_BATCH_SIZE]
         try:
-            r = requests.get(
-                f"{AMP}/catalog/{storefront}/songs",
-                headers=_headers(),
+            r = apple_api.get(
+                url,
+                headers={"Authorization": f"Bearer {auth.get_developer_token()}"},
                 params={"ids": ",".join(chunk)},
                 timeout=TIMEOUT,
             )
-            note_status(r.status_code)
-            if not r.ok:
+            note_status(r.status_code, API)
+            if r.status_code != 200:
                 continue
-            for d in r.json().get("data", []):
-                rating = d.get("attributes", {}).get("contentRating")
-                out[d.get("id", "")] = "Yes" if rating == "explicit" else "No"
-        except requests.exceptions.RequestException:
+            body = r.json()
+        except (
+            StoreError,
+            FileNotFoundError,
+            ValueError,
+            RecursionError,
+            capabilities.CapabilityDenied,
+            requests.exceptions.RequestException,
+        ):
             continue
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, list):
+            continue
+        requested = set(chunk)
+        ratings: dict[str, str] = {}
+        for song in data:
+            cid = song.get("id") if isinstance(song, dict) else None
+            if not isinstance(cid, str) or cid not in requested:
+                continue
+            rating = (
+                content_rating(song.get("attributes")) if song.get("type") == "songs" else "Unknown"
+            )
+            ratings[cid] = rating if ratings.get(cid, rating) == rating else "Unknown"
+        out.update((cid, rating) for cid, rating in ratings.items() if rating != "Unknown")
     return out
 
 

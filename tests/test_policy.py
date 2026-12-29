@@ -1073,6 +1073,11 @@ def test_descriptions_and_hints_match_the_mode(
         assert "add" not in policy.read_actions(name)
         assert "'chrome'" not in text and "'web'" not in text  # engines it can't read
         assert "Safari" not in text and "'safari'" not in text
+        if name == "library":
+            assert "unverified songs marked as Unknown" in text
+            assert "matching playlist" in text and "without play counts" in text
+        if name == "catalog":
+            assert "An unrated catalog song is unverified" in text
     assert "queue" not in offered  # read from a web player only
     assert ("playback" in offered) is macos
 
