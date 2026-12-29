@@ -364,8 +364,8 @@ class Server:
 
         The child tells, in the order in which it happened: each request that reached it, the
         moment its work was held, and the moment it went on. What the client meant to send
-        proves nothing. How the server goes on is another matter: the SDK runs these tools
-        one after the other.
+        proves nothing. How the server goes on is another matter: MCP 1 runs these tools one
+        after the other, MCP 2 runs them in threads.
         """
         self._drain()
         with self._news:

@@ -42,6 +42,7 @@ LOCAL = {"config", "library", "playback", "playlist"}
 OFFERED: dict[Optional[str], set[str]] = {None: LOCAL, "api": LOCAL | {"catalog", "discover"}}
 
 PUBLIC, OFFICIAL = "https://itunes.apple.com", "https://api.music.apple.com"
+SEARCH = "/v1/catalog/us/search"
 
 
 def _options(level: Optional[str]) -> list[str]:
@@ -133,6 +134,15 @@ def test_simulated_session(tmp_path: Path, level: Optional[str]) -> None:
     assert {channel: kinds for channel, kinds in server.found().items() if kinds} == {}
 
 
+def _targets(events: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
+    """Return the target of every search, sorted, with each one as often as it was asked.
+
+    MCP 2 runs the tools of one session in threads, so two requests under way at the same
+    time may leave in either order. How many leave, and where they go, stays exact.
+    """
+    return sorted((e["origin"], e["path"], e["query"]["term"]) for e in events)
+
+
 def _read_the_catalog(server: Server) -> None:
     before = len(server.effects())
     terms = ["pair one", "pair two"]
@@ -142,7 +152,7 @@ def _read_the_catalog(server: Server) -> None:
     assert server.were_pending_together(requests)
     assert [rows(text)[0]["name"] for text in together] == [f"Answer to {t}" for t in terms]
     sent = [e for e in server.effects()[before:] if e["channel"] == "http"]
-    assert [e["query"]["term"] for e in sent] == terms
+    assert _targets(sent) == [(OFFICIAL, SEARCH, term) for term in terms]
 
     failed = server.call("catalog", action="search", query="fail")
     assert is_constant(failed, "upstream_error", "unavailable")
@@ -151,6 +161,30 @@ def _read_the_catalog(server: Server) -> None:
     assert "Song 7" in json.dumps(song)
     sent = [e for e in server.effects()[before:] if e["channel"] == "http"]
     assert [(e["origin"], e["path"]) for e in sent] == [(OFFICIAL, "/v1/catalog/us/songs/7")]
+
+
+_ONE, _TWO = (
+    {"origin": OFFICIAL, "path": SEARCH, "query": {"term": term}} for term in ("one", "two")
+)
+
+
+@pytest.mark.parametrize(
+    "events, same",
+    [
+        ([_ONE, _TWO], True),
+        ([_TWO, _ONE], True),
+        ([_ONE], False),
+        ([_ONE, _ONE], False),
+        ([_ONE, _TWO, _TWO], False),
+        ([_ONE, _TWO | {"query": {"term": "three"}}], False),
+        ([_ONE, _TWO | {"path": "/v1/catalog/us/songs/7"}], False),
+        ([_ONE, _TWO | {"origin": PUBLIC}], False),
+    ],
+    ids=["asked", "reversed", "missing", "replaced", "twice", "term", "path", "origin"],
+)
+def test_only_the_order_of_two_searches_is_free(events: list[dict[str, Any]], same: bool) -> None:
+    wanted = [(OFFICIAL, SEARCH, term) for term in ("one", "two")]
+    assert (_targets(events) == wanted) is same
 
 
 def test_requests_one_after_the_other_are_not_pending_together(tmp_path: Path) -> None:
@@ -168,8 +202,8 @@ def test_requests_one_after_the_other_are_not_pending_together(tmp_path: Path) -
 def test_two_sessions_at_work_together_do_not_mix(tmp_path: Path) -> None:
     """Two clients of one user, each with a server, and one home for both.
 
-    The SDK runs the tools of one session in turn, so two of them can only be at work at the
-    same time in two sessions. Each is held in the middle of a read until both are there.
+    MCP 1 runs the tools of one session in turn, so with it two of them can only be at work at
+    the same time in two sessions. Each is held in the middle of a read until both are there.
     """
     level = ("--level", "api")
     with (
