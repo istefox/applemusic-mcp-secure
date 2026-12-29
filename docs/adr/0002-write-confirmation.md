@@ -1,6 +1,7 @@
 # ADR 0002: Write confirmation
 
 - **Status:** Accepted on 2026-12-27, after the security review and the written approval of the maintainer
+- **Amendment:** On 2026-12-28 the maintainer approved a change to implementation order only. All security decisions, acceptance criteria and stop conditions remain in force.
 - **Date:** 2026-12-26
 - **Backlog item:** AM-005A. Implemented by AM-005B (confirmation engine) and AM-005C (first two operations).
 - **Scope:** how a person approves a change before this server makes it. No code changes in this document.
@@ -442,7 +443,9 @@ No window was opened and no permission was requested for this document.
 - The name rules, tried in a throwaway script on 400,000 random combinations of the characters listed above, with Python 3.9 (Unicode 13) and 3.15 (Unicode 17): no double quotation mark, no two look-alikes of an apostrophe in a row, no blank character and no more than 3 marks in a row are left, also when invisible characters stand between them, and applying the rules again changes nothing.
 - In the code of `mcp` 1.30.0 an asynchronous tool can wait for a worker thread, and a cancellation reaches it while it waits [S14].
 
-**Expected, to be proved in AM-005B.** These checks come first, in the isolated test environment, before the engine is written:
+**Required evidence for AM-005B.** The isolated engine (#40) may be built while native feasibility (#27) remains open, once #29 and the other non-native dependencies are satisfied. AM-005B (#12) retains #27 as a blocker and keeps all its acceptance criteria. Complete checks 1–9, 14 and 15 before write integration, including AM-005C (#13). Run checks 10–13 on the integrated candidate before release.
+
+Checks 9, 14 and 15 and the native dialog tests require direct observation on real macOS in a controlled environment before any write path becomes accessible. Record only what each test establishes. A fake clock or channel cannot prove native behavior, blanking a VM display cannot prove system sleep, and a permission snapshot cannot prove a transition. A dialog result alone does not measure writer invocations. If a stop condition applies, keep writes inaccessible and return the evidence to the maintainer.
 
 | # | Check | Pass | If it fails |
 |---|---|---|---|
@@ -484,11 +487,15 @@ Tests expected: every row of the refusal and abuse tables with a fake channel an
 
 ## Steps to deliver
 
-1. AM-005B: practical checks 1 to 9, 14 and 15 with the constant script, then the three size constants and the earliest valid time. Stop if a check says so.
-2. AM-005B: `confirm_dialog.py` with its tests.
-3. AM-005B: `confirmation.py` with its tests.
-4. AM-005B: `operation` tool, asynchronous branch, startup checks, end-to-end tests, then practical checks 10 to 13.
-5. AM-005C: create and add on top of the engine, `SECURITY.md` and usage documents.
+The first release (#18–#20) is read-only. Its installation artifacts and supported entry points must provide no way to enable writes or request approval. Its audit and release approval cover only that read-only artifact.
+
+1. **Isolated engine (#40, blocked by #29).** Build `confirmation.py` and its tests using an injected fake channel, clock, playlist snapshot and write adapter. Exercise the internal API or a test-only launcher. Defer production registration, the write-mode startup option, reachable write adapters and approval endpoints until integration. No switch may enable writes in the app.
+2. **Synthetic verification.** Test immutable previews and exact binding, single use and replay, expiry, cancellation, uncertain session state, host permission changes, the second snapshot comparison, audit failure, concurrency and restart. Measure exactly one fake writer invocation for a valid single-item approval and zero additional calls for denials or replay. Require at least 95% engine module coverage and verify that shipped MCP entry points remain read-only.
+3. **Native feasibility (#27).** Complete checks 1–9, 14 and 15 with the constant script where applicable. Validate the three size constants and earliest valid approval time. Review the open window and keyboard findings before activation. Defer any window simplification to that review. The channel remains unchanged. A different mechanism requires a separate explicit decision.
+4. **Integration after native feasibility.** Complete AM-005B with `confirm_dialog.py` and its tests, the `operation` tool, asynchronous branch, startup checks and end-to-end tests under the constraints above. Integrate only playlist creation and track addition in AM-005C. Run checks 10–13 on the integrated candidate.
+5. **Write release.** Complete documentation (#37), including `SECURITY.md` and usage instructions, QA (#38) and audit (#39). Obtain explicit approval before enabling writes in a distributed app.
+
+This amendment grants no permission to use real libraries, credentials or a new test environment, deliver changes through Git or activate writes.
 
 ## Differences from the backlog items
 
