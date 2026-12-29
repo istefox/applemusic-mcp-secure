@@ -353,12 +353,18 @@ def test_extra_fields_are_redacted(log):
 @pytest.mark.parametrize("level", LEVELS)
 def test_nothing_is_written_when_redaction_fails(level, log, monkeypatch):
     logger, stream = log
+    calls = []
 
-    def broken(text):
+    def broken(text, *, diagnostic=False):
+        calls.append((text, diagnostic))
         raise RuntimeError("redaction unavailable")
 
     monkeypatch.setattr(redaction, "redact_text", broken)
     logger.log(level, "message")
+    assert len(calls) == 1
+    text, diagnostic = calls[0]
+    assert text == "message"
+    assert diagnostic is True
     assert stream.getvalue() == ""
 
 
