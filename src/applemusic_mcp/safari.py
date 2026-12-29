@@ -29,7 +29,14 @@ MUSIC_URL = "https://music.apple.com"
 # otherwise open one, give it a moment to set cookies, then read document.cookie.
 # _POLL_SCRIPT never opens one: while waiting, a missing tab means "not yet".
 _NO_TAB = "NO_MUSIC_TAB"
-_HARVEST_SCRIPT = """
+# Check the current document at the point of use, after tab selection.
+_READ_COOKIE_JS = (
+    "(function(){try{"
+    "if(location.origin!=='https://music.apple.com')return '';"
+    "return document.cookie;"
+    "}catch(e){return ''}})()"
+)
+_HARVEST_SCRIPT = f"""
 tell application "Safari"
     set theTab to missing value
     repeat with w in windows
@@ -42,11 +49,11 @@ tell application "Safari"
         if theTab is not missing value then exit repeat
     end repeat
     if theTab is missing value then
-        set newDoc to make new document with properties {URL:"https://music.apple.com"}
+        set newDoc to make new document with properties {{URL:"https://music.apple.com"}}
         delay 4
         set theTab to front document
     end if
-    return (do JavaScript "document.cookie" in theTab)
+    return (do JavaScript "{_READ_COOKIE_JS}" in theTab)
 end tell
 """
 _OPEN_TAB = """    if theTab is missing value then
