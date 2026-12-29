@@ -1173,6 +1173,7 @@ def test_create_folder(monkeypatch):
     assert asc.create_folder("F") == (True, "FID")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_move_to_folder(monkeypatch):
     setrun(monkeypatch, const(True, "Moved"))
     assert asc.move_to_folder("PL", "Dest") == (True, "Moved")
@@ -2604,6 +2605,7 @@ def test_get_playlists_survives_a_count_field_that_is_a_digit_but_not_a_number(m
     assert ok and pls[0]["track_count"] == 0
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_move_to_folder_refuses_an_ambiguous_match(monkeypatch):
     """It resolved by `name contains`, so moving "Rock" could move "Rock Classics"
     (cubic, PR #82)."""

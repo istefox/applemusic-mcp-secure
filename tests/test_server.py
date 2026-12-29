@@ -231,6 +231,7 @@ class TestMoveToFolder:
     def _own_playlists(self, monkeypatch):
         monkeypatch.setattr(server.asc, "is_subscription_playlist", lambda name: False)
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_moves_playlist_successfully(self, monkeypatch):
         """Should move playlist to folder via AppleScript."""
 
@@ -260,6 +261,7 @@ class TestMoveToFolder:
 
         assert "Moved" in result and "macOS" not in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_requires_playlist_name(self, monkeypatch):
         """Should error when playlist name not provided."""
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
