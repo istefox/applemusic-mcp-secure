@@ -32,6 +32,7 @@
     "src/applemusic_mcp/browser.py",
     "src/applemusic_mcp/capabilities.py",
     "src/applemusic_mcp/cli.py",
+    "src/applemusic_mcp/confirmation.py",
     "src/applemusic_mcp/credential_store.py",
     "src/applemusic_mcp/destructive.py",
     "src/applemusic_mcp/full_reset.py",
