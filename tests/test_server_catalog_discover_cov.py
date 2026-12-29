@@ -252,6 +252,99 @@ class TestCatalogSearch:
         assert "Dirty Song" not in result
 
     @resp_lib.activate
+    def test_search_clean_only_keeps_unrated_catalog_song_unverified(self, tokens):
+        unrated = _song(song_id="321", name="Unrated Song")
+        del unrated["attributes"]["contentRating"]
+        resp_lib.get(
+            f"{BASE}/catalog/us/search",
+            json={"results": {"songs": {"data": [unrated]}}},
+        )
+        resp_lib.get(f"{BASE}/catalog/us/songs", json={"data": [unrated]})
+        result = server._catalog_search(query="Test", types="songs", clean_only=True, format="json")
+        track = json.loads(result)["songs"][0]
+        assert track["id"] == "321" and track["explicit"] == "Unknown"
+        assert len(resp_lib.calls) == 2
+        assert resp_lib.calls[1].request.params == {"ids": "321"}
+
+    @pytest.mark.parametrize("clean_only", [False, True])
+    @pytest.mark.parametrize(
+        "identity,rating,expected",
+        [
+            ({}, "clean", "Unknown"),
+            ({"type": "albums", "id": "42"}, "clean", "Unknown"),
+            ({"type": "songs", "id": "４２"}, "clean", "Unknown"),
+            ({"type": "songs", "id": [42]}, "clean", "Unknown"),
+            ({"type": "songs", "id": "42"}, "clean", "No"),
+            ({"type": "songs", "id": "42"}, "explicit", "Yes"),
+        ],
+    )
+    @resp_lib.activate
+    def test_search_ratings_require_a_valid_catalog_song(
+        self, tokens, monkeypatch, clean_only, identity, rating, expected
+    ):
+        attrs = _song()["attributes"]
+        attrs["contentRating"] = rating
+        attrs["playParams"] = {"catalogId": "42"}
+        cache = MagicMock()
+        cache.get_explicit.return_value = "Yes"
+        monkeypatch.setattr(server, "get_track_cache", lambda: cache)
+        endpoint = f"{BASE}/catalog/us/search"
+        resp_lib.get(
+            endpoint,
+            json={"results": {"songs": {"data": [{**identity, "attributes": attrs}]}}},
+        )
+
+        result = server._catalog_search(
+            query="Test", types="songs", clean_only=clean_only, full=True, format="json"
+        )
+        tracks = json.loads(result)["songs"]
+        if clean_only and expected == "Yes":
+            assert tracks == []
+        else:
+            (track,) = tracks
+            assert track["explicit"] == expected
+            assert track["is_explicit"] is {"Unknown": None, "No": False, "Yes": True}[expected]
+            assert track["catalog_id"] == "42"
+            assert "_skip_rating_lookup" not in track
+        cache.get_explicit.assert_not_called()
+        if expected == "Unknown":
+            cache.set_track_metadata.assert_not_called()
+        else:
+            cache.set_track_metadata.assert_called_once()
+            assert cache.set_track_metadata.call_args.kwargs["explicit"] == expected
+        assert [call.request.url.split("?")[0] for call in resp_lib.calls] == [endpoint]
+
+    @pytest.mark.parametrize("full", [False, True])
+    @resp_lib.activate
+    def test_search_clean_only_verifies_catalog_identity_in_both_formats(
+        self, tokens, monkeypatch, full
+    ):
+        catalog_id = "1234567014"
+        song = _song(song_id=catalog_id)
+        del song["attributes"]["contentRating"]
+        song["attributes"]["playParams"] = {"catalogId": "catalog-alias"}
+        cache = MagicMock()
+        cache.get_explicit.return_value = None
+        monkeypatch.setattr(server, "get_track_cache", lambda: cache)
+        resp_lib.get(
+            f"{BASE}/catalog/us/search",
+            json={"results": {"songs": {"data": [song]}}},
+        )
+        resp_lib.get(f"{BASE}/catalog/us/songs", json={"data": [_song(song_id=catalog_id)]})
+
+        result = server._catalog_search(
+            query="Test", types="songs", clean_only=True, full=full, format="json"
+        )
+        track = json.loads(result)["songs"][0]
+        assert track["catalog_id"] == ("catalog-alias" if full else catalog_id)
+        assert track["explicit"] == "No"
+        assert "_rating_catalog_id" not in track
+        assert len(resp_lib.calls) == 2
+        assert resp_lib.calls[1].request.params == {"ids": catalog_id}
+        cache.get_explicit.assert_called_once_with(catalog_id)
+        assert cache.set_track_metadata.call_args.kwargs["catalog_id"] == catalog_id
+
+    @resp_lib.activate
     def test_search_no_results(self, tokens):
         """Empty results produce 'No results found'."""
         resp_lib.add(
@@ -1323,16 +1416,24 @@ class TestCatalogSongDetails:
         assert "ISRC" in result
 
     @resp_lib.activate
-    def test_song_details_explicit_flag(self, tokens):
+    @pytest.mark.parametrize(
+        "rating,label", [("explicit", "Yes"), ("clean", "No"), (None, "Unknown")]
+    )
+    def test_song_details_explicit_flag(self, tokens, rating, label):
         """Explicit flag rendered correctly."""
+        song = _song(explicit=True)
+        if rating is None:
+            del song["attributes"]["contentRating"]
+        else:
+            song["attributes"]["contentRating"] = rating
         resp_lib.add(
             resp_lib.GET,
             f"{BASE}/catalog/us/songs/1234567890",
-            json={"data": [_song(explicit=True)]},
+            json={"data": [song]},
             status=200,
         )
         result = server._catalog_song_details(song_id="1234567890")
-        assert "Explicit: Yes" in result
+        assert f"Explicit: {label}" in result
 
     @resp_lib.activate
     def test_song_details_not_found(self, tokens):

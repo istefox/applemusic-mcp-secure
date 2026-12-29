@@ -37,6 +37,17 @@ def _write_tokens(config_dir, dev_token="TEST_DEV_TOKEN", user_token="TEST_USER_
     sign_in(dev_token, user_token)
 
 
+@pytest.fixture
+def isolated_rating_cache(tmp_path, monkeypatch):
+    """Keep the catalog and library suites from sharing synthetic track identities."""
+    from applemusic_mcp import track_cache
+
+    monkeypatch.setattr(track_cache, "get_cache_dir", lambda: tmp_path)
+    cache = track_cache.TrackCache()
+    monkeypatch.setattr(server, "get_track_cache", lambda: cache)
+    return cache
+
+
 def _default_prefs(**overrides):
     prefs = {
         "mode": "native",
@@ -478,7 +489,12 @@ class TestLibrarySearch:
 
     @responses.activate
     def test_api_clean_only_filters_explicit(
-        self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
+        self,
+        mock_config_dir,
+        mock_developer_token,
+        mock_user_token,
+        monkeypatch,
+        isolated_rating_cache,
     ):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -489,6 +505,7 @@ class TestLibrarySearch:
             lambda: _default_prefs(fetch_explicit=False, clean_only=True),
         )
         api_clean = _make_api_song("Clean Song", "Artist", "1111111111", explicit=False)
+        api_clean["attributes"]["contentRating"] = "clean"
         api_dirty = _make_api_song("Dirty Song", "Artist", "2222222222", explicit=True)
         responses.add(
             responses.GET,
@@ -499,6 +516,8 @@ class TestLibrarySearch:
         result = server._library_search("Song")
         assert "Clean Song" in result
         assert "Dirty Song" not in result
+        assert "1 verified clean" in result and "1 explicit removed" in result
+        assert len(responses.calls) == 1
 
     @responses.activate
     def test_api_valueerror_returned_as_string(
@@ -2153,7 +2172,12 @@ class TestLibraryBrowse:
 
     @responses.activate
     def test_api_clean_only_songs_filtered(
-        self, mock_config_dir, mock_developer_token, mock_user_token, monkeypatch
+        self,
+        mock_config_dir,
+        mock_developer_token,
+        mock_user_token,
+        monkeypatch,
+        isolated_rating_cache,
     ):
         _write_tokens(mock_config_dir, mock_developer_token, mock_user_token)
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", False)
@@ -2164,6 +2188,7 @@ class TestLibraryBrowse:
             lambda: _default_prefs(fetch_explicit=False, clean_only=True),
         )
         clean = _make_api_song("Clean Track", "Artist", "1111111111", explicit=False)
+        clean["attributes"]["contentRating"] = "clean"
         dirty = _make_api_song("Dirty Track", "Artist", "2222222222", explicit=True)
         responses.add(
             responses.GET,
@@ -2174,6 +2199,8 @@ class TestLibraryBrowse:
         result = server._library_browse(item_type="songs", limit=10, clean_only=True)
         assert "Clean Track" in result
         assert "Dirty Track" not in result
+        assert "1 verified clean" in result and "1 explicit removed" in result
+        assert len(responses.calls) == 1
 
 
 # ============================================================================
@@ -2821,10 +2848,12 @@ def test_clean_filter_resolves_unknown_against_catalog(monkeypatch):
     monkeypatch.setattr(
         srv,
         "_search_catalog_songs",
-        lambda q, n: [
+        lambda q, n, storefront: [
             # Same title, different artist: must not be accepted as this
             # track's rating (#50 was this bug class in the queue path).
             {
+                "id": "41",
+                "type": "songs",
                 "attributes": {
                     "name": "Fat Lip",
                     "artistName": "Someone Else",
@@ -2832,6 +2861,8 @@ def test_clean_filter_resolves_unknown_against_catalog(monkeypatch):
                 }
             },
             {
+                "id": "42",
+                "type": "songs",
                 "attributes": {
                     "name": "Fat Lip",
                     "artistName": "Sum 41",
@@ -2861,8 +2892,12 @@ def test_clean_filter_will_not_rate_a_track_from_a_different_artist(monkeypatch)
     monkeypatch.setattr(
         srv,
         "_search_catalog_songs",
-        lambda q, n: [
-            {"attributes": {"name": "Fat Lip", "artistName": "Nobody", "contentRating": "clean"}}
+        lambda q, n, storefront: [
+            {
+                "id": "42",
+                "type": "songs",
+                "attributes": {"name": "Fat Lip", "artistName": "Nobody", "contentRating": "clean"},
+            }
         ],
     )
 
@@ -2895,8 +2930,12 @@ def test_cached_unknown_does_not_permanently_block_verification(monkeypatch):
     monkeypatch.setattr(
         srv,
         "_search_catalog_songs",
-        lambda q, n: [
-            {"attributes": {"name": "T", "artistName": "A", "contentRating": "explicit"}}
+        lambda q, n, storefront: [
+            {
+                "id": "42",
+                "type": "songs",
+                "attributes": {"name": "T", "artistName": "A", "contentRating": "explicit"},
+            }
         ],
     )
 
@@ -2939,7 +2978,7 @@ def test_clean_filter_degrades_without_crashing(monkeypatch, failure, expected_r
     )
     monkeypatch.setattr(srv, "get_track_cache", lambda: cache)
 
-    def boom(q, n):
+    def boom(q, n, storefront):
         raise failure
 
     monkeypatch.setattr(srv, "_search_catalog_songs", boom)
@@ -2951,18 +2990,19 @@ def test_clean_filter_degrades_without_crashing(monkeypatch, failure, expected_r
     assert expected_reason in note
 
 
-def test_library_song_without_content_rating_is_unknown_not_clean():
+def test_song_without_content_rating_is_unknown_not_clean():
     """`/me/library/songs` never returns `contentRating`. Reading absent as "No"
     reported every library track as clean without checking anything, and on
     Windows/Linux the library API is the only source."""
     from applemusic_mcp import server as srv
 
     library = {"type": "library-songs", "id": "i.abc", "attributes": {"name": "X"}}
-    catalog_clean = {"type": "songs", "id": "123", "attributes": {"name": "X"}}
+    catalog_unrated = {"type": "songs", "id": "123", "attributes": {"name": "X"}}
+    catalog_clean = {"type": "songs", "id": "123", "attributes": {"contentRating": "clean"}}
     catalog_explicit = {"type": "songs", "id": "124", "attributes": {"contentRating": "explicit"}}
 
     assert srv._rating_from_song_object(library) == "Unknown"
-    # The catalog *does* omit the field on clean tracks, so absent means No there.
+    assert srv._rating_from_song_object(catalog_unrated) == "Unknown"
     assert srv._rating_from_song_object(catalog_clean) == "No"
     assert srv._rating_from_song_object(catalog_explicit) == "Yes"
 
@@ -3003,7 +3043,9 @@ def test_ratings_are_resolved_by_catalog_id_before_any_name_search(monkeypatch):
     monkeypatch.setattr(
         srv.amp_api, "catalog_content_ratings", lambda ids, storefront="us": {"111": "Yes"}
     )
-    monkeypatch.setattr(srv, "_search_catalog_songs", lambda q, n: searched.append(q) or [])
+    monkeypatch.setattr(
+        srv, "_search_catalog_songs", lambda q, n, storefront: searched.append(q) or []
+    )
 
     tracks = [
         {"name": "Batched", "artist": "A", "catalog_id": "111", "explicit": "Unknown"},
@@ -3035,7 +3077,9 @@ def test_batched_resolutions_do_not_consume_the_search_budget(monkeypatch):
         srv.amp_api, "catalog_content_ratings", lambda ids, storefront="us": batched
     )
     searched = []
-    monkeypatch.setattr(srv, "_search_catalog_songs", lambda q, n: searched.append(q) or [])
+    monkeypatch.setattr(
+        srv, "_search_catalog_songs", lambda q, n, storefront: searched.append(q) or []
+    )
 
     tracks = [
         {"name": f"B{i}", "artist": "A", "catalog_id": str(i), "explicit": "Unknown"}
@@ -3044,6 +3088,64 @@ def test_batched_resolutions_do_not_consume_the_search_budget(monkeypatch):
 
     srv._resolve_explicit_ratings(tracks, budget=5)
     assert searched, "50 batched tracks must not exhaust a 5-search budget"
+
+
+def test_native_ratings_recheck_legacy_clean_and_prefer_catalog_identity(monkeypatch):
+    songs = [
+        {**_make_song_data(name="Recheck", track_id="local-1"), "catalog_id": "11"},
+        {**_make_song_data(name="Missing", track_id="local-2"), "catalog_id": "22"},
+        {**_make_song_data(name="Cached explicit", track_id="local-3"), "catalog_id": "33"},
+        {**_make_song_data(name="Invalid", track_id="local-4"), "catalog_id": "4,5"},
+    ]
+    cached = {"11": "No", "22": "Unknown", "33": "Yes", "local-1": "Yes"}
+    cache = MagicMock()
+    cache.get_explicit.side_effect = cached.get
+    monkeypatch.setattr(server, "get_track_cache", lambda: cache)
+    monkeypatch.setattr(server, "get_storefront", lambda: "IT")
+    fetch = MagicMock(return_value={"11": "No"})
+    monkeypatch.setattr(server.amp_api, "catalog_content_ratings", fetch)
+    search = MagicMock()
+    monkeypatch.setattr(server, "_search_catalog_songs", search)
+
+    kept, note = server._build_library_track_data(songs, fetch_explicit=True, clean_only=True)
+    assert [(row["catalog_id"], row["explicit"]) for row in kept] == [
+        ("11", "No"),
+        ("22", "Unknown"),
+        ("4,5", "Unknown"),
+    ]
+    assert "1 verified clean" in note
+    assert "1 explicit removed" in note and "2 could NOT be verified" in note
+    fetch.assert_called_once_with(["11", "22"], "it")
+    search.assert_not_called()
+    cache.get_track_by_name.assert_not_called()
+    cache.set_track_metadata.assert_called_once()
+    assert cache.set_track_metadata.call_args.kwargs["catalog_id"] == "11"
+
+
+def test_clean_search_budget_counts_failed_attempts(monkeypatch):
+    cache = MagicMock()
+    cache.get_explicit.return_value = None
+    monkeypatch.setattr(server, "get_track_cache", lambda: cache)
+    search = MagicMock(side_effect=server.amp_api.SearchError("synthetic failure"))
+    monkeypatch.setattr(server, "_search_catalog_songs", search)
+    tracks = [{"name": f"Track {n}", "artist": "Artist"} for n in range(41)]
+    stats = server._resolve_explicit_ratings(tracks)
+    assert search.call_count == stats["looked_up"] == 40
+    assert stats["unverified"] == len(tracks)
+    assert all(t["explicit"] == "Unknown" for t in tracks)
+    cache.set_track_metadata.assert_not_called()
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_track_data_retains_catalog_id_for_both_song_shapes(full):
+    library = {"id": "i.local", "attributes": {"playParams": {"catalogId": "123"}}}
+    catalog = {"id": "123", "type": "songs", "attributes": {}}
+    for song in (library, catalog):
+        track = server.extract_track_data(song, full)
+        assert track["catalog_id"] == "123"
+        assert track["explicit"] == "Unknown"
+        if full:
+            assert track["is_explicit"] is None
 
 
 def test_rate_limiting_is_named_as_the_reason(monkeypatch):
@@ -3059,7 +3161,7 @@ def test_rate_limiting_is_named_as_the_reason(monkeypatch):
         ),
     )
     monkeypatch.setattr(srv.amp_api, "catalog_content_ratings", lambda ids, storefront="us": {})
-    monkeypatch.setattr(srv, "_search_catalog_songs", lambda q, n: [])
+    monkeypatch.setattr(srv, "_search_catalog_songs", lambda q, n, storefront: [])
     monkeypatch.setattr(srv.amp_api, "throttled_recently", lambda *a, **k: True)
 
     _, note = srv._apply_clean_filter(
