@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Optional
 
@@ -556,6 +557,41 @@ CHANGED: dict[str, dict[str, Any]] = {
 }
 
 
+# From this release on, the MCP library no longer sends the titles that it made up itself.
+UNTITLED = (2, 4)
+
+
+def _as_sent(option: str, schema: dict[str, Any], library: str) -> dict[str, Any]:
+    """Return the recorded schema of one option as this release of the MCP library sends it.
+
+    The start was recorded with a release that adds a title made from the name of the option.
+    Only that one goes: a title in words of our own, or any other key, has to stay.
+
+    Args:
+        option: The name of the option.
+        schema: What was recorded for it.
+        library: The version of the MCP library, such as ``2.4.1``.
+
+    Returns:
+        The schema to expect, equal in every key.
+    """
+    major, minor = library.split(".")[:2]
+    made_up = option.replace("_", " ").title()
+    if (int(major), int(minor)) < UNTITLED or schema.get("title") != made_up:
+        return schema
+    return {key: value for key, value in schema.items() if key != "title"}
+
+
+@pytest.mark.parametrize("library, titled", [("1.30.0", True), ("2.3.0", True), ("2.4.1", False)])
+def test_only_a_made_up_title_depends_on_the_library(library: str, titled: bool) -> None:
+    made_up = {"default": "", "title": "New Name", "type": "string"}
+    plain = {"default": "", "type": "string"}
+    own = made_up | {"title": "What to call it"}
+    assert _as_sent("new_name", made_up, library) == (made_up if titled else plain)
+    assert _as_sent("new_name", own, library) == own
+    assert _as_sent("new_name", plain, library) == plain
+
+
 def test_every_recorded_setting_is_compared() -> None:
     assert set(SETTINGS) == set(BASELINE["configurations"])
 
@@ -576,7 +612,9 @@ def test_offered_tools_against_the_recorded_ones(tmp_path: Path, setting: str) -
         before = BASELINE["definitions"][name][recorded[name]]
         expected = before["inputSchema"]["properties"] | CHANGED.get(name, {})
         assert tool["inputSchema"]["properties"] == {
-            option: schema for option, schema in expected.items() if schema is not None
+            option: _as_sent(option, schema, version("mcp"))
+            for option, schema in expected.items()
+            if schema is not None
         }
         assert tool["inputSchema"].get("required") == before["inputSchema"].get("required")
         # Every tool only reads now, and says so.
