@@ -1821,6 +1821,7 @@ def move_to_folder(item_name: str, folder_path: str) -> tuple[bool, str]:
     Returns:
         Tuple of (success, message or error)
     """
+    destructive.deny()
     safe_item = _escape_for_applescript(item_name)
     script = f"""
     tell application "Music"

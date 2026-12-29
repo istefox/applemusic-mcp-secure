@@ -76,6 +76,7 @@ ALWAYS: dict[Any, tuple[str, ...]] = {
         "delete_playlist_by_id",
         "dislike_track",
         "love_track",
+        "move_to_folder",
         "move_to_root",
         "remove_from_library",
         "remove_track_from_playlist",
@@ -163,6 +164,8 @@ REQUESTS: list[tuple[str, dict[str, Any]]] = [
     ("playlist", {"action": "move", "playlist": SECRET, "allow_duplicates": True}),
     ("playlist", {"action": "move", "playlist": SECRET, "folder": " Root "}),
     ("playlist", {"action": "move", "playlist": SECRET, "name": "root"}),
+    ("playlist", {"action": " Move ", "playlist": SECRET, "folder": "Folder/Subfolder"}),
+    ("playlist", {"action": "move", "playlist": SECRET, "name": "Folder"}),
     ("playlist", {"action": "rename", "playlist": SECRET, "new_name": "b"}),
     ("playlist", {"action": "rename", "folder": SECRET, "new_name": "b"}),
     ("playlist", {"action": "rename"}),
@@ -350,16 +353,46 @@ def test_inventory_leaves_other_changes_to_the_policy(
     assert warnings == [] and effects == []
 
 
+@pytest.mark.parametrize(
+    "item,folder",
+    [("List", "Folder/Subfolder"), ("0123456789ABCDEF", "Folder")],
+    ids=["name-nested-folder", "id-top-level-folder"],
+)
+def test_native_folder_move_stops_before_preparation(
+    monkeypatch: pytest.MonkeyPatch,
+    effects: list[str],
+    warnings: list[Any],
+    item: str,
+    folder: str,
+) -> None:
+    for boundary in (
+        "_escape_for_applescript",
+        "_resolve_folder_path_applescript",
+        "_unambiguous_playlist_applescript",
+        "run_applescript",
+    ):
+        monkeypatch.setattr(
+            applescript, boundary, lambda *a, _name=boundary, **k: pytest.fail(_name)
+        )
+    with pytest.raises(destructive.DestructiveOperationDenied) as refusal:
+        applescript.move_to_folder(item, folder)
+    assert f"Error: {refusal.value}" == REPLY
+    assert warnings == ONE_WARNING
+    assert effects == []
+
+
+@pytest.mark.parametrize("entry", ["dispatcher", "mcp"])
 @pytest.mark.parametrize("native", [True, False], ids=["macOS", "web"])
 @pytest.mark.parametrize(
     "target",
     [
         {"folder": SECRET},
         {"name": SECRET},
-        {"folder": "a/b"},
-        {"folder": "root"},
+        {"folder": "Folder/Subfolder"},
+        {"folder": " Root "},
         {},
         {"allow_duplicates": True},
+        {"playlist": "", "folder": "Folder"},
     ],
     ids=str,
 )
@@ -369,31 +402,49 @@ def test_inventory_a_move_is_refused_before_its_route_is_known(
     warnings: list[Any],
     native: bool,
     target: dict[str, Any],
+    entry: str,
 ) -> None:
-    """On macOS the kind of playlist can turn a move to the API, so nothing is looked up."""
+    """Both entry points refuse before selecting a route or looking up the playlist."""
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", native)
-    for name in ("is_subscription_playlist", "playlist_name_by_id"):
-        monkeypatch.setattr(applescript, name, lambda *a, **k: pytest.fail("looked up"))
-    monkeypatch.setattr(amp_api, "resolve_playlist_id", lambda *a, **k: pytest.fail("looked up"))
-    assert _served("playlist", {"action": " Move ", "playlist": SECRET, **target}) == DENIED
+    for owner, names in {
+        applescript: ("is_subscription_playlist", "playlist_name_by_id", "move_to_folder"),
+        amp_api: ("resolve_playlist_id", "list_playlists"),
+        server: (
+            "_can_use_library_api",
+            "_playlist_move",
+            "_playlist_move_to_root",
+            "_playlist_move_api",
+        ),
+    }.items():
+        for name in names:
+            monkeypatch.setattr(owner, name, lambda *a, _name=name, **k: pytest.fail(_name))
+    arguments = {"action": " Move ", "playlist": SECRET, **target}
+    if entry == "dispatcher":
+        with pytest.raises(destructive.DestructiveOperationDenied) as refusal:
+            server.playlist(**arguments)
+        assert f"Error: {refusal.value}" == REPLY
+    else:
+        assert _served("playlist", arguments) == DENIED
     assert warnings == ONE_WARNING
     assert effects == []
 
 
 @pytest.mark.parametrize("folder", ["y", ""], ids=["folder", "root"])
-def test_independent_move_of_a_subscription_playlist_is_refused(
-    monkeypatch: pytest.MonkeyPatch, warnings: list[Any], folder: str
+@pytest.mark.parametrize("apple_music", [False, True], ids=["own", "subscription"])
+def test_independent_api_move_is_refused_before_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+    effects: list[str],
+    warnings: list[Any],
+    folder: str,
+    apple_music: bool,
 ) -> None:
-    """Behind the entry check, the macOS branch that ends at the API has its own guard."""
-    monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
-    monkeypatch.setattr(server, "_can_use_library_api", lambda: True)
-    monkeypatch.setattr(applescript, "is_subscription_playlist", lambda name: True)
-    monkeypatch.setattr(applescript, "playlist_name_by_id", lambda name: None)
-    monkeypatch.setattr(amp_api, "resolve_playlist_id", lambda *a, **k: pytest.fail("looked up"))
-    monkeypatch.setattr(requests.Session, "request", lambda *a, **k: pytest.fail("http"))
-    with pytest.raises(destructive.DestructiveOperationDenied):
-        server.playlist(action="move", playlist="x", folder=folder)
+    for name in ("resolve_playlist_id", "list_playlists"):
+        monkeypatch.setattr(amp_api, name, lambda *a, _name=name, **k: pytest.fail(_name))
+    with pytest.raises(destructive.DestructiveOperationDenied) as refusal:
+        server._playlist_move_api("List", folder, apple_music=apple_music)
+    assert f"Error: {refusal.value}" == REPLY
     assert warnings == ONE_WARNING
+    assert effects == []
 
 
 def test_inventory_reads_still_run(monkeypatch: pytest.MonkeyPatch, warnings: list[Any]) -> None:
@@ -734,16 +785,6 @@ def test_independent_guards_do_not_ask_the_policy() -> None:
     assert not any("policy" in line or "capabilities" in line for line in imported)
 
 
-def test_independent_move_over_the_api_is_refused_after_the_route_is_known(
-    monkeypatch: pytest.MonkeyPatch, warnings: list[Any]
-) -> None:
-    monkeypatch.setattr(server, "_write_rail", lambda action: "web")
-    monkeypatch.setattr(amp_api, "resolve_playlist_id", lambda *a, **k: pytest.fail("looked up"))
-    with pytest.raises(destructive.DestructiveOperationDenied):
-        server.playlist(action="move", playlist="x", folder="y")
-    assert warnings == ONE_WARNING
-
-
 # -- isolation ----------------------------------------------------------------
 
 _CLEAN_PROCESS = """
@@ -879,15 +920,23 @@ def test_recovery_that_deletes_never_begins(
     assert steps == []
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"action": "delete", "name": "x"},
+        {"action": "move", "playlist": "List", "folder": "Folder"},
+    ],
+    ids=["delete", "move"],
+)
 def test_recovery_after_a_refusal_the_server_works(
-    monkeypatch: pytest.MonkeyPatch, warnings: list[Any]
+    monkeypatch: pytest.MonkeyPatch, warnings: list[Any], arguments: dict[str, Any]
 ) -> None:
     monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
     tree = safe_output.Typed("Folder", [{"name": "Folder"}], more="no")
     monkeypatch.setattr(applescript, "get_folder_tree", lambda: (True, tree))
     for _ in range(2):
         warnings.clear()
-        assert _served("playlist", {"action": "delete", "name": "x"}) == DENIED
+        assert _served("playlist", arguments) == DENIED
         assert warnings == ONE_WARNING
         assert rows(_served("playlist", {"action": "folders"})) == [{"name": "Folder"}]
         assert policy.in_read_only_call() is False

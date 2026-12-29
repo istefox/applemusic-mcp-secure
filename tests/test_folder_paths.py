@@ -120,6 +120,7 @@ def test_tree_names_with_line_breaks_stay_whole(monkeypatch):
     assert asc.get_folder_tree() == (True, "[Two Lines]\n  Song List")
 
 
+@pytest.mark.usefixtures("upstream_bodies")
 def test_moving_a_folder_is_refused_not_faked(monkeypatch):
     """`move <folder> to <folder>` reports success but doesn't stick (checked
     live), so moving a folder must refuse instead of claiming it moved."""

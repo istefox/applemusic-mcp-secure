@@ -6873,11 +6873,10 @@ def playlist(
     # Excluded from this release. Decided here, before a route is chosen and before
     # dry_run, and not by asking ``policy``: this is the second, separate barrier.
     if (
-        action in ("copy", "remove", "delete", "rename")
+        action in ("copy", "remove", "delete", "rename", "move")
         or (action == "add" and replace)
         or (action == "sort" and in_place)
         or (action == "create" and folder and name)
-        or (action == "move" and (folder or name or "").strip().lower() in ("", "root"))
     ):
         destructive.deny()
 

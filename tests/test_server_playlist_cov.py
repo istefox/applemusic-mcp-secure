@@ -1125,17 +1125,20 @@ class TestPlaylistMoveSubscription:
         monkeypatch.setattr(server, "_playlist_move_api", api)
         return types.SimpleNamespace(api=api, moved=moved)
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_apple_music_playlist_moves_over_the_api(self, native):
         out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
         native.api.assert_called_once_with("Replay 2018", "Replay", apple_music=True)
         assert native.moved == []
         assert out.startswith("Moved 'Replay 2018' into folder 'Replay'")
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_own_playlist_with_a_similar_name_still_moves_natively(self, native):
         server.playlist(action="move", playlist="Replay 2018 (copy)", folder="Replay")
         native.api.assert_not_called()
         assert native.moved == ["Replay 2018 (copy)"]
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_nested_folder_says_apple_music_playlists_need_a_top_level_folder(self, native):
         out = server.playlist(action="move", playlist="Replay 2018", folder="Music/Replay")
         native.api.assert_not_called()
@@ -1151,6 +1154,7 @@ class TestPlaylistMoveSubscription:
         assert out.startswith("Error: 'Replay 2018' is an Apple Music playlist")
         assert out.endswith("app instead.") and "applemusic-mcp-secure login" not in out
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_without_sign_in_says_where_to_move_it(self, native, monkeypatch):
         monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
         out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
@@ -1158,6 +1162,7 @@ class TestPlaylistMoveSubscription:
         assert native.moved == []
         self._says_where_to_move_it(out)
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_music_level_says_it_needs_the_sign_in(self, native, production_level):
         production_level("music")
         out = server.playlist(action="move", playlist="Replay 2018", folder="Replay")
@@ -1165,6 +1170,7 @@ class TestPlaylistMoveSubscription:
         assert native.moved == []
         self._says_where_to_move_it(out)
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_own_playlist_without_sign_in_still_moves_natively(self, native, monkeypatch):
         monkeypatch.setattr(server, "_can_use_library_api", lambda: False)
         server.playlist(action="move", playlist="Mix", folder="Replay")
@@ -2558,6 +2564,7 @@ class TestPlaylistDispatcher:
         result = server.playlist(action="move", playlist="My PL", name="Summer")
         assert "Moved" in result
 
+    @pytest.mark.usefixtures("upstream_bodies")
     def test_action_move_native_to_folder(self, monkeypatch):
         monkeypatch.setattr(server, "_engine", lambda: "native")
         monkeypatch.setattr(server, "APPLESCRIPT_AVAILABLE", True)
