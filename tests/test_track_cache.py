@@ -7,9 +7,11 @@ Tests the TrackCache class that stores stable track metadata
 import pytest
 import json
 import tempfile
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
+from applemusic_mcp import track_cache
 from applemusic_mcp.track_cache import TrackCache, get_track_cache
 
 
@@ -305,3 +307,37 @@ class TestEdgeCases:
             finally:
                 # Cleanup
                 cache.cache_file.chmod(0o644)
+
+
+def test_a_slower_save_does_not_undo_a_newer_one(tmp_path, monkeypatch):
+    """MCP 2 runs tools in threads, so two of them can save at the same time.
+
+    The first save is held between reading the memory and writing the file, until the second
+    one has ended or has been seen to wait for its turn.
+    """
+    monkeypatch.setattr(track_cache, "get_cache_dir", lambda: tmp_path)
+    cache = TrackCache()
+    held, second_ended = threading.Event(), threading.Event()
+    dumps = json.dumps
+
+    def slow_first_dump(*args, **kwargs):
+        text = dumps(*args, **kwargs)
+        if not held.is_set():
+            held.set()
+            second_ended.wait(0.5)  # runs out when the second one has to wait
+        return text
+
+    def second():
+        held.wait(5)
+        cache.set_album_metadata(catalog_id="two", name="Two")
+        second_ended.set()
+
+    monkeypatch.setattr(track_cache.json, "dumps", slow_first_dump)
+    other = threading.Thread(target=second)
+    other.start()
+    cache.set_track_metadata(explicit="Yes", catalog_id="one")
+    other.join(5)
+
+    assert not other.is_alive()
+    stored = json.loads((tmp_path / "cache.json").read_text())
+    assert set(stored["tracks"]) == {"one"} and set(stored["albums"]) == {"two"}

@@ -317,8 +317,9 @@ def load_config() -> dict:
     if info is None:
         _config_cache = None
         return {}
-    if _config_cache is not None and _config_cache[0] == info.st_mtime:
-        return _config_cache[1]
+    cached = _config_cache  # read once: another thread may empty it meanwhile
+    if cached is not None and cached[0] == info.st_mtime:
+        return cached[1]
     data = json.loads(folder.read_text("config.json"))
     _config_cache = (info.st_mtime, data)
     return data
