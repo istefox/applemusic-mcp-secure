@@ -7,6 +7,7 @@ acceptance criterion of the ticket that the test is about.
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import hashlib
 import json
@@ -1525,3 +1526,156 @@ def test_ac7_no_guide_tells_to_copy_the_old_settings() -> None:
 def test_ac7_every_kind_says_how_to_revoke_it(old: Path) -> None:
     kinds = {item.kind for item in look().residues} - {legacy.PAGE}
     assert kinds == set(cli._LEGACY_REVOKE)
+
+
+# -- what goes wrong between two steps ------------------------------------------
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Iterator[tuple[Path, int]]:
+    """A folder with two files, and its descriptor."""
+    place = tmp_path / "folder"
+    make(place / "one", "1")
+    make(place / "two", "2")
+    fd = os.open(place, os.O_RDONLY)
+    yield place, fd
+    os.close(fd)
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "why"),
+    [
+        (lambda place: (place / "one").unlink(), legacy.CHANGED),
+        (lambda place: (place / "two").replace(place / "one"), legacy.CHANGED),
+        (
+            lambda place: ((place / "one").unlink(), (place / "one").symlink_to("two")),
+            legacy.UNREADABLE,
+        ),
+    ],
+    ids=["gone", "another file", "a link"],
+)
+def test_a_file_that_changes_before_it_is_opened_is_refused(
+    folder: tuple[Path, int], meanwhile: Callable[[Path], object], why: str
+) -> None:
+    place, fd = folder
+
+    def looked_at(mode: int) -> bool:  # called after the look and before the opening
+        meanwhile(place)
+        return True
+
+    with pytest.raises(legacy.Refused) as refusal:
+        legacy._open("one", legacy._FILE, fd, looked_at)
+    assert str(refusal.value) == why
+
+
+def test_a_name_that_cannot_be_looked_up_is_refused(folder: tuple[Path, int]) -> None:
+    with pytest.raises(legacy.Refused, match=legacy.UNREADABLE):
+        legacy._open("one\0", legacy._FILE, folder[1], lambda mode: True)
+    with pytest.raises(legacy.Refused, match=legacy.UNREADABLE):
+        legacy._exists("x" * 300, folder[1])  # too long for any disk: not "it is free"
+
+
+def test_only_a_whole_file_of_a_known_size_is_read(
+    folder: tuple[Path, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place, fd = folder
+    with pytest.raises(legacy.Refused, match=legacy.UNREADABLE):
+        legacy._content(fd)  # a folder has no content to read
+    (place / "one").write_bytes(b"x" * (legacy._MAX_BYTES + 1))
+    with (place / "one").open("rb") as large, pytest.raises(legacy.Refused, match=legacy.UNKNOWN):
+        legacy._content(large.fileno())
+
+    real = os.read
+
+    def read(source: int, size: int) -> bytes:
+        found = real(source, size)
+        with (place / "two").open("a") as file:
+            file.write("more")
+        return found if len(found) < 2 else b""
+
+    with (place / "two").open("rb") as growing, monkeypatch.context() as patched:
+        patched.setattr(legacy.os, "read", read)
+        with pytest.raises(legacy.Refused, match=legacy.CHANGED):
+            legacy._content(growing.fileno())
+
+
+def test_a_folder_that_cannot_be_read_is_reported(
+    old: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*args: object) -> None:
+        raise PermissionError(errno.EACCES, SECRET)
+
+    monkeypatch.setattr(legacy, "_walk", fail)
+    found = look()
+    assert found.residues == ()
+    assert [(p.kind, p.why) for p in found.problems] == [("folder", legacy.UNREADABLE)] * 2
+
+
+def test_a_profile_that_goes_away_meanwhile_is_reported(
+    old: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(legacy, "_cookie_store", lambda data: ("chrome", "Gone"))
+    found = look()
+    assert not [item for item in found.residues if item.is_session]
+    assert [(p.kind, p.why) for p in found.problems] == [(legacy.SESSION, legacy.CHANGED)]
+
+
+def test_a_cache_folder_without_a_home_stops_nothing(
+    old: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail() -> Path:
+        raise RuntimeError("no home")
+
+    before = legacy.roots()
+    monkeypatch.setattr(paths, "cache_dir", fail)
+    assert legacy.roots() == before
+
+
+def test_a_disk_that_does_not_confirm_keeps_the_removal(
+    old: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+
+    def fail(fd: int) -> None:
+        calls.append(fd)
+        raise OSError(errno.EIO, SECRET)
+
+    item = _residue("developer_token.json")
+    monkeypatch.setattr(legacy.os, "fsync", fail)
+    legacy.remove([item], ready)
+    assert calls and not (_config(old) / "developer_token.json").exists()
+
+
+def test_other_content_than_the_shown_one_stops_the_removal(old: Path) -> None:
+    """Even when the size and the dates are the same."""
+    item = dataclasses.replace(_residue("developer_token.json"), _content=b"other")
+    with pytest.raises(legacy.Refused, match=legacy.CHANGED):
+        legacy.remove([item], ready)
+    assert (_config(old) / "developer_token.json").exists()
+
+
+def test_settings_are_written_back_exactly_or_not_at_all() -> None:
+    kept = legacy._without(b'{"half": "\\ud800", "token": "x"}', {"token"})
+    assert json.loads(kept) == {"half": "\ud800"}
+    for content in (b'{"number": 1.0e1, "token": "x"}', b"[]"):
+        with pytest.raises(legacy.Refused, match=legacy.INEXACT):
+            legacy._without(content, {"token"})
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "nothing_left"),
+    [
+        (lambda place: (place / "one").unlink(), True),
+        (lambda place: (place / "one").rename(place / "config.json"), True),
+        (lambda place: (place / "one").rename(place / "elsewhere"), False),
+        (lambda place: (place / "two").replace(place / "one"), False),
+    ],
+    ids=["gone", "in place", "moved away", "replaced"],
+)
+def test_a_temporary_file_is_only_forgotten_when_nothing_is_left(
+    folder: tuple[Path, int], meanwhile: Callable[[Path], object], nothing_left: bool
+) -> None:
+    place, fd = folder
+    with (place / "one").open("rb") as ours:
+        meanwhile(place)
+        assert legacy._discard("one", ours.fileno(), fd) is nothing_left

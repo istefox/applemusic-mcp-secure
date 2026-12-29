@@ -2160,3 +2160,41 @@ def test_the_command_for_old_files_is_no_route_for_a_client() -> None:
     source = Path(server.__file__).read_text(encoding="utf-8")
     uses = [line.strip() for line in source.splitlines() if "legacy." in line]
     assert uses == ["if legacy.may_have_residues():", "print(legacy.COMMAND, file=sys.stderr)"]
+
+
+@pytest.mark.parametrize("error", [OSError("private text"), ValueError("private text")])
+def test_preferences_that_cannot_be_read_leave_the_default_mode(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def broken() -> dict[str, Any]:
+        raise error
+
+    monkeypatch.setattr(auth, "get_user_preferences", broken)
+    level = capabilities.current()
+    assert access_report.mode(level) == "auto"
+    assert access_report.mode_line(level) == (
+        "Mode: auto (the saved preferences could not be read)"
+    )
+
+
+def test_a_store_that_cannot_be_read_opens_no_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also with every route turned on, the ones that need a credential stay off."""
+    level = capabilities.current()
+    assert level.network and level.account
+
+    def on(tier: Callable[[], int]) -> dict[str, bool]:
+        monkeypatch.setattr(auth, "official_tier", tier)
+        settings, *routes = access_report.rows(level)
+        assert settings["tier"] == (2 if tier is full else 0)
+        return {row["name"]: row["enabled"] for row in routes}
+
+    def full() -> int:
+        return 2
+
+    def broken() -> int:
+        raise RuntimeError("no answer")
+
+    needs = ("Apple Music catalog", "Apple Music account data")
+    assert [on(full)[name] for name in needs] == [True, True]
+    assert [on(broken)[name] for name in needs] == [False, False]
+    assert "Credentials: could not be read (" in access_report.report(level, "your terminal")

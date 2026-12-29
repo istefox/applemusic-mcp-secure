@@ -7,6 +7,7 @@ item that the other one saved, but does delete it.
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import subprocess
@@ -14,6 +15,7 @@ import sys
 import threading
 import time
 import types
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -606,3 +608,150 @@ def test_a_worker_reads_nothing_from_a_file(tmp_path: Path) -> None:
             env=env,
         )
     assert done.returncode == 2
+
+
+# -- a worker in this process -----------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _started_by_an_installer() -> Iterator[tuple[int, int, int]]:
+    """Put pipes where a worker expects them.
+
+    Yields:
+        Where to write orders, where to read answers, and the pipe between the workers.
+    """
+    kept = os.dup(0), os.dup(1)
+    orders, tell = os.pipe()
+    hear, replies = os.pipe()
+    peer, feed = os.pipe()
+    try:
+        os.dup2(orders, 0)
+        os.dup2(replies, 1)
+        yield tell, hear, peer
+    finally:  # whatever happened, the test run gets its own back
+        os.dup2(kept[0], 0)
+        os.dup2(kept[1], 1)
+        for fd in (*kept, orders, tell, hear, replies, peer, feed):
+            os.close(fd)
+
+
+def test_a_worker_says_hello_and_works_until_it_is_dismissed(
+    move: Move, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = move.fill(cs.USER_TOKEN)
+    opened = move.old.unchecked_store()  # built before the class is replaced below
+
+    def store() -> Any:
+        os.write(1, b"noise of a library")  # must not end up among the answers
+        return opened
+
+    monkeypatch.setattr(cs, "CredentialStore", store)
+    with _started_by_an_installer() as (tell, hear, peer):
+        _handover._send(tell, {"step": "take", "number": 1})
+        _handover._send(tell, {"step": "bye", "number": 2})
+        assert _handover.main(["old", str(peer)]) == 0
+        deadline = time.monotonic() + 5
+        hello = _handover._receive(hear, deadline)
+        answer = _handover._receive(hear, deadline)
+    assert hello == {"ok": True, "protocol": _handover.PROTOCOL, "number": 0}
+    assert answer == {"ok": True, "kinds": [cs.USER_TOKEN], "number": 1}
+    assert move.items == before
+
+
+def test_a_worker_without_a_keychain_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail() -> None:
+        raise cs.StoreError("a fixed text")
+
+    monkeypatch.setattr(cs, "CredentialStore", fail)
+    with _started_by_an_installer() as (_, hear, peer):
+        assert _handover.main(["new", str(peer)]) == 1
+        answer = _handover._receive(hear, time.monotonic() + 5)
+    assert answer == {
+        "ok": False,
+        "error": "StoreError",
+        "text": "StoreError: a fixed text",
+        "number": 0,
+    }
+
+
+@pytest.mark.parametrize("arguments", [[], ["old"], ["old", "x"], ["old", "9999"], ["other"]])
+def test_a_worker_with_wrong_arguments_opens_no_keychain(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], arguments: list[str]
+) -> None:
+    opened: list[int] = []
+    monkeypatch.setattr(cs, "CredentialStore", lambda: opened.append(1))
+    with _started_by_an_installer() as (_, _, peer):
+        if arguments == ["other"]:
+            arguments = ["other", str(peer)]
+        assert _handover.main(arguments) == 2
+    assert opened == []
+    assert "only the installer uses this module" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("broken", ["orders", "answers"])
+def test_a_worker_ends_when_a_pipe_is_no_use(move: Move, broken: str) -> None:
+    before = move.fill(cs.USER_TOKEN)
+    thread, tell, hear, _ = _worker("old", move.old)
+    if broken == "orders":
+        os.write(tell, _handover._LENGTH.pack(1) + b"x")
+    else:
+        os.close(hear)
+        _handover._send(tell, {"step": "take", "number": 1})
+    thread.join(5)
+    assert not thread.is_alive()
+    os.close(tell)
+    assert move.items == before and move.owners == {cs.USER_TOKEN: "old"}
+
+
+# -- the installer's side of a worker ---------------------------------------------------------
+
+
+@pytest.fixture
+def worker(move: Move) -> Iterator[ThreadWorker]:
+    """The old version, with one credential."""
+    move.fill(cs.USER_TOKEN)
+    peer, feed = os.pipe()
+    started = ThreadWorker("old", move.old, feed)
+    try:
+        assert started.answer()["number"] == 0
+        yield started
+    finally:
+        started.dismiss()
+        os.close(peer)
+        os.close(feed)
+
+
+def test_an_answer_to_an_earlier_order_is_skipped(worker: ThreadWorker) -> None:
+    worker.order("add", cs.USER_TOKEN)  # refused, and nobody reads that
+    assert worker.ask("take")["kinds"] == [cs.USER_TOKEN]
+    with pytest.raises(_handover._WorkerError) as refused:
+        worker.ask("add", cs.USER_TOKEN)
+    assert refused.value.name == "ValueError" and worker.alive
+
+
+def test_a_worker_that_does_not_answer_is_stopped(
+    worker: ThreadWorker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_handover, "REPLY_WAIT", 0.01)
+    with pytest.raises(_handover._WorkerError, match="did not answer"):
+        worker.answer()  # nothing was asked
+    assert not worker.alive
+
+
+def test_an_order_to_a_worker_that_ended_is_an_error(worker: ThreadWorker) -> None:
+    worker.order("bye")
+    worker.wait()
+    with pytest.raises(_handover._WorkerError, match="The old version stopped"):
+        worker.order("take")
+    assert not worker.alive
+
+
+def test_a_version_with_another_protocol_moves_nothing(
+    move: Move, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = move.fill(*BOTH)
+    monkeypatch.setattr(ThreadWorker, "answer", lambda self: {"ok": True, "protocol": 99})
+    with pytest.raises(_handover.HandOverFailed, match="another protocol"):
+        move.run()
+    assert move.items == before and set(move.owners.values()) == {"old"}
+    assert move.events == []

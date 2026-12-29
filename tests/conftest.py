@@ -4,6 +4,7 @@ import ipaddress
 import os
 import socket
 import subprocess
+from collections.abc import Iterator, Mapping
 from unittest.mock import Mock, patch
 
 import pytest
@@ -29,6 +30,14 @@ def _resolves_locally(host):
     except ValueError:
         return False
     return True
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(items):
+    """With ``AM009_REVERSE=1``, run the selected tests in reverse. A test that needs what
+    another one left behind then fails. Which tests run does not change."""
+    if os.environ.get("AM009_REVERSE") == "1":
+        items.reverse()
 
 
 def live_gate_set():
@@ -239,11 +248,24 @@ def _isolate_browser_profile(request, tmp_path, monkeypatch):
 # ~/.applemusic-mcp-secure, or ~/.cache, no matter what it forgets to mock.
 import tempfile as _tempfile
 
-# The real path: macOS keeps temporary files under /var, which is a link, and the
-# server refuses a storage folder that is reached through one.
-os.environ.setdefault(
-    "APPLEMUSIC_MCP_HOME", os.path.realpath(_tempfile.mkdtemp(prefix="amc-test-home-"))
-)
+
+def state_home(environment: Mapping[str, str]) -> str:
+    """Return the home for the state of this test process, made when it is needed.
+
+    A home that was chosen by hand stays. A worker of pytest-xdist always gets a new one: it
+    inherits the variable from the process that started it, and so does every other worker.
+    """
+    worker = environment.get("PYTEST_XDIST_WORKER", "")
+    chosen = environment.get("APPLEMUSIC_MCP_HOME")
+    if chosen is not None and not worker:
+        return chosen
+    prefix = f"amc-test-home-{worker}-" if worker else "amc-test-home-"
+    # The real path: macOS keeps temporary files under /var, which is a link, and the
+    # server refuses a storage folder that is reached through one.
+    return os.path.realpath(_tempfile.mkdtemp(prefix=prefix))
+
+
+os.environ["APPLEMUSIC_MCP_HOME"] = state_home(os.environ)
 
 from applemusic_mcp import applescript as asc
 from applemusic_mcp import audit_log
@@ -316,6 +338,17 @@ def _no_music_app_settle_waits(monkeypatch):
 
     monkeypatch.setattr(server, "_VERIFY_DELAY_S", 0)
     monkeypatch.setattr(server, "_ROLLBACK_SETTLE_S", 0)
+
+
+@pytest.fixture(autouse=True)
+def _no_player_in_use() -> Iterator[None]:
+    """The server remembers the last player in a global. A test that plays something would
+    leave it to the next one, which then reads or steers another player than it expects."""
+    from applemusic_mcp import server
+
+    # Not with monkeypatch: a test may undo that one early.
+    with patch.object(server, "_active_playback_engine", ""):
+        yield
 
 
 # Mock audit log for all tests to avoid polluting real audit log
