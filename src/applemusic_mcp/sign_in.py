@@ -22,7 +22,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from . import __version__, apple_api, auth, redaction
-from .credential_store import StoreError
+from .credential_store import StoreError, StoreLocked, StoreReplaceFailed
 
 # Closed until the supervised sign-in (check C9, section 7.3) has passed. There is no
 # option or variable that opens it.
@@ -512,7 +512,25 @@ def _get_and_save_token(listener: _Listener) -> None:
     code, text = apple_api.connection_status(listener.token)
     if code != 200:
         raise SignInIncomplete(f"Apple did not confirm the new token. {text}")
-    auth.save_user_token(listener.token)
+    failure = "The credential store could not save the sign-in."
+    try:
+        auth.save_user_token(listener.token)
+    except StoreLocked:
+        error = StoreLocked(f"{failure} The login keychain is locked. Unlock it and try again.")
+    except StoreReplaceFailed as exc:
+        restored = exc.restored is True
+        outcome = (
+            "The previous Music User Token is still stored."
+            if restored
+            else "The previous Music User Token could not be confirmed."
+        )
+        error = StoreReplaceFailed(f"{failure} {outcome}", restored=restored)
+    except StoreError:
+        error = StoreError(failure)
+    else:
+        return
+    # Raise outside the handler so provider details are absent from the exception chain.
+    raise error
 
 
 def _serve(listener: _Listener, expires: float) -> None:
