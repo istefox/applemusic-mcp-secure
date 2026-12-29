@@ -396,3 +396,95 @@ def test_a_title_is_not_read_as_a_message(title: str) -> None:
 )
 def test_a_credential_with_its_own_syntax_goes_from_a_title(text: str) -> None:
     assert "SENTINEL" not in json.dumps(_serve({"name": f"Song {text}"}))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\U0001f44d\U0001f3fd\u200d\U0001f4bb",  # a joiner after a skin tone
+        "\u0915\u094d\u200d",  # and after a virama, at the end of a word
+        "\u1820\u180b",  # a Mongolian letter with its own selector
+    ],
+    ids=["tone", "virama", "mongolian"],
+)
+def test_a_joiner_or_selector_with_work_to_do_stays(text: str) -> None:
+    assert clean(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("a \ufe0fb", "a b"),
+        ("\u2764\ufe0f\ufe0f", "\u2764\ufe0f"),
+        ("a\u180bb", "ab"),
+        ("\u1820\u180b\u180b", "\u1820\u180b"),
+        ("a\ufdd0b\uffff", "ab"),  # never characters, in any version of Unicode
+        ("a\u2065b\U000e0fff", "ab"),  # kept free for invisible ones
+    ],
+)
+def test_a_character_that_draws_nothing_goes(text: str, shown: str) -> None:
+    assert clean(text) == shown
+
+
+@pytest.mark.parametrize(
+    ("text", "limit", "shown"),
+    [
+        ("ab\U0001f44d\U0001f3fd", 3, "ab"),  # a skin tone
+        ("ab" + SCOTLAND, 5, "ab"),  # the letters of a flag
+        ("ab\u0915\u094d\u0937", 4, "ab"),  # two consonants drawn as one
+        ("ab\u1100\u1161", 3, "ab"),  # a syllable in two parts
+        ("\U0001f1ee\U0001f1f9\U0001f1eb\U0001f1f7", 3, "\U0001f1ee\U0001f1f9"),
+        ("\U0001f1ee\U0001f1f9\U0001f1eb\U0001f1f7", 2, "\U0001f1ee\U0001f1f9"),
+    ],
+    ids=["tone", "tags", "conjunct", "syllable", "inside a flag", "between flags"],
+)
+def test_a_cut_moves_to_the_start_of_the_sequence(text: str, limit: int, shown: str) -> None:
+    assert clip(text, limit) == (shown, True)
+
+
+@pytest.mark.parametrize(
+    ("call", "row"),
+    [
+        (Call("catalog", "search", 15), {"id": ["1"]}),
+        (Call("catalog", "search", 15), {"id": True}),
+        (Call("catalog", "search", 15), {"url": 5}),
+        (Call("catalog", "search", 15), {"release_date": 2020}),
+        (Call("config", "info", 15), {"available": "yes"}),
+        (Call("catalog", "search", 15), {"track_count": 2**53}),
+    ],
+    ids=["id", "id-flag", "link", "date", "flag", "huge"],
+)
+def test_a_field_with_another_type_refuses_the_answer(call: Call, row: dict[str, Any]) -> None:
+    answer = _serve({"name": "good"}, row, call=call)
+    assert answer["code"] == "upstream_error" and answer["data"]["items"] == []
+
+
+@pytest.mark.parametrize(
+    ("row", "cut"),
+    [
+        ({"id": "1" * (FIELD_LIMIT + 1)}, True),
+        ({"url": LINK + "1" * FIELD_LIMIT}, True),
+        ({"url": LINK.replace(".com", ".com:port")}, False),
+    ],
+    ids=["id", "link", "port"],
+)
+def test_an_unusable_reference_is_left_out_and_never_shortened(
+    row: dict[str, Any], cut: bool
+) -> None:
+    answer = _serve({"name": "A", **row}, call=Call("catalog", "search", 15))
+    assert answer["data"]["items"] == [{"name": "A"}]
+    assert answer["meta"]["fieldsTruncated"] is cut
+
+
+def test_an_exported_value_is_a_simple_one() -> None:
+    assert [safe_output.cell(value) for value in (None, True, 3, 1.5)] == [None, True, 3, 1.5]
+    assert safe_output.cell("a\u202eb") == "ab"
+    for value in (float("inf"), ["a"], {"a": 1}):
+        with pytest.raises(safe_output.OutputRefused):
+            safe_output.cell(value)
+
+
+def test_joined_text_without_rows_is_refused() -> None:
+    text = safe_output.joined(", ", ["a", "b"])
+    assert text == "a, b" and type(text) is str
+    assert json.loads(serialize(text, SONGS))["code"] == "upstream_error"

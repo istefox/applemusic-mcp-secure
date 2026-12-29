@@ -33,6 +33,8 @@ class FakeKeychain:
         self.dialogs_off = True
         self.fail: dict[str, list] = {}
         self.calls: list[str] = []
+        # The exact item of each call: operation, service and account.
+        self.targets: list[tuple[str, str, str]] = []
 
     # Security framework
     def has_project_identity(self) -> bool:
@@ -54,6 +56,7 @@ class FakeKeychain:
                 self._raise(DENIED)
             return self.items.get(username)
 
+        self.targets.append(("get", service, username))
         return self._run("get", service, find)
 
     def set_password(self, service: str, username: str, password: str) -> None:
@@ -64,6 +67,7 @@ class FakeKeychain:
                 self._raise(DENIED)
             self.items[username] = password
 
+        self.targets.append(("set", service, username))
         self._run("set", service, add)
 
     def delete_password(self, service: str, username: str) -> None:
@@ -72,6 +76,7 @@ class FakeKeychain:
                 self._raise(NOT_FOUND)
             del self.items[username]
 
+        self.targets.append(("delete", service, username))
         self._run("delete", service, remove)
 
     def _run(self, op: str, service: str, action: Callable):
