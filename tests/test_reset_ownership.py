@@ -859,3 +859,144 @@ def test_a_failed_check_is_a_refusal(
     assert cli._full_reset() == 1
     assert "KeyError" in (output := capsys.readouterr().out) and "private text" not in output
     assert lines == [1] and _digest(here.home) == before
+
+
+def _wanted(sandbox: Sandbox) -> list[tuple[str, Path]]:
+    return list(zip(paths.ROLES, sandbox.roots))
+
+
+@pytest.mark.parametrize("damage,reason", [d[1:] for d in DAMAGE], ids=[d[0] for d in DAMAGE])
+def test_one_bad_directory_opens_no_target(
+    here: Sandbox, damage: Callable[[Sandbox], object], reason: str
+) -> None:
+    damage(here)
+    before = _digest(here.home)
+    with pytest.raises(full_reset.UnsafeTarget) as refused:
+        with full_reset.checked_targets(_wanted(here)):
+            pass
+    assert reason in str(refused.value)
+    assert _digest(here.home) == before
+
+
+@pytest.mark.parametrize(
+    "value,reason",
+    [
+        ("", "is set but empty"),
+        ("relative/cache", "not an absolute path"),
+        ("~nobody-7f3a/cache", "no usable home directory"),
+        ("{home}/..", "contains '..'"),
+        ("{home}/.config/applemusic-mcp", UPSTREAM),
+        ("{home}", "home directory or contains it"),
+        ("/", "home directory or contains it"),
+        ("{home}/Documents/thesis.txt", "not a directory"),
+        ("{home}/.config/applemusic-mcp-secure", "the same one"),
+        ("{home}/.applemusic-mcp-secure/chrome", "is inside"),
+    ],
+)
+def test_a_wrong_variable_opens_no_target(
+    here: Sandbox, monkeypatch: pytest.MonkeyPatch, value: str, reason: str
+) -> None:
+    monkeypatch.setenv("APPLEMUSIC_CACHE_DIR", value.replace("{home}", str(here.home)))
+    before = _digest(here.home)
+    with pytest.raises(full_reset.UnsafeTarget) as refused:
+        with full_reset.checked_targets(full_reset.snapshot()):
+            pass
+    assert reason in str(refused.value)
+    assert _digest(here.home) == before
+
+
+def test_a_user_without_an_account_still_has_a_protected_home(
+    here: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pwd
+
+    def unknown(uid: int) -> None:
+        raise KeyError(uid)
+
+    monkeypatch.setattr(pwd, "getpwuid", unknown)
+    # The folder is gone. What is above it stays protected.
+    monkeypatch.setenv("HOME", str(here.home / "gone"))
+    protected = full_reset._protected()
+    for place in (here.home, *here.home.parents):
+        assert full_reset._identity(os.stat(place)) in protected
+    assert full_reset._identity(os.stat(here.documents)) not in protected
+
+
+def test_nothing_to_delete_is_said(sandbox: Sandbox) -> None:
+    with pytest.raises(full_reset.NoTargets):
+        with full_reset.checked_targets(_wanted(sandbox)):
+            pass
+
+
+def test_a_check_that_the_system_stops_is_a_refusal(
+    here: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(target: full_reset.Target) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied", "private name")
+
+    monkeypatch.setattr(full_reset, "_check", fail)
+    with pytest.raises(full_reset.UnsafeTarget, match="Permission denied") as refused:
+        with full_reset.checked_targets(_wanted(here)):
+            pass
+    assert "private name" not in str(refused.value)
+
+
+def test_directories_of_another_user_are_refused(
+    here: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = os.geteuid() + 1
+    with monkeypatch.context() as patched:
+        patched.setattr(full_reset.os, "geteuid", lambda: other)
+        with pytest.raises(full_reset.UnsafeTarget, match="belongs to another user"):
+            with full_reset.checked_targets(_wanted(here)):
+                pass
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_a_directory_that_moves_after_the_check_is_refused(here: Sandbox, replaced: bool) -> None:
+    wanted = _wanted(here)
+    with full_reset.checked_targets(wanted) as targets:
+        here.cache.rename(here.home / "moved")
+        if replaced:
+            paths.ensure_root(here.cache, "cache")
+        [cache] = [target for target in targets if target.role == "cache"]
+        with pytest.raises(full_reset.UnsafeTarget, match="changed while it was being checked"):
+            full_reset._check(cache)
+        with pytest.raises(full_reset.UnsafeTarget, match="changed while waiting"):
+            full_reset.recheck(wanted, targets)
+    assert (here.home / "moved" / "track_cache.json").exists()
+
+
+def test_checked_directories_go_and_the_rest_stays(here: Sandbox) -> None:
+    documents = _digest(here.documents)
+    with full_reset.checked_targets(_wanted(here)) as targets:
+        assert len(targets) == 3
+        for target in targets:
+            full_reset.remove(target)
+    assert not any(root.exists() for root in here.roots)
+    # The browser profile had a link to them, which was deleted and not followed.
+    assert _digest(here.documents) == documents
+
+
+def test_a_directory_that_takes_the_place_of_a_target_stays(here: Sandbox) -> None:
+    with full_reset.checked_targets(_wanted(here)) as targets:
+        here.cache.rename(here.home / "moved")
+        here.cache.mkdir()
+        (here.cache / "letter.txt").write_text("mine")
+        with pytest.raises(full_reset.IncompleteReset, match="was replaced"):
+            full_reset.remove(targets[-1])
+    assert (here.cache / "letter.txt").read_text() == "mine"
+
+
+def test_a_deletion_that_the_system_stops_is_incomplete(
+    here: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.EBUSY, "Resource busy")
+
+    with full_reset.checked_targets(_wanted(here)) as targets, monkeypatch.context() as patched:
+        patched.setattr(full_reset.os, "unlink", fail)
+        with pytest.raises(full_reset.IncompleteReset, match="Resource busy"):
+            full_reset.remove(targets[-1])
+    # The marker goes last, so the reset can be repeated.
+    assert (here.cache / paths.MARKER_NAME).exists()

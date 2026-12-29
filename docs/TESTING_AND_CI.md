@@ -12,10 +12,21 @@ How to check a change to this fork. The tests need no Apple account, no credenti
 | Personal data online | Test suite | A saved token and one in the environment have no effect. The rule for a future sign-in is tested with a hand-built record that no setting can produce |
 | Programs | Test suite | The only program is `osascript`, by full path, with separate arguments and no shell |
 | Files | Test suite | Temporary folders, with links and names that lead outside, and a file outside that must not change |
+| A whole session | Test suite | The real server in a child process, with stand-ins for Music.app, the network and the keychain. It lists the tools, reads, refuses, repeats, gets a request while another one waits for its answer, fails and recovers. Two sessions of one user are also at work at the same moment. Each effect is compared with the targets that a read may have |
+| Secrets in the output | Test suite | Made-up secrets, searched for in the answers, the diagnostics, the files and their names, the arguments, the environment, the scripts and the addresses. A file counts with what each writing left in it, also when it is overwritten, replaced or removed before the end. No place may hold one. A sample shows that the search works in each place |
+| Tools offered to a client | Test suite | The tools, their options and their hints for each level, compared with `docs/baseline/tool-inventory.json`. Each difference is written out in the test |
 | Default installation | Disposable macOS VM | Install without the optional packages, start the server, read `status` and check that no browser was added |
 | macOS permission question | Disposable macOS VM with a desktop session | Start with no settings, list the tools and read `status`: no question. Then `playlist(action="list")`: one question, for Music |
 
 The tests of the access rules are in `tests/test_access_boundaries.py`. Tests that take the `production_level` fixture start from the real startup path. The other tests use a record with every route on, so that the disabled code kept from upstream stays tested. They say nothing about what the server may reach.
+
+The last three controls of the test suite are in `tests/test_readonly_release.py`. The child process and its stand-ins are in `tests/readonly_support.py`. The child refuses to start a program, look up a name, open a connection or load the keychain, and reports each attempt.
+
+Some limits of these tests:
+
+- A read is about plain test data: a song with a fixed name, and fixed words to search for. They are not among the made-up secrets, and the test names the places where each has to be: the song in the answers and in the private cache, the words in the scripts and the addresses. A second session has a made-up secret in place of the song. There the same search has to find it, in the answers, in the cache and in the file that became the cache.
+- Two requests are with the server before it answers either: the first one is held at its exit until both have arrived. Each gets its own answer. The server then does the work of one after the other: that is how the installed version of the MCP package runs these tools. Work that really overlaps is checked with two sessions, each held in the middle of a read.
+- A file is read back after each writing, also when the same opening overwrites it. What never leaves the buffer of a file object was not written, and is not looked at. A writing that Python code can't see, such as one through mapped memory, shows only in what the file holds at the next look.
 
 ## Run the suite
 
@@ -25,11 +36,13 @@ Use a disposable macOS VM: [the baseline](baseline.md) explains how to create it
 export UV_OFFLINE=1 UV_LOCKED=1
 unset TEST_API TEST_UI
 uv run --no-sync pytest tests/test_access_boundaries.py -q -rs --tb=short
+uv run --no-sync pytest tests/test_readonly_release.py -q -rs --tb=short
 uv run --no-sync pytest tests/ -q -rs --tb=short --cov=applemusic_mcp --cov-report=term-missing
 uv run --no-sync python scripts/check_versions.py
 ```
 
 - The default selection leaves out the `slow`, `ui` and `ui_live` tests. `TEST_API` and `TEST_UI` turn on tests against a real account and the real app: keep them unset.
+- To show that no test needs another one, run the suite again with `AM009_REVERSE=1`, which reverses the order, and with `-n 2 --dist load`, which uses two workers with a temporary home each. The same tests must pass.
 - Coverage must stay at 90% or more.
 - Compare the totals and the skipped tests with [the baseline](baseline.md), and explain each new skip.
 - Don't remove, skip or loosen a test to make a change pass. If the behavior changed on purpose, say so in the pull request, with the list of the tests that changed.
