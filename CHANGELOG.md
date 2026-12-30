@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The documentation describes this fork only**: a read-only setup from a reviewed commit, with every command, option, variable, preference, action and parameter that exists, and no instruction for what is refused. The recommended level is now `api`, written in the client's config. Without a setting the level is still `music`.
 - **`config.example.json`** holds preferences only. The fields for a key are gone, because they were not read.
 - **`SKILL.md`** covers the read-only tools, and no longer explains how to change a library with AppleScript, a browser or Apple's web API.
+- **Locked dependencies updated**: anyio 4.17.0, pydantic 2.14.4 (with pydantic-core 2.50.5), python-dotenv 1.2.5, python-multipart 0.0.37, starlette 1.11.2 and urllib3 2.8.1. The new anyio, python-multipart and starlette need Python 3.11, so Python 3.10 keeps the versions it had.
 
 ### Added
 
