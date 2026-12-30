@@ -11,9 +11,11 @@ import ast
 import contextlib
 import json
 import os
+import random
 import subprocess
 import sys
 import threading
+import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
@@ -232,6 +234,14 @@ def beside(call: Callable[[], Any]) -> Iterator[list[Any]]:
     assert not thread.is_alive()
 
 
+def join_worker() -> None:
+    """Wait for the thread of the engine, and not for the state that it should leave."""
+    for thread in threading.enumerate():
+        if thread.name == "confirmation":
+            thread.join(_LONG)
+            assert not thread.is_alive()
+
+
 def let_time_pass(world: World, results: list[Any]) -> None:
     """Move the clock until a call in another thread has returned."""
     pause = threading.Event()
@@ -351,6 +361,7 @@ class _Text(str):
         (replace(CREATE, name="  "), "invalid"),
         (replace(CREATE, name="n" * 81), "too_long"),
         (replace(CREATE, description="d" * 201), "too_long"),
+        (replace(CREATE, name="\u202e" * 81), "too_long"),
         (replace(CREATE, same_name=-1), "invalid"),
         (replace(CREATE, same_name=True), "invalid"),
         (replace(CREATE, route=Route.OFFICIAL_API), "invalid"),
@@ -373,6 +384,118 @@ def test_the_limits_themselves_are_allowed(world: World) -> None:
     long = track(1, title="t" * 500)  # the window shortens it, the record does not
     prepared = engine.prepare(add(tracks=(long,))).preview
     assert isinstance(prepared, AddTracks) and prepared.tracks == (long,)
+
+
+# Each text, and what the rules of the ADR make of it.
+UNCLEAN = {
+    "line feed": ("Road\nTrip", "Road Trip"),
+    "carriage return": ("Road\rTrip", "Road Trip"),
+    "tab": ("Road\tTrip", "Road Trip"),
+    "null": ("Road\0Trip", "Road Trip"),
+    "line separator": ("Road\u2028Trip", "Road Trip"),
+    "wide space": ("Road\u3000Trip", "Road Trip"),
+    "no-break space": ("Road\u00a0Trip", "Road Trip"),
+    "two spaces": ("Road  Trip", "Road Trip"),
+    "space at the end": ("Road ", "Road"),
+    "lone surrogate": ("Road\ud800Trip", "Road Trip"),
+    "private use": ("Road\ue000Trip", "Road Trip"),
+    "never assigned": ("Road\uffffTrip", "Road Trip"),
+    "blank letter": ("Road\u3164Trip", "Road Trip"),
+    "zero width space": ("Ro\u200bad", "Road"),
+    "byte order mark": ("\ufeffRoad", "Road"),
+    "soft hyphen": ("Ro\u00adad", "Road"),
+    "right-to-left override": ("Road\u202etxt", "Roadtxt"),
+    "isolate": ("\u2067Road\u2069", "Road"),
+    "tag character": ("Road\U000e0041", "Road"),
+    "undrawn mark": ("Ro\u034fad", "Road"),
+    "text selector": ("Road\ufe00", "Road"),
+    "joiner at the end": ("Road\u200d", "Road"),
+    "joiner after a digit": ("1\u200da", "1a"),
+    "joiner next to an apostrophe": ("a\u200d\u02bcb", "a\u02bcb"),
+    "letter and accent apart": ("Cafe\u0301", "Caf\u00e9"),
+    "four marks": ("x" + "\u0323" * 4, "x" + "\u0323" * 3),
+    "marks around a joiner": (
+        "x\u0323\u0323\u200d\u0323\u0323y",
+        "x\u0323\u0323\u200d\u0323y",
+    ),
+    "mark at the start": ("\u0323Road", "Road"),
+    "mark after a space": ("Road \u0323Trip", "Road Trip"),
+    "straight quotes": ('The "Road"', "The 'Road'"),
+    "curly quotes": ("\u201cRoad\u201d", "'Road'"),
+    "two apostrophes": ("Road''", "Road'"),
+    "two kinds of apostrophe": ("Road\u2019\u02bc", "Road'"),
+    "apostrophes that a removal joins": ("Road'\u200b'", "Road'"),
+}
+
+
+@pytest.mark.parametrize("field", ["name", "description"])
+@pytest.mark.parametrize("given, cleaned", UNCLEAN.values(), ids=UNCLEAN)
+def test_a_text_that_is_not_clean_is_refused_before_the_window(
+    world: World, field: str, given: str, cleaned: str
+) -> None:
+    engine = world.engine()
+    with pytest.raises(NotPrepared) as caught:
+        engine.prepare(replace(CREATE, **{field: given}))
+    assert caught.value.reason == "invalid" and "Nothing has changed." in str(caught.value)
+    assert world.events == [] and engine._jobs == {}
+
+    # What the caller is expected to do instead.
+    assert confirmation.clean_text(given) == cleaned
+    assert run(world, replace(CREATE, **{field: cleaned}), engine).state is State.EXECUTED
+    [(written, _)] = world.written
+    assert getattr(written, field) == getattr(world.shown[0], field) == cleaned
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Don't stop (Remastered 2011) & more!",
+        "Caf\u00e9",
+        "Hawai\u02bbi",
+        "\u05d0\u05d1 \u0627\u0644",  # Hebrew and Arabic letters
+        "\u0646\u0645\u06cc\u200c\u062e\u0648",  # a joiner that Persian needs
+        "\u2764\ufe0f\u200d\U0001f525",  # one emoji of four characters
+        "x\u0323\u0323\u0323",
+        "-n \\ $(name)",  # data, and never a part of a script
+    ],
+)
+def test_a_clean_text_is_written_as_it_is(world: World, text: str) -> None:
+    operation = replace(CREATE, name=text, description=text)
+    assert run(world, operation).state is State.EXECUTED
+    assert world.written == [(operation, None)]
+
+
+@pytest.mark.parametrize("text", ["\u200b", "\u3164", "\u0301", " \n ", "\u202e\u202c"])
+def test_nothing_visible_is_no_name(world: World, text: str) -> None:
+    assert confirmation.clean_text(text) == ""
+    with pytest.raises(NotPrepared, match="invalid"):
+        world.engine().prepare(replace(CREATE, name=text))
+
+
+def test_a_text_that_never_settles_counts_as_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(confirmation, "_clean_once", lambda text: text + "x")
+    assert confirmation.clean_text("Road") == ""
+
+
+def test_random_combinations_become_clean() -> None:
+    parts = "ab1 '\"\u2019\u02bc\u201c\u00ab\u0301\u0323\u200b\u200c\u200d\u202e\ufe0f\u034f"
+    parts += "\u3164\u00a0\n\ud800\u2764\u05d0"
+    source = random.Random(55)
+    for _ in range(20_000):
+        text = confirmation.clean_text("".join(source.choices(parts, k=source.randint(1, 12))))
+        assert confirmation.clean_text(text) == text
+        assert text == text.strip() and "  " not in text
+        assert not set(text) & set('"\u201c\u00ab\u200b\u202e\u034f\u3164\u00a0\n\ud800')
+        drawn = [each for each in text if each not in "\u200c\u200d"]
+        kinds = "".join(
+            (
+                "q"
+                if each in confirmation._APOSTROPHES
+                else "m" if unicodedata.category(each)[0] == "M" else "x"
+            )
+            for each in drawn
+        )
+        assert "qq" not in kinds and "mmmm" not in kinds and not kinds.startswith("m")
 
 
 @pytest.mark.parametrize("fitting", [False, None, 1, ValueError(PRIVATE)])
@@ -562,6 +685,27 @@ def test_a_cancellation_during_the_write_stops_the_next_track(world: World) -> N
     assert "Nothing has changed" not in status.text and "Check the playlist" in status.text
 
 
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_only_a_cancellation_stops_a_write_after_the_answer(world: World, cancelled: bool) -> None:
+    """A client that no longer waits or asks has withdrawn nothing."""
+    engine = world.engine()
+    key = engine.prepare(add(1, 2)).operation_id
+    writing, end = holding(world, "write")
+    with beside(lambda: engine.request_approval(key)) as answered:
+        assert writing.wait(_LONG)
+        let_time_pass(world, answered)
+    assert answered[0].state is State.EXECUTING
+    if cancelled:
+        engine.cancel(key)
+    end.set()
+    join_worker()
+    status = engine.status(key)
+    assert status.state is (State.PARTIAL if cancelled else State.EXECUTED)
+    second = Outcome.NOT_ATTEMPTED if cancelled else Outcome.ADDED
+    assert status.results == (("T1", Outcome.ADDED), ("T2", second))
+    assert len(world.written) == (1 if cancelled else 2)
+
+
 def test_a_new_preview_works_after_the_pause(world: World) -> None:
     world.answer = Answer(1, "", dismissed=True)
     engine = world.engine()
@@ -711,6 +855,37 @@ def test_a_result_that_cannot_be_recorded_keeps_the_effects(world: World) -> Non
     assert status.results == (("T1", Outcome.ADDED),)
     assert status.text == "Approved and done. The audit log does not hold the result."
     assert engine.request_approval(key) == status and len(world.written) == 1
+
+
+@pytest.mark.parametrize("error", [SystemExit(PRIVATE), KeyboardInterrupt(), GeneratorExit()])
+@pytest.mark.parametrize("changed", [False, True], ids=["written", "refused"])
+def test_a_log_that_ends_the_thread_still_ends_the_operation(
+    world: World, error: BaseException, changed: bool
+) -> None:
+    if changed:
+        world.hooks["open"] = lambda: setattr(world, "playlists", None)
+    event = "log refused" if changed else "log executed"
+    world.fail[event] = error  # type: ignore[assignment]
+    reached, go = holding(world, event)
+    engine = world.engine()
+    key = engine.prepare(add()).operation_id
+    with beside(lambda: engine.request_approval(key)) as answered:
+        assert reached.wait(_LONG)
+        go.set()
+        join_worker()
+        let_time_pass(world, answered)  # so that a missing end fails, and doesn't hang
+    status = answered[0]
+    assert status.final and status.audit_failed and PRIVATE not in status.text
+    assert status.state is (State.REFUSED if changed else State.EXECUTED)
+    assert status.results == (() if changed else (("T1", Outcome.ADDED),))
+    # The same answer again, and no other write.
+    assert engine.request_approval(key) == status
+    assert len(world.written) == world.count("write") == (not changed)
+
+    world.fail.clear()
+    world.hooks.clear()
+    world.playlists = Playlist("P1", "Road", ("OLD1", "OLD2"))
+    assert run(world, engine=engine).state is State.EXECUTED  # the lock is free
 
 
 @pytest.mark.parametrize(
@@ -882,7 +1057,8 @@ def test_a_restart_forgets_every_id(world: World) -> None:
 
 def test_the_pause_grows_and_outlives_the_engine(world: World) -> None:
     world.answer = Answer(1, "", dismissed=True)
-    for closed, seconds in ((1, 60), (2, 60), (3, 600), (4, 600)):
+    # The count stops where the pause does.
+    for closed, seconds in ((1, 60), (2, 60), (3, 600), (3, 600)):
         assert run(world).state is State.REJECTED
         assert pause(world) == {"closed": closed, "until": world.clock.now() + seconds}
         world.clock.time += seconds - 1
@@ -953,6 +1129,8 @@ def test_the_system_frees_the_lock_of_a_killed_process(world: World) -> None:
         b'{"closed": 1, "until": NaN}',
         b'{"closed": 1, "until": Infinity}',
         b'{"closed": 1, "until": 1' + b"0" * 400 + b"}",
+        b'{"closed": ' + b"9" * 4300 + b', "until": 1000000}',  # one more could not be written
+        b'{"closed": 1, "until": 1000000}' + b" " * 1024,
     ],
 )
 def test_a_pause_that_cannot_be_understood_is_the_longest(world: World, record: bytes) -> None:
@@ -968,7 +1146,7 @@ def test_a_pause_that_cannot_be_understood_is_the_longest(world: World, record: 
 
 @pytest.mark.parametrize(
     "distance, closed",
-    [(-3601, 1), (-3600, 4), (0, 4), (726, 1)],  # the last one: before a restart of the Mac
+    [(-3601, 1), (-3600, 3), (0, 3), (726, 1)],  # the last one: before a restart of the Mac
 )
 def test_which_pause_still_counts(world: World, distance: int, closed: int) -> None:
     world.folder.mkdir(mode=0o700)
@@ -977,6 +1155,21 @@ def test_which_pause_still_counts(world: World, distance: int, closed: int) -> N
     world.answer = Answer(1, "", dismissed=True)
     assert run(world).state is State.REJECTED
     assert pause(world)["closed"] == closed
+
+
+@pytest.mark.parametrize("closed", [4, 10**18, 10**900], ids=["4", "10^18", "10^900"])
+def test_a_large_count_is_the_longest_pause_and_no_more(world: World, closed: int) -> None:
+    """A record of an earlier version, or one that somebody changed."""
+    world.folder.mkdir(mode=0o700)
+    record = {"closed": closed, "until": world.clock.now()}
+    (world.folder / "pause.json").write_text(json.dumps(record))
+    seen: list[dict[str, Any]] = []
+    world.hooks["open"] = lambda: seen.append(pause(world))
+    world.answer = Answer(1, "", dismissed=True)
+    started = world.clock.now()
+    assert run(world).state is State.REJECTED
+    assert seen == [{"closed": 3, "until": started + 125 + 600}]
+    assert pause(world) == {"closed": 3, "until": world.clock.now() + 600}
 
 
 def test_the_longest_possible_pause_still_counts(world: World) -> None:
@@ -1082,6 +1275,59 @@ def test_a_thread_that_cannot_start_frees_the_lock(
             with pytest.raises(KeyboardInterrupt):
                 engine.request_approval(key)
     assert run(world).state is State.EXECUTED
+
+
+def test_an_interruption_after_the_start_leaves_the_lock_to_the_thread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = threading.Thread.start
+
+    def interrupted(thread: threading.Thread) -> None:
+        real(thread)
+        raise KeyboardInterrupt
+
+    engine = world.engine()
+    key = engine.prepare(add()).operation_id
+    opened, go = holding(world, "open")
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(threading.Thread, "start", interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                engine.request_approval(key)
+        assert opened.wait(_LONG)
+        other = World(world.folder, world.clock)
+        assert run(other).notice == "busy"  # the window is open, so the lock is taken
+    finally:
+        go.set()
+        join_worker()
+    status = engine._jobs[key].status()  # without a wait, should it not have ended
+    assert status.state is State.EXECUTED and len(world.written) == 1
+    assert run(world, engine=engine).state is State.EXECUTED
+
+
+def test_a_thread_that_runs_too_late_does_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller was interrupted, and had to take the thread for one that never runs."""
+    started: list[threading.Thread] = []
+
+    def interrupted(thread: threading.Thread) -> None:
+        started.append(thread)
+        raise KeyboardInterrupt
+
+    engine = world.engine()
+    key = engine.prepare(add()).operation_id
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            engine.request_approval(key)
+    status = engine._jobs[key].status()
+    assert_nothing_written(world, status, State.REFUSED, "window_error")
+
+    started[0].start()
+    join_worker()
+    assert world.events == [] and engine._jobs[key].status() == status
+    assert run(world, engine=engine).state is State.EXECUTED
 
 
 # --------------------------------------------------- limits of the calls and of the memory
