@@ -1,6 +1,7 @@
 """Authentication and token management for Apple Music API."""
 
 import json
+import os
 import threading
 import time
 from collections.abc import Iterator
@@ -8,6 +9,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Optional
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -323,6 +329,85 @@ def load_config() -> dict:
     data = json.loads(folder.read_text("config.json"))
     _config_cache = (info.st_mtime, data)
     return data
+
+
+PREFERENCES_WAIT = 5.0  # seconds that a change waits for another one; a write takes far less
+_PREFERENCES_POLL = 0.02
+
+
+@contextmanager
+def _config_locked(folder: paths.Folder) -> Iterator[None]:
+    """Let one change of ``config.json`` at a time read the file and replace it.
+
+    The lock is on the folder: ``config.json`` is replaced by every write, so a lock on it
+    would end up on the old file, and a lock file would first have to be created. Each call
+    opens the folder again, so it keeps threads apart as well as processes. The system
+    drops it when the descriptor closes, also when the process is killed.
+
+    Args:
+        folder: The config folder. It must exist.
+
+    Yields:
+        Nothing.
+
+    Raises:
+        RuntimeError: The lock was not free within ``PREFERENCES_WAIT``, or this system or
+            disk has none. Nothing was changed.
+    """
+    unusable = "This change cannot be kept apart from others. The preferences were not changed."
+    if fcntl is None:
+        raise RuntimeError(unusable)
+    deadline = time.monotonic() + PREFERENCES_WAIT
+    fd = folder.open_folder()
+    try:
+        while True:
+            # Asked again and again: waiting inside the call has no time limit.
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        "Another change of the preferences is in progress. "
+                        "The preferences were not changed. Try again in a moment."
+                    ) from None
+            except OSError:
+                raise RuntimeError(unusable) from None
+            time.sleep(_PREFERENCES_POLL)
+        yield
+    finally:
+        os.close(fd)  # also releases the lock
+
+
+def set_preference(name: str, value: object) -> object:
+    """Save one preference and leave everything else in ``config.json`` as it is.
+
+    Args:
+        name: The preference. The caller has checked name and value.
+        value: Its new value.
+
+    Returns:
+        The value it had before, or None.
+
+    Raises:
+        RuntimeError: The lock was not available. Nothing was changed.
+        ValueError: ``config.json`` is not valid JSON. It stays as it is.
+        OSError: The file can't be read or replaced. It stays as it is.
+    """
+    folder = _folder()
+    with _config_locked(folder):
+        # From the disk and not through ``load_config``: its copy can be older than what
+        # another change has just written.
+        try:
+            config = json.loads(folder.read_text("config.json"))
+        except FileNotFoundError:
+            config = {}
+        preferences = config.setdefault("preferences", {})
+        old_value = preferences.get(name)
+        preferences[name] = value
+        # Replaced in one step, so a concurrent reader never sees half a file.
+        folder.write("config.json", json.dumps(config, indent=2))
+    return old_value
 
 
 def get_user_preferences() -> dict:

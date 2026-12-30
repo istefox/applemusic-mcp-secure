@@ -13,6 +13,11 @@ This file fills the remaining gaps.
 """
 
 import json
+import os
+import subprocess
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -104,6 +109,212 @@ class TestSetPrefGaps:
     def test_set_mode_web(self, mock_config_dir):
         out = server.config(action="set-pref", preference="mode", string_value="web")
         assert "mode = web" in out
+
+
+# A server in a process of its own. With "hold" it stops right before it replaces the
+# file, after it has read it, until the test lets it go on.
+SET_PREF_PROCESS = """
+import sys
+from applemusic_mcp import paths, server
+
+hold, name = sys.argv[1:]
+write = paths.Folder.write
+
+def held(folder, file, data, **more):
+    if file == "config.json" and hold == "hold":
+        print("in the middle", flush=True)
+        sys.stdin.readline()
+    return write(folder, file, data, **more)
+
+paths.Folder.write = held
+print("ready", flush=True)
+print(server.config(action="set-pref", preference=name, value=True).splitlines()[0], flush=True)
+"""
+
+
+class TestSetPrefTogether:
+    """Two changes that overlap are both saved, or the one that can't be says so."""
+
+    @pytest.fixture
+    def config_file(self, mock_config_dir):
+        file = mock_config_dir / "config.json"
+        file.write_text(
+            json.dumps(
+                {
+                    "team_id": "MADE_UP",
+                    "nested": {"list": [1, None, "è"]},
+                    "preferences": {"storefront": "it", "unknown": 7},
+                }
+            )
+        )
+        return file
+
+    @pytest.fixture
+    def audited(self, monkeypatch):
+        rows = []
+        monkeypatch.setattr(server.audit_log, "log_action", lambda *row: rows.append(row))
+        return rows
+
+    def test_two_threads(self, config_file, audited, monkeypatch):
+        before = json.loads(config_file.read_text())
+        real, middle, go_on = paths.Folder.write, threading.Event(), threading.Event()
+
+        def write(folder, name, data, **more):
+            if not middle.is_set():  # the first change only
+                middle.set()
+                assert go_on.wait(20)
+            return real(folder, name, data, **more)
+
+        monkeypatch.setattr(paths.Folder, "write", write)
+        with ThreadPoolExecutor(2) as pool:
+            try:
+                first = pool.submit(server.config, "set-pref", 0, "clean_only", True)
+                assert middle.wait(20)
+                second = pool.submit(server.config, "set-pref", 0, "auto_add", True)
+                # Without a lock the second one ends here, and the first one undoes it.
+                wait([second], 0.5)
+            finally:
+                go_on.set()
+            assert "Updated: clean_only" in first.result(20)
+            assert "Updated: auto_add" in second.result(20)
+        before["preferences"].update(clean_only=True, auto_add=True)
+        assert json.loads(config_file.read_text()) == before
+        assert [row[1]["preference"] for row in audited] == ["clean_only", "auto_add"]
+
+    def test_two_processes_and_no_file_yet(self, tmp_path):
+        home = tmp_path / "state"
+        root = Path(__file__).parents[1]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("APPLEMUSIC")}
+        env.update(HOME=str(tmp_path), APPLEMUSIC_MCP_HOME=str(home), PYTHONPATH=str(root / "src"))
+
+        def start(hold, name):
+            return subprocess.Popen(
+                [sys.executable, "-c", SET_PREF_PROCESS, hold, name],
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+
+        started = [start("hold", "clean_only")]
+        try:
+            first = started[0]
+            assert first.stdout.readline() == "ready\n"
+            assert first.stdout.readline() == "in the middle\n"
+            started.append(start("", "auto_add"))
+            second = started[1]
+            assert second.stdout.readline() == "ready\n"
+            try:
+                second.wait(1)  # without a lock it ends here, and the first one undoes it
+            except subprocess.TimeoutExpired:
+                pass
+            assert "Updated: clean_only" in first.communicate("go on\n", timeout=20)[0]
+            assert "Updated: auto_add" in second.communicate(timeout=20)[0]
+        finally:
+            for process in started:
+                process.kill()
+                process.communicate()
+        (file,) = home.rglob("config.json")
+        assert json.loads(file.read_text()) == {
+            "preferences": {"clean_only": True, "auto_add": True}
+        }
+
+    def test_all_at_once_in_a_folder_that_does_not_exist_yet(self, tmp_path, monkeypatch):
+        from applemusic_mcp import auth
+
+        folder = tmp_path / "new" / "config"
+        monkeypatch.setattr(auth, "DEFAULT_CONFIG_DIR", folder)
+        together = threading.Barrier(5)
+
+        def change(preference, value=None, string_value=""):
+            together.wait(20)
+            return server.config("set-pref", 0, preference, value, string_value)
+
+        with ThreadPoolExecutor(5) as pool:
+            answers = [
+                pool.submit(change, "fetch_explicit", True),
+                pool.submit(change, "clean_only", True),
+                pool.submit(change, "auto_add", True),
+                pool.submit(change, "storefront", None, "gb"),
+                pool.submit(change, "mode", None, "native"),
+            ]
+            for answer in answers:
+                assert "Updated: " in answer.result(20)
+        assert auth.get_user_preferences() == {
+            "fetch_explicit": True,
+            "clean_only": True,
+            "auto_add": True,
+            "storefront": "gb",
+            "mode": "native",
+        }
+        # The mark of the folder, which its creation leaves, and nothing for the lock.
+        assert set(os.listdir(folder)) == {paths.MARKER_NAME, "config.json"}
+
+    def test_reads_the_disk_and_not_an_old_copy(self, config_file, audited, monkeypatch):
+        from applemusic_mcp import auth
+
+        monkeypatch.setattr(auth, "_config_cache", None)
+        auth.load_config()
+        info = config_file.stat()
+        changed = json.loads(config_file.read_text())
+        changed["preferences"].update(storefront="fr", clean_only=True)
+        config_file.write_text(json.dumps(changed))
+        os.utime(config_file, ns=(info.st_atime_ns, info.st_mtime_ns))
+        assert auth.load_config()["preferences"]["storefront"] == "it", "the copy is old"
+
+        out = server.config(action="set-pref", preference="storefront", string_value="gb")
+        assert "Updated: storefront = gb" in out
+        changed["preferences"]["storefront"] = "gb"
+        assert json.loads(config_file.read_text()) == changed
+        assert audited[0][1]["old_value"] == "fr"
+
+    @pytest.mark.parametrize("problem", ["busy", "no locks", "no fcntl", "full disk", "not JSON"])
+    def test_a_failure_is_an_error_and_changes_nothing(
+        self, config_file, audited, monkeypatch, problem
+    ):
+        from applemusic_mcp import auth
+
+        def fail(*args, **kwargs):
+            raise OSError(28 if problem == "full disk" else 45, "made-up failure")
+
+        held = os.open(config_file.parent, os.O_RDONLY)
+        expected = "The preferences were not changed."
+        try:
+            if problem == "busy":
+                auth.fcntl.flock(held, auth.fcntl.LOCK_EX)
+                monkeypatch.setattr(auth, "PREFERENCES_WAIT", 0.05)
+                expected = "Another change of the preferences is in progress."
+            elif problem == "no locks":
+                monkeypatch.setattr(auth.fcntl, "flock", fail)
+            elif problem == "no fcntl":
+                monkeypatch.setattr(auth, "fcntl", None)
+            elif problem == "full disk":
+                monkeypatch.setattr(paths.os, "replace", fail)
+                expected = "made-up failure"
+            else:
+                config_file.write_text("{")
+                expected = "Expecting property name"
+            before = config_file.read_bytes()
+            out = server.config(action="set-pref", preference="clean_only", value=True)
+        finally:
+            os.close(held)
+        assert out.startswith("Error: ") and expected in out and "Updated" not in out
+        assert config_file.read_bytes() == before and audited == []
+        assert os.listdir(config_file.parent) == ["config.json"]
+
+    def test_works_again_after_a_failed_write(self, config_file, audited, monkeypatch):
+        """A failure gives the lock back, and leaves nothing unsaved in memory."""
+        from applemusic_mcp import auth
+
+        monkeypatch.setattr(auth, "PREFERENCES_WAIT", 0.05)
+        with monkeypatch.context() as broken:
+            broken.setattr(paths.os, "replace", MagicMock(side_effect=OSError(28, "full")))
+            out = server.config(action="set-pref", preference="clean_only", value=True)
+            assert out.startswith("Error: ")
+        assert auth.get_user_preferences()["clean_only"] is False
+        out = server.config(action="set-pref", preference="auto_add", value=True)
+        assert "Updated: auto_add = True" in out
 
 
 # ---------------------------------------------------------------------------
@@ -1190,9 +1401,11 @@ class TestConfigLevel:
         self, monkeypatch, production_level, mock_config_dir, level, mode, needs
     ):
         production_level(level)
-        from applemusic_mcp import auth
-
-        monkeypatch.setattr(auth, "load_config", lambda: pytest.fail("preference was written"))
+        # Every way to save goes through these two, whichever function calls them.
+        for step in ("open_folder", "write"):
+            monkeypatch.setattr(
+                paths.Folder, step, lambda *a, **k: pytest.fail("preference was written")
+            )
         out = server.config(action="set-pref", preference="mode", string_value=mode)
         assert needs in out
 

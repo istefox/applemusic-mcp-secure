@@ -10698,23 +10698,9 @@ def config(
                     return f"Error: '{preference}' requires 'value' parameter (true or false)"
                 pref_value = value
 
-            # Load current config. Deep-copy so we never mutate the shared cached
-            # dict (load_config returns the cached object) — a failed write must
-            # not poison the in-memory cache with unsaved state.
-            import copy
+            from .auth import set_preference
 
-            from .auth import load_config, get_config_dir as get_auth_config_dir
-
-            config = copy.deepcopy(load_config())
-
-            # Update preferences
-            if "preferences" not in config:
-                config["preferences"] = {}
-            old_value = config.get("preferences", {}).get(preference)
-            config["preferences"][preference] = pref_value
-
-            # Replaced in one step, so a concurrent reader never sees half a file.
-            paths.Folder(get_auth_config_dir()).write("config.json", json.dumps(config, indent=2))
+            old_value = set_preference(preference, pref_value)
 
             audit_log.log_action(
                 "set_preference",
