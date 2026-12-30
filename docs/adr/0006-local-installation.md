@@ -39,7 +39,7 @@ uv, CPython and the packages are pinned for macOS 27 on Apple silicon. uv runs w
 
 ## Signature and update (REQ-06, REQ-07)
 
-The private Python gets an ad hoc signature with the identifier `io.github.istefox.applemusic-mcp-secure.python` before anything uses it. `signing` in `local-install.json` says whether the Hardened Runtime is on. It is on: native imports, launch, keychain and update all worked with it in a clean macOS 27.3 arm64 VM, without entitlements. No real Apple Event was sent in that check: the server starts `/usr/bin/osascript` for those, and the tests replace it. If controlling Music fails only with the Hardened Runtime on, `signing` goes back to `adhoc`; no entitlement is added. A new Python has to pass the same checks before its pin changes.
+The private Python gets an ad hoc signature with the identifier `io.github.istefox.applemusic-mcp-secure.python` before anything uses it. `signing` in `local-install.json` selects the mode, and this release uses `adhoc`: a local signature without the Hardened Runtime and without entitlements. It gives the Python this project's identity and lets `verify` check that the signed executable is intact. It doesn't protect against code that already runs as the same user, including through the environment variables in [ADR 0001, section 9](0001-credential-storage-and-access-routes.md#9-threat-model). No entitlement is added. The mode has to be decided again before any credential is stored. A new Python has to pass checks of native imports, launch, keychain and update before its pin changes.
 
 Each version is built in a folder of its own, and one small file says which is active. A running server holds a lock that keeps an update out.
 
