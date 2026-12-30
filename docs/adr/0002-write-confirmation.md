@@ -2,6 +2,7 @@
 
 - **Status:** Accepted on 2026-12-27, after the security review and the written approval of the maintainer
 - **Amendment:** On 2026-12-28 the maintainer approved a change to implementation order only. All security decisions, acceptance criteria and stop conditions remain in force.
+- **Clarification:** On 2026-12-30 the engine contract was completed. Added: the result `not_attempted`, the effects of a cancellation up to and after the first write, a time limit for every real write, the refusal of a new name that is not in its cleaned form, a count of the pause that stops at three, and a limit of 1,024 bytes for its record. The approved times, pauses and length limits are the same.
 - **Date:** 2026-12-26
 - **Backlog item:** AM-005A. Implemented by AM-005B (confirmation engine) and AM-005C (first two operations).
 - **Scope:** how a person approves a change before this server makes it. No code changes in this document.
@@ -152,7 +153,7 @@ It exists only in write mode. It accepts two parameters, `action` and `operation
 |---|---|
 | `request_approval` | Asks the server to show the window for a prepared operation. It approves nothing |
 | `status` | Returns the state and, at the end, the report. It waits up to 30 seconds for a change |
-| `cancel` | Withdraws the operation: closes the window, or stops before the next track. It can only reduce the effects |
+| `cancel` | Withdraws the operation, also after `request_approval` has answered: closes the window, or stops before the next track. It can only reduce the effects. See [Cancellation](#cancellation) |
 
 The operation ID is a random value of 128 bits (`secrets.token_urlsafe(16)`). It identifies an operation and grants nothing: whoever has it can only ask for the window. **Each operation gets at most one window, ever.** After that window closes the operation is over, whatever the answer was. A new attempt starts from a new preview.
 
@@ -164,11 +165,11 @@ The operation ID is a random value of 128 bits (`secrets.token_urlsafe(16)`). It
 | `awaiting_user` | No | The window is open |
 | `executing` | No | Approved and checked again, writing |
 | `executed` | Yes | Every track is confirmed as added, or the playlist exists |
-| `partial` | Yes | Approved. Some tracks were added, or the result of some is unknown |
+| `partial` | Yes | Approved. Some tracks were added, or the result of some is unknown. The others failed or were not attempted |
 | `failed` | Yes | Approved. Nothing was written |
 | `rejected` | Yes | `Cancel`, `Return`, `Esc` or `Cmd+Period` |
 | `expired` | Yes | No answer in time, answer too late, or preview too old |
-| `cancelled` | Yes | Withdrawn by the client, by `cancel` or by the shutdown of the server before the approval |
+| `cancelled` | Yes | Withdrawn by the client, by `cancel` or by the shutdown of the server, before the first write |
 | `refused` | Yes | The server could not ask or could not accept the answer. A reason code says why |
 
 Operations live only in memory. Finished ones can be read with `status` for one hour, 20 at most. After a restart every ID is unknown, so it is refused.
@@ -301,6 +302,8 @@ The code holds the two lists of look-alikes as fixed data, with the Unicode vers
 
 For a **new** playlist the cleaned name and description are also the ones written, so what is shown is what is created. If they are empty or over the limit, the operation is refused at preparation and not shortened. An empty description is accepted.
 
+The engine applies rules 1 to 7 to both texts at preparation, and refuses the operation if one of them changes. It does not correct them: the caller passes them through the same function, `clean_text`, and sees the result in the preview. The names of playlists and tracks that already exist are not refused, because they are written by ID and only cleaned for the window.
+
 ### Length limits
 
 | Text | Characters |
@@ -363,10 +366,41 @@ Every row ends without writing. "Stays prepared" means that no window was shown 
 
 Once an approved write has started, a problem no longer means "nothing changed", and the report must say so:
 
-- A track that fails does not stop the others. The report gives the result of each track: added, already present, not found, failed or unknown. The final state is `partial`, or `failed` if nothing was written.
-- If the client cancels while the call is still open, the server stops before the next track. If the call has already answered, the approved operation continues to the end.
+- A track that fails does not stop the others. The report gives the result of each track, from the table below. The final state is `partial`, or `failed` if nothing was written.
+- A cancellation stops the write before the next track. See [Cancellation](#cancellation).
 - At shutdown the server finishes the current track, for at most 5 seconds, and stops.
 - If the server is killed, the audit log holds an approval with no result. The answer for an unknown ID therefore says to check the playlist before trying again.
+
+| Result | Meaning |
+|---|---|
+| `added` | Confirmed as added. For a new playlist: `created` |
+| `already_present` | It was in the playlist already. Nothing was written for it |
+| `not_found` | Its ID gives no track. Nothing was written for it |
+| `failed` | The write was tried and is known to have changed nothing |
+| `unknown` | The write was started and its result is not known. It may have happened, so it is never called a failure and never repeated |
+| `not_attempted` | The write was never started, because of a cancellation, the shutdown or the limit of the whole execution. It is neither a failure nor unknown: nothing was written for this track |
+
+### Cancellation
+
+Three events look alike and have different effects:
+
+| Event | Effect |
+|---|---|
+| `operation(action="cancel")` | Withdraws the operation at any moment, whether a call is open or has already answered |
+| The client cancels a `request_approval` call that is still open | The same. The integration turns it into `cancel` |
+| The call has answered, for example with "waiting", and the client asks nothing more | Nothing is withdrawn. The operation goes on to its end, or to one of its limits. If the server stops as well, the rule for the shutdown applies |
+
+Withdrawn before the first write, the operation ends as `cancelled` and nothing is written. Withdrawn later, the current track is finished, the next ones are `not_attempted`, and the final state follows from the actual results, even when no further track remained. Nothing that was written is taken back.
+
+### Time limit of the writes
+
+The engine checks its limits between two tracks. It cannot interrupt a write, and the lock stays taken until that write returns. Every real write adapter must therefore:
+
+- give each write a finite time limit of its own, shorter than the limit of the whole execution, that covers everything it waits for: a program, a connection, an answer;
+- when that limit passes, end the program or the connection that it started before it returns to the engine, so that it starts nothing more once the lock is free;
+- then report the result as unknown, by raising or with `unknown`, unless it knows for certain that nothing was written. It never tries again by itself.
+
+AM-005C sets the values and tests them with a program and a connection that do not answer.
 
 ## Requests at the same time and repeated requests
 
@@ -375,10 +409,10 @@ Once an approved write has started, a problem no longer means "nothing changed",
 - There is no queue. A queue would open a second window right after the first click.
 - At most 5 prepared operations at a time. A sixth is refused until one ends, expires or is cancelled.
 - Any window that closes without an approval starts a pause of 60 seconds. This includes windows closed by the client or by the assistant, so opening and closing them does not avoid the pause.
-- From the third such window in a row the pause is 10 minutes. An approval resets the count. In the worst case an insistent assistant gets three windows, then at most one every 10 minutes.
+- From the third such window in a row the pause is 10 minutes. An approval resets the count. The count stops at three, because a higher one would change nothing. In the worst case an insistent assistant gets three windows, then at most one every 10 minutes.
 - The pause belongs to the Mac user and not to one server process, so a restart of the server or a second client does not reset it. It cannot be changed by a tool, a preference or an environment variable.
 - The pause record holds the number of windows closed in a row and the end of the pause on `CLOCK_MONOTONIC`. It is read and written only while holding the lock. It is written before the window opens, as if nobody had approved, with an end that covers the window and the pause, and it is corrected when the window closes. A server that is killed therefore leaves the pause behind it.
-- A record that cannot be understood counts as the longest pause and is written again. A record is ignored if its end passed more than an hour ago, or if its end is further away than a window and a pause can last, which means that the Mac was restarted.
+- A record with a higher count is read as three. A record that cannot be understood, or longer than 1,024 bytes, counts as the longest pause and is written again. A record is ignored if its end passed more than an hour ago, or if its end is further away than a window and a pause can last, which means that the Mac was restarted.
 - `request_approval` repeated for the same operation joins the wait or returns the state. It never opens a second window and never writes twice.
 - There is no "do not ask again" option.
 
@@ -467,11 +501,11 @@ Checks 9, 14 and 15 and the native dialog tests require direct observation on re
 
 ## Constraints for AM-005B
 
-- **Modules.** Proposed: `confirmation.py` for the engine (record, states, times, pauses, lock) and `confirm_dialog.py` for the window (text, cleaning, script, process). `server.py` only gets the wiring.
+- **Modules.** Proposed: `confirmation.py` for the engine (record, states, times, pauses, lock) and `confirm_dialog.py` for the window (text, script, process). Rules 1 to 7 for names are in `confirmation.py`, because the engine enforces them. `server.py` only gets the wiring.
 - **Channel interface.** The engine receives the channel, the clock, the session check, the check of the hosting app and the folder of the lock as Python objects. Tests pass their own. Nothing outside the code can replace them. The test suite must fail if a test starts the real window process.
 - **Runner.** `run_applescript` is not suitable for the window: it stops at 30 seconds and takes a whole script instead of arguments. The window needs its own runner.
 - **Tool wrapper.** `_tool` registers a synchronous function, so an asynchronous tool needs its own branch, chosen with `inspect.iscoroutinefunction(fn)`, with the same handling of `CapabilityDenied`.
-- **Waiting.** `await anyio.to_thread.run_sync(wait, abandon_on_cancel=True)`. On cancellation, cancel the operation in the engine and raise again. Nothing blocks the event loop.
+- **Waiting.** `await anyio.to_thread.run_sync(wait, abandon_on_cancel=True)`. On cancellation of the open call, call `cancel` in the engine and raise again. Do nothing when a call has already answered. Nothing blocks the event loop.
 - **Worker.** One daemon thread runs window, second check and write as one job. Not `ThreadPoolExecutor`: Python waits for its threads before it runs the `atexit` handlers, so the window would hold the shutdown. An `atexit` handler closes the window, then waits at most 5 seconds for the current track.
 - **Loop.** While the window is open the worker checks at least once a second: answer, deadline, cancellation, session, hosting app.
 - **Session.** The engine has its own check, `session_ok()`. It is true only if all of these hold: `CGSessionCopyCurrentDictionary()` returns a dictionary; `kCGSSessionOnConsoleKey` is present and true; `kCGSSessionUserIDKey` is present and equal to `os.getuid()`; `CGSSessionScreenIsLocked` is absent or false. An exception or any other value is a refusal. The existing `is_screen_locked()` serves other features and is not used here. The lock key is not in the public header [S5], so checks 8 and 9 must see it change, and are repeated for each major version of macOS.

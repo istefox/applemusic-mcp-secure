@@ -14,11 +14,13 @@ The rules that everything here serves:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
 import secrets
 import threading
+import unicodedata
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -51,7 +53,8 @@ MAX_REPORTS: Final = 20
 MAX_TRACKS: Final = 25
 MAX_NAME: Final = 80
 MAX_DESCRIPTION: Final = 200
-LONG_PAUSE_FROM: Final = 3  # windows in a row without an approval
+LONG_PAUSE_FROM: Final = 3  # windows in a row without an approval; the count stops here
+MAX_PAUSE_RECORD: Final = 1024  # bytes; a real one has fewer than 100
 
 LOCK_FILE: Final = "confirm.lock"
 PAUSE_FILE: Final = "pause.json"
@@ -61,6 +64,90 @@ UNKNOWN_ID: Final = (
     "Unknown or finished operation. This call changed nothing. "
     "Check the playlist before preparing it again."
 )
+
+
+# ------------------------------------------------------------------- clean text
+
+# The rules are in the ADR, section "Names are data". The look-alikes come from the
+# Unicode 18.0 list of confusable characters, with the additions that the ADR names.
+_JOINERS: Final = frozenset("\u200c\u200d")
+# Letters and symbols that are drawn blank.
+_BLANK: Final = frozenset("\u115f\u1160\u2800\u3164\uffa0\U00013441\U00013442\U0001d159")
+# Marks that are normally not drawn, without the two that choose how an emoji looks.
+_UNDRAWN: Final = frozenset(
+    "\u034f\u17b4\u17b5\u180b\u180c\u180d\u180f"
+    + "".join(map(chr, range(0xFE00, 0xFE0E)))
+    + "".join(map(chr, range(0xE0100, 0xE01F0)))
+)
+_APOSTROPHES: Final = frozenset(
+    "'`\u00b4\u02b9\u02bb\u02bc\u02bd\u02be\u02bf\u02c8\u02ca\u02cb\u02f4\u0384\u0559\u055a"
+    "\u055b\u055d\u05f3\u07f4\u07f5\u1fbd\u1fbf\u1ffe\u2018\u2019\u201b\u2032\u2035\u275b"
+    "\u275c\u2cff\uff07\uff40\U0001e94b"
+)
+_QUOTES: Final = frozenset(
+    '"\u00ab\u00bb\u02ba\u02dd\u02ee\u02f5\u02f6\u05f4\u1cd3\u1fcd\u1fce\u1fdd\u1fde\u201c'
+    "\u201d\u201e\u201f\u2033\u2034\u2036\u2037\u2057\u275d\u275e\u2760\u2e42\u3003\u301d"
+    "\u301e\u301f\uff02\U0001f676\U0001f677\U0001f678"
+)
+_MAX_MARKS: Final = 3
+_CLEAN_PASSES: Final = 5
+
+
+def _joinable(char: str) -> bool:
+    """Whether a joiner may stand next to this character."""
+    return unicodedata.category(char)[0] in "LMS" and not (char in _APOSTROPHES or char in _QUOTES)
+
+
+def _clean_once(text: str) -> str:
+    """Apply rules 1 to 6 of the ADR one time."""
+    chars: list[str] = []
+    for char in text:
+        kind = unicodedata.category(char)
+        if kind[0] == "Z" or kind in ("Cc", "Cs", "Co", "Cn") or char in _BLANK:
+            chars.append(" ")
+        elif char in _JOINERS or (kind != "Cf" and char not in _UNDRAWN):
+            chars.append(char)
+    joined = [
+        char
+        for place, char in enumerate(chars)
+        if char not in _JOINERS
+        or (0 < place < len(chars) - 1 and all(map(_joinable, chars[place - 1 : place + 2 : 2])))
+    ]
+    kept: list[str] = []
+    marks = _MAX_MARKS  # none at the start
+    for char in unicodedata.normalize("NFC", "".join(joined)):
+        if unicodedata.category(char)[0] == "M":
+            if marks >= _MAX_MARKS:
+                continue
+            marks += 1
+        elif char not in _JOINERS:  # a joiner does not restart the count
+            bare = char == " " or char in _APOSTROPHES or char in _QUOTES
+            marks = _MAX_MARKS if bare else 0
+        if char in _QUOTES:
+            char = "'"
+        if char in _APOSTROPHES and kept and kept[-1] in _APOSTROPHES:
+            kept[-1] = "'"
+        else:
+            kept.append(char)
+    return " ".join("".join(kept).split())
+
+
+def clean_text(text: str) -> str:
+    """Give a name or a description the only form that the engine accepts.
+
+    Args:
+        text: Any text, also one that is not valid Unicode.
+
+    Returns:
+        The text after rules 1 to 7 of the ADR. It is empty if nothing visible is left,
+        or if it still changes after five passes. It is never shortened.
+    """
+    for _ in range(_CLEAN_PASSES):
+        cleaned = _clean_once(text)
+        if cleaned == text:
+            return text
+        text = cleaned
+    return ""
 
 
 # ------------------------------------------------------------------ the record
@@ -112,7 +199,8 @@ class CreatePlaylist:
     """Create an empty playlist.
 
     Attributes:
-        name: The name that is shown and written. Already cleaned by the caller.
+        name: The name that is shown and written. The caller passes it through
+            ``clean_text`` first: any other form is refused, not corrected.
         description: The same for the description. It may be empty.
         same_name: How many playlists have this name now.
         route: Where the write goes.
@@ -223,6 +311,9 @@ def _freeze(operation: object) -> Operation:
         # What is shown is what gets written, so these two are never shortened.
         if len(name) > MAX_NAME or len(description) > MAX_DESCRIPTION:
             raise NotPrepared("too_long")
+        # Not corrected here: the caller would not know that the text is another one.
+        if clean_text(name) != name or clean_text(description) != description:
+            raise NotPrepared("invalid")
         return CreatePlaylist(name, description, operation.same_name, operation.route)
     if not isinstance(operation, AddTracks) or not isinstance(operation.playlist, Playlist):
         raise NotPrepared("invalid")
@@ -291,7 +382,7 @@ class Answer:
 
 
 class Outcome(str, Enum):
-    """What happened to one item."""
+    """What happened to one item. ``NOT_ATTEMPTED``: its write was never started."""
 
     ADDED = "added"
     CREATED = "created"
@@ -356,7 +447,12 @@ class Library(Protocol):
 
 
 class Writer(Protocol):
-    """Makes one change, one time. Raising means that the result is unknown."""
+    """Makes one change, one time. Raising means that the result is unknown.
+
+    The engine can't interrupt a call, and holds the lock of this Mac user until it
+    returns. So a real writer has to give every call a time limit. When the limit
+    passes it ends the program or the connection that it started, and raises.
+    """
 
     def create(self, operation: CreatePlaylist) -> Outcome:
         """Create the playlist."""
@@ -663,6 +759,9 @@ class Engine:
     def cancel(self, operation_id: str) -> Status:
         """Withdraw an operation. It can only reduce what is done.
 
+        It works at any moment, also after ``request_approval`` has returned. A client
+        that only stops waiting or asking withdraws nothing: the operation goes on.
+
         Args:
             operation_id: The ID from ``prepare``.
 
@@ -728,6 +827,9 @@ class Engine:
     def _claim(self, job: _Job) -> None:
         """Take the lock of this Mac user and start the work.
 
+        The lock belongs to the thread as soon as that runs, and only the thread frees
+        it. If it doesn't run, the lock is freed and a claimed operation ends here.
+
         Raises:
             _NotNow: Another window or write is at work, or there is a pause.
             _Stop: Nobody could answer safely, the private files can't be used, or no
@@ -737,17 +839,25 @@ class Engine:
             raise _refused("unsupported")
         self._check_mac()  # before the lock: a locked Mac is not "busy" or "paused"
         lock = self._take_lock()
+        thread: Optional[threading.Thread] = None
         try:
             closed = self._windows_in_a_row()
             job.claimed = True
             # A daemon, so that an open window never holds up the end of the process.
-            threading.Thread(
+            thread = threading.Thread(
                 target=self._run, args=(job, lock, closed), name="confirmation", daemon=True
-            ).start()
+            )
+            thread.start()
         except BaseException as exc:
+            if thread is not None and thread.ident is not None:
+                raise  # an interruption of this call only: the thread has the lock
             os.close(lock)
             if isinstance(exc, RuntimeError):  # no thread left
                 raise _refused("window_error") from None
+            if job.claimed:
+                # A thread that was about to run waits for ``_news``, which is held
+                # here. Then it finds the operation ended, and leaves the lock alone.
+                self._end(job, job.report(State.REFUSED, "window_error"))
             raise
 
     # ---- the lock and the pause, shared with the other engines of this user
@@ -797,6 +907,8 @@ class Engine:
         except OSError:
             raise _refused("storage") from None
         try:
+            if len(raw) > MAX_PAUSE_RECORD:  # before parsing: a long number takes long
+                raise ValueError
             record = json.loads(raw)
             closed, until = record["closed"], record["until"]
             if type(closed) is not int or closed < 0 or type(until) not in (int, float):
@@ -822,6 +934,9 @@ class Engine:
     # ---- the work of one operation, in its own thread
 
     def _run(self, job: _Job, lock: int, closed: int) -> None:
+        with self._news:
+            if job.final is not None:
+                return  # the caller gave this thread up, and freed the lock
         state, reason = State.REFUSED, "window_error"  # if something unforeseen happens
         try:
             self._before_window(job)
@@ -840,10 +955,12 @@ class Engine:
             if job.approved:
                 try:
                     self._audit.finished(job.id, job.record, status)
-                except Exception:  # noqa: BLE001 - the effects stay, the caller is told
+                # Also what ends a thread, or the lock would stay taken.
+                except BaseException:  # noqa: BLE001 - the effects stay, the caller is told
                     status = replace(status, audit_failed=True)
             # First the lock: who sees the end can ask for the next window at once.
-            os.close(lock)
+            with contextlib.suppress(OSError):
+                os.close(lock)
             with self._news:
                 self._end(job, status)
 
@@ -878,7 +995,8 @@ class Engine:
         Raises:
             _Stop: Anything but a valid approval.
         """
-        closed += 1
+        # More would change nothing, and a number without a limit can't be written.
+        closed = min(closed + 1, LONG_PAUSE_FROM)
         started = self._clock.now()
         # As if nobody approved: a server that is killed now leaves the pause behind.
         self._save_pause(closed, started + WINDOW_DEADLINE + _pause_after(closed))
