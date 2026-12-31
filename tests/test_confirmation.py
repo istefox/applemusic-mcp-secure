@@ -17,19 +17,21 @@ import sys
 import threading
 import unicodedata
 from collections.abc import Callable, Iterator
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError, dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional, Union
 
 import pytest
 
-from applemusic_mcp import confirmation
+from applemusic_mcp import audit_log, confirmation, server
 from applemusic_mcp.confirmation import (
     AddTracks,
     Answer,
     CreatePlaylist,
     Engine,
     Host,
+    HostState,
     NotPrepared,
     Operation,
     Outcome,
@@ -45,6 +47,9 @@ from applemusic_mcp.confirmation import (
 pytestmark = pytest.mark.skipif(confirmation.fcntl is None, reason="the lock needs fcntl")
 
 APPROVED = Answer(0, "approved\n")
+USABLE = Session(True, os.getuid(), None, True, False)
+ABSENT = Host(False, False)
+PRESENT = Host(True, True)
 PRIVATE = "private detail"  # in every error of a double, and never in a text
 _LONG = 20.0  # real seconds before a test that hangs fails
 
@@ -77,9 +82,11 @@ class World:
         self.written: list[tuple[Operation, Optional[Track]]] = []
         self.finished_as: list[Status] = []
         self.shown: list[Operation] = []
+        self.shown_states: list[HostState] = []
+        self.logged_states: list[HostState] = []
         # What the Mac and the library say. An exception is raised instead of returned.
-        self.sessions: Any = Session(True, os.getuid(), None)
-        self.hosts: Any = Host(False, False)
+        self.sessions: Any = USABLE
+        self.hosts: Any = ABSENT
         self.is_available: Any = True
         self.is_fitting: Any = True
         self.playlists: Any = Playlist("P1", "Road", ("OLD1", "OLD2"))
@@ -112,9 +119,10 @@ class World:
     def fits(self, operation: Operation) -> bool:
         return self._give(self.is_fitting)
 
-    def open(self, operation: Operation) -> World:
+    def open(self, operation: Operation, host: HostState) -> World:
         self.opened_at = self.clock.now()
         self.shown.append(operation)
+        self.shown_states.append(host)
         self._event("open")
         return self
 
@@ -161,7 +169,8 @@ class World:
     def check(self) -> None:
         self._event("check log")
 
-    def approved(self, operation_id: str, operation: Operation) -> None:
+    def approved(self, operation_id: str, operation: Operation, host: HostState) -> None:
+        self.logged_states.append(host)
         self._event("log approval")
 
     def finished(self, operation_id: str, operation: Operation, status: Status) -> None:
@@ -719,22 +728,30 @@ def test_a_new_preview_works_after_the_pause(world: World) -> None:
 # ------------------------------------------ AC3: the Mac and the playlist, once more
 
 BAD_SESSIONS = [
-    Session(False, os.getuid(), None),
-    Session(None, os.getuid(), None),
-    Session(1, os.getuid(), None),  # type: ignore[arg-type]
-    Session(True, None, None),
-    Session(True, os.getuid() + 1, None),
-    Session(True, os.getuid(), True),
-    Session(True, os.getuid(), 0),  # type: ignore[arg-type]
+    replace(USABLE, on_console=False),
+    replace(USABLE, on_console=None),
+    replace(USABLE, on_console=1),  # type: ignore[arg-type]
+    replace(USABLE, user_id=None),
+    replace(USABLE, user_id=os.getuid() + 1),
+    replace(USABLE, locked=True),
+    replace(USABLE, locked=0),  # type: ignore[arg-type]
+    replace(USABLE, graphic_access=False),
+    replace(USABLE, graphic_access=None),
+    replace(USABLE, graphic_access=1),  # type: ignore[arg-type]
+    replace(USABLE, remote=True),
+    replace(USABLE, remote=None),
+    replace(USABLE, remote=0),  # type: ignore[arg-type]
+    SimpleNamespace(on_console=True, user_id=os.getuid(), locked=None),  # the rest is missing
     None,
     OSError(PRIVATE),
 ]
 BAD_HOSTS = [
-    Host(True, False),
-    Host(False, True),
+    Host(None, None),
     Host(None, False),
     Host(False, None),
     Host(0, False),  # type: ignore[arg-type]
+    Host(1, False),  # type: ignore[arg-type]
+    SimpleNamespace(controls_interface=True),  # the other one is missing
     None,
     OSError(PRIVATE),
 ]
@@ -744,12 +761,16 @@ BAD_MACS = [("sessions", each, "session") for each in BAD_SESSIONS] + [
 
 
 def test_a_mac_that_says_it_is_not_locked_is_usable(world: World) -> None:
-    world.sessions = Session(True, os.getuid(), False)
+    world.sessions = replace(USABLE, locked=False)
     assert run(world).state is State.EXECUTED
 
 
+@pytest.mark.parametrize("host", [ABSENT, PRESENT], ids=["absent", "present"])
 @pytest.mark.parametrize("what, value, reason", BAD_MACS)
-def test_an_uncertain_mac_gets_no_window(world: World, what: str, value: Any, reason: str) -> None:
+def test_an_uncertain_mac_gets_no_window(
+    world: World, what: str, value: Any, reason: str, host: Host
+) -> None:
+    world.hosts = host
     setattr(world, what, value)
     status = run(world)
     assert_nothing_written(world, status, State.REFUSED, reason)
@@ -757,11 +778,14 @@ def test_an_uncertain_mac_gets_no_window(world: World, what: str, value: Any, re
     assert "permission" not in status.text
 
 
+@pytest.mark.parametrize("host", [ABSENT, PRESENT], ids=["absent", "present"])
 @pytest.mark.parametrize("moment", ["compare", "poll", "answer"])
 @pytest.mark.parametrize("what, value, reason", BAD_MACS)
 def test_a_mac_that_changes_later_refuses(
-    world: World, what: str, value: Any, reason: str, moment: str
+    world: World, what: str, value: Any, reason: str, moment: str, host: Host
 ) -> None:
+    world.hosts = host
+
     def change() -> None:
         if moment != "answer" or world.clock.now() - world.opened_at >= world.after:
             setattr(world, what, value)
@@ -771,6 +795,157 @@ def test_a_mac_that_changes_later_refuses(
     assert world.count("open") == world.count("close") == (moment != "compare")
     if moment == "poll":  # within a second, and not at the deadline
         assert world.clock.now() - world.opened_at <= 1
+
+
+# ------------------------------------------------- the app that hosts the server
+
+
+@pytest.mark.parametrize("operation", [add(1), CREATE], ids=["add", "create"])
+@pytest.mark.parametrize(
+    "host, state",
+    [
+        (Host(False, False), "absent"),
+        (Host(True, False), "present"),
+        (Host(False, True), "present"),
+        (Host(True, True), "present"),
+        (Host(True, None), "present"),
+        (Host(None, True), "present"),
+        (Host(False, None), None),
+        (Host(None, False), None),
+        (Host(None, None), None),
+    ],
+)
+def test_the_state_from_each_pair_of_permissions(
+    world: World, operation: Operation, host: Host, state: Optional[str]
+) -> None:
+    world.hosts = host
+    status = run(world, operation)
+    if state is None:
+        assert_nothing_written(world, status, State.REFUSED, "host")
+        assert world.events == [] and not world.folder.exists()
+    else:
+        assert status.state is State.EXECUTED and len(world.written) == 1
+        assert world.shown_states == world.logged_states == [HostState(state)]
+
+
+@dataclass(frozen=True)
+class DeletePlaylist:
+    """An operation that nobody allowed."""
+
+    playlist: Playlist
+
+
+class AddWithoutAsking(AddTracks):
+    """Another operation that passes for a known one."""
+
+
+OTHER_OPERATIONS = [
+    DeletePlaylist(Playlist("P1", "Road", ("OLD1", "OLD2"))),
+    AddWithoutAsking(add().playlist, add().tracks, Route.MUSIC_APP),
+]
+
+
+@pytest.mark.parametrize("host", [ABSENT, PRESENT], ids=["absent", "present"])
+@pytest.mark.parametrize("record", OTHER_OPERATIONS, ids=["another type", "a subclass"])
+def test_only_two_operations_are_allowed(world: World, record: Any, host: Host) -> None:
+    """``prepare`` would stop these types first, so the check gets them directly."""
+    world.hosts = host
+    engine = world.engine()
+    with pytest.raises(confirmation._Stop) as caught:
+        engine._check_mac(record)
+    assert (caught.value.state, caught.value.reason) == (State.REFUSED, "host")
+
+    # The same check is in the way of a request, should ``prepare`` ever let one through.
+    key = engine.prepare(add()).operation_id
+    engine._jobs[key].record = record
+    assert_nothing_written(world, finish(engine, key), State.REFUSED, "host")
+    assert world.events == [] and world.shown == [] and not world.folder.exists()
+
+    # Not because of the Mac: with the same one, a known operation goes through.
+    assert run(world, engine=engine).state is State.EXECUTED
+
+
+@pytest.mark.parametrize("moment", ["poll", "answer"])
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        (ABSENT, PRESENT),
+        (ABSENT, Host(False, True)),
+        (ABSENT, Host(None, False)),
+        (PRESENT, ABSENT),
+        (PRESENT, Host(None, None)),
+        (Host(True, False), Host(None, False)),
+    ],
+)
+def test_a_state_that_changes_closes_the_window(
+    world: World, before: Host, after: Host, moment: str
+) -> None:
+    """Also when the permission is taken away."""
+    world.hosts = before
+
+    def change() -> None:
+        if moment == "poll" or world.clock.now() - world.opened_at >= world.after:
+            world.hosts = after
+
+    world.hooks["poll"] = change
+    assert_nothing_written(world, run(world), State.REFUSED, "host")
+    assert world.count("open") == world.count("close") == 1
+    assert world.logged_states == []
+    if moment == "poll":
+        assert world.clock.now() - world.opened_at <= 1
+
+
+def test_the_state_counts_and_not_which_permission_gives_it(world: World) -> None:
+    world.hosts = Host(True, False)
+    world.hooks["open"] = lambda: setattr(world, "hosts", Host(False, True))
+    assert run(world).state is State.EXECUTED
+
+
+@pytest.mark.parametrize("before, after", [(ABSENT, PRESENT), (PRESENT, ABSENT)])
+def test_the_window_gets_the_last_state_before_it(world: World, before: Host, after: Host) -> None:
+    world.hosts = before
+    world.hooks["compare"] = lambda: setattr(world, "hosts", after)
+    assert run(world).state is State.EXECUTED
+    expected = HostState.PRESENT if after is PRESENT else HostState.ABSENT
+    assert world.shown_states == world.logged_states == [expected]
+
+
+def test_the_log_gets_the_state_at_the_answer(world: World) -> None:
+    world.hooks["close"] = lambda: setattr(world, "hosts", PRESENT)
+    assert run(world).state is State.EXECUTED
+    assert world.logged_states == [HostState.ABSENT]
+
+
+@pytest.mark.parametrize("names", ["", "1"])
+def test_the_state_is_in_the_file_and_in_no_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: str
+) -> None:
+    """Window, log and file have the same state, and a client can't tell the two apart."""
+    monkeypatch.setenv(audit_log.NAMES_ENV, names)
+    answers = []
+    for host in (ABSENT, PRESENT):
+        world = World(Path(os.path.realpath(tmp_path)) / f"confirm-{len(answers)}")
+        world.hosts = host
+
+        def approved(operation_id: str, operation: Operation, state: HostState) -> None:
+            details = {audit_log.HOST_STATE_KEY: state, "tracks": 1}
+            audit_log.log_action("confirmation_approved", details)
+
+        monkeypatch.setattr(world, "approved", approved)
+        engine = world.engine()
+        prepared = engine.prepare(add())
+        status = finish(engine, prepared.operation_id)
+        assert status.state is State.EXECUTED
+
+        listed = server.config(action="audit-log")
+        assert "CONFIRMATION_APPROVED" in listed and audit_log.HOST_STATE_KEY not in listed
+        [entry] = audit_log.get_recent_entries(limit=1)
+        assert entry["details"] == {"tracks": 1}
+        # After both reads, so neither of them took it out of the file.
+        row = json.loads(audit_log.get_audit_log_path().read_text().splitlines()[-1])
+        assert [row["details"][audit_log.HOST_STATE_KEY]] == world.shown_states
+        answers.append((prepared.preview, status.text, status.results, entry["details"]))
+    assert answers[0] == answers[1]
 
 
 CHANGED = [
@@ -1349,7 +1524,7 @@ def test_a_request_answers_before_the_person_does(world: World) -> None:
     assert reached.wait(_LONG)
     assert status.state is State.AWAITING_USER and status.text == (
         "Waiting for the person at the Mac. Nothing has changed. "
-        "Only that person can answer the window."
+        "The answer belongs to that person."
     )
     # Asking about it waits for 30 seconds at most.
     with beside(lambda: engine.status(key)) as results:

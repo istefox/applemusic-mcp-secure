@@ -52,6 +52,8 @@ Each line is one JSON object. This one is from an earlier version that could sti
 
 The setting applies when a row is written and again when it is shown. Turning it off therefore also hides names recorded earlier, but they stay in the file until the row expires or the log is cleared. A row written with names off doesn't get them back when the setting is turned on. Rows from earlier versions stay readable and are filtered in the same way when shown; the file is not migrated.
 
+**State of the hosting app.** `host_state` says whether the app that runs the server had the macOS permission for interface control when a change was approved. Its only values are `absent` and `present`; anything else is written as `[hidden]`. `absent` is about that app alone, and does not prove that a person answered. The field is in the file only: `config(action="audit-log")` returns the row without it, whatever the setting for names. This version writes no such row, because it changes nothing in Apple Music.
+
 **Retention is 30 days**, for the current file and its copy. It is applied whenever the log is read or written. There is no timer, so while the server is not in use an expired row can stay on disk until the next read or write; it is never shown. A row without a readable date is treated as expired.
 
 **Size.** Each file holds at most 10 MiB. When the current file is full it becomes `audit_log.jsonl.1`, replacing the previous copy, so the log never takes more than 20 MiB. A single row that wouldn't fit is reduced to its action, outcome and time.
