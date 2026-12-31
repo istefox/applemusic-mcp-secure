@@ -3,6 +3,7 @@
 - **Status:** Accepted on 2026-12-27, after the security review and the written approval of the maintainer
 - **Amendment:** On 2026-12-28 the maintainer approved a change to implementation order only. All security decisions, acceptance criteria and stop conditions remain in force.
 - **Clarification:** On 2026-12-30 the engine contract was completed. Added: the result `not_attempted`, the effects of a cancellation up to and after the first write, a time limit for every real write, the refusal of a new name that is not in its cleaned form, a count of the pause that stops at three, and a limit of 1,024 bytes for its record. The approved times, pauses and length limits are the same.
+- **Amendment:** On 2026-12-31 the maintainer accepted that write mode can run when the app that hosts the server has the macOS permission to control the interface, only to create a playlist and to add tracks to a playlist. A program that uses that permission can then give the approval by itself. An unknown permission is still a refusal. The rule on interface control inside the server has not changed. The maintainer also accepted that a service started inside the open graphical session cannot be told apart from a local start. A session without graphic access, or one established over the network such as SSH, is a refusal.
 - **Date:** 2026-12-26
 - **Backlog item:** AM-005A. Implemented by AM-005B (confirmation engine) and AM-005C (first two operations).
 - **Scope:** how a person approves a change before this server makes it. No code changes in this document.
@@ -10,11 +11,11 @@
 ## Decision in short
 
 1. A write needs an approval given in a **native macOS window opened by the server**. `Cancel` is the default button.
-2. A tool parameter is never an approval, whatever its name. The assistant can only ask for the window to be shown.
+2. A tool parameter is never an approval, whatever its name. Through this server, the assistant can only ask for the window to be shown.
 3. The window shows the complete operation, built by the server: name and exact ID of the playlist, title, artist and album of every track, effects on the library.
 4. An approval is used at once, by the operation that was shown, one time. It is never kept for later and never returned to the assistant. Only the audit log records that it was given.
 5. No answer, a late answer, a locked screen, a missing graphical session, an error or any doubt is a refusal. There is no fallback to a weaker channel.
-6. Write mode does not start when interface control is enabled in the server, or when the app that hosts the server has the macOS permission for it: a program could then press the button.
+6. Write mode does not start when interface control is enabled in the server, or when the server cannot tell whether the app that hosts it has the macOS permission for it. Write mode can only create a playlist and add tracks to a playlist. If the hosting app has the permission, the window says so to the person. A program could then press the button: the maintainer accepts this risk for these two operations only.
 
 ### Note of 2026-12-27: startup settings after AM-007
 
@@ -22,12 +23,12 @@ The decision does not change. Some examples below describe the startup settings 
 
 - With no level set, the level is now `music`. `web` and `full` are old names for `api`. None of them turns on interface control.
 - `--allow-ui` and its variable stop the server at startup, in every mode. Refusals no longer suggest them.
-- So `capabilities.current().ui` is `False` on every server that starts. The write-mode rule stays as written: it looks at the resulting capability, and it still refuses if the hosting app has the permission or if that is unknown.
-- Read the startup tests in "Tests expected" and the AM-004 row in "Differences from the backlog items" this way: `full` and no level pass the check on interface control; `--allow-ui`, its variable, and a permission that is present or unknown still stop the start.
+- So `capabilities.current().ui` is `False` on every server that starts. The part of the write-mode rule about the server stays as written: it looks at the resulting capability. For the hosting app, it still refuses if the permission is unknown. Since 2026-12-31 a permission that is present no longer stops the start.
+- Read the startup tests in "Tests expected" and the AM-004 row in "Differences from the backlog items" this way: `full` and no level pass the check on interface control; `--allow-ui`, its variable, and a permission that is unknown still stop the start. A permission that is present does not.
 
 ### Choices of the maintainer
 
-The maintainer approved these values on 2026-12-27 and the rest of the document uses them. A later change of any of them needs a new approval, not a new mechanism.
+The maintainer approved these values on 2026-12-27 and the rest of the document uses them. The row on the permission of the hosting app holds the value approved on 2026-12-31. A later change of any of them needs a new approval, not a new mechanism.
 
 | Point | Approved | Alternative not chosen |
 |---|---|---|
@@ -35,7 +36,7 @@ The maintainer approved these values on 2026-12-27 and the rest of the document 
 | Language of the window | English, like every other text of the server, with all strings in one table so that a translation can be added later | English and Italian, chosen from the macOS language |
 | Tracks per operation | At most 25, and only if the whole list is visible in the window. On a small laptop screen this is about 10 to 15 tracks (estimate, see [Length limits](#length-limits)) | A fixed lower number, such as 10 |
 | Write mode when interface control is enabled in the server: by `--allow-ui`, by its variable, by level `full` or because no level is set | Not possible, the server stops at startup. It is a new rule for AM-004 | Possible, with a warning for the person |
-| Write mode when the app that hosts the server has the macOS permission to control the interface | Not possible, the server stops at startup. An app that holds the permission for another reason cannot host write mode until the permission is removed | Possible, with a warning for the person. An assistant that can use that permission could then press `Approve` |
+| Write mode when the app that hosts the server has the macOS permission to control the interface | Possible, with a warning for the person. An assistant that can use that permission could then press `Approve`. Write mode only creates playlists and adds tracks, with or without the permission. If the permission is unknown, the server stops at startup | Not possible, the server stops at startup. An app that holds the permission for another reason cannot host write mode until the permission is removed |
 
 ## Context
 
@@ -60,19 +61,20 @@ The confirmation governs the writes made **through this server**. It is not a pr
 | Assistant that describes the change wrongly in the chat | Yes | The window text comes from the server and is complete on its own |
 | Misleading names in playlists, tracks or albums | Yes | Names are data: cleaned, quoted and limited in length |
 | Client that approves tool calls or answers prompts automatically | Yes | The client takes no part in the approval |
-| Assistant that can control the screen, mouse or keyboard | No | It can press `Approve`. It can also operate Music directly. Write mode does not start when the hosting app has this permission, but the server cannot see the permissions of other programs |
-| Assistant with a shell on the same account | In part | Pressing the button needs the macOS permission to control the interface, which a shell does not have by itself [S6] (to be proved, check 14). However, a shell started by the same app normally shares its Automation permission for Music, so it can change the library without this server and without any window |
+| Assistant that can control the screen, mouse or keyboard | No | It can press `Approve`. It can also operate Music directly. When the hosting app has this permission, the window warns the person. Write mode only creates playlists and adds tracks in every case. The server cannot see the permissions of other programs |
+| Assistant with a shell on the same account | In part | Pressing the button needs the macOS permission to control the interface, which a shell started by an app without that permission does not have by itself [S6] (to be proved, check 14). If the app has it, assume that the shell can press the button too (not tested). In both cases, a shell started by the same app normally shares its Automation permission for Music, so it can change the library without this server and without any window |
 | Assistant that can edit the files of the server | No | No confirmation inside the application is enough. The installation must be protected separately |
-| Another person at the unlocked Mac | No | The window shows that someone at the unlocked session agreed, not who |
+| Another person at the unlocked Mac | No | The window shows that someone at the unlocked session agreed, not who. When any program on this Mac has the interface-control permission, it does not show even that |
 
 The "Yes" rows hold on two conditions: in write mode every write goes through the confirmation engine (AM-004), and no text from the caller reaches a script as code. AM-005B and AM-005C must prove both with tests.
 
 Consequences for the project:
 
 - Write mode starts only if interface control is off in the server. The rule looks at the resulting capability, `capabilities.current().ui`, and not at one option: `--allow-ui`, its variable, level `full` and no level at all turn it on today [S19]. Write mode therefore needs one of the levels `music`, `api` or `web`, and the project never asks for the permission that could press `Approve`.
-- Write mode does not start if the app that hosts the server has the interface-control permission, or if the server cannot tell. The check is repeated before a window opens and while it is open. It does not stop an assistant that wants to get around the control, because with that permission it can operate Music directly. It prevents a different case: an assistant that only wants to finish its task presses `Approve`, and the audit log holds an approval that nobody gave.
-- The reason is explained in full only to the person: on the standard error output of the server, which the client may keep in its log, and in the documents. No text returned by a tool connects the permission with the window. The command line tool can explain the rule, but it reads the permission of the terminal it runs in, not the one of another app.
-- When write mode ships, `SECURITY.md` must state the cases that are not covered or covered in part, including a shell started by the same app, and advise against giving the interface-control permission to the app that hosts the assistant.
+- Write mode only creates playlists and adds tracks, whatever the state of the permission. Every other type of operation is refused, also one that is added later, until the maintainer decides about it. If the app that hosts the server has the interface-control permission, write mode starts and the window warns the person. If the server cannot tell, write mode does not start. The state is read again before a window opens and while it is open, and any change while it is open is a refusal.
+- **Accepted risk.** An assistant that only wants to finish its task can press `Approve` if it can use that permission. So can any other program on this Mac that has it, also when the hosting app does not have it and the window shows no warning. The approval then does not prove that a person agreed. The pauses do not protect against such a program, and there is no limit on the total number of operations. What remains is one window and at most 25 tracks per operation, no deletion, and an audit row that holds the state of the permission of the hosting app. A track can also enter the library, and the server cannot undo what it wrote. An assistant with that permission can also operate Music directly, without this server.
+- The reason is explained in full only to the person: on the standard error output of the server, which the client may keep in its log, and in the documents. When the permission is present, the window also has one fixed line about it, which says what the person must do and not what a program could do. No text returned by a tool connects the permission with the window: the preview leaves that line out, and `config` leaves the state of the permission out of the audit rows that it returns. The command line tool can explain the rule, but it reads the permission of the terminal it runs in, not the one of another app.
+- When write mode ships, `SECURITY.md` must state the cases that are not covered or covered in part, including a shell started by the same app, an approval given by a program that has the interface-control permission, and a request from a service started inside the open graphical session. It must say that there is no limit on the total number of operations and that audit rows last 30 days. It must tell the person to press `Cancel` in a window that they did not ask for, and advise against giving the interface-control permission to the app that hosts the assistant, unless the person needs it for something else.
 
 ## Options compared
 
@@ -86,7 +88,7 @@ All sources were read on 2026-12-26 and are listed at the end. Cells without a s
 | Assistant with MCP tools only | Cannot answer | Cannot answer | The server cannot tell a person from an automatic answer | Cannot answer |
 | Assistant that controls the interface | Can press the button | Cannot supply a finger, can type a password that it knows | Can answer | Can type the command |
 | Assistant with a shell only | Cannot press the button without the macOS permission to control the interface [S6] (to be proved, check 14) | Cannot answer | Can change the client configuration if it can write to it | Can run the approval command |
-| Locked screen, SSH, no graphical session | No window, so refusal | No dialog, so refusal (to be verified) | An answer may arrive with nobody at the Mac | Works over SSH, so nobody has to be at the Mac |
+| Locked screen, SSH, no graphical session | Refusal: the server checks the session before it opens a window | No dialog, so refusal (to be verified) | An answer may arrive with nobody at the Mac | Works over SSH, so nobody has to be at the Mac |
 | macOS permissions | None expected for the window [S1][S6] | None documented. Use from an unsigned Python process is not documented: insufficient data [S7] | None | None |
 | New dependencies | None, `/usr/bin/osascript` is part of macOS | `pyobjc-framework-LocalAuthentication`. Version 13.1 needs Python 3.11, version 12.2.2 accepts 3.10 [S8] | None, but the current form needs `mcp` 2.x [S10] | None, but operations must be stored on disk and passed between processes |
 | Client time limits | The wait is split over several calls | Same as A | The client has its own limit. Claude advises planning for 90 seconds in chat [S10] | Same as A, with longer waits |
@@ -188,7 +190,7 @@ Rules:
 - No parameter is accepted after the preparation. A different track, playlist or name means a new operation and a new window.
 - Preparation only reads. Preparation and execution both ignore the `auto_add` preference, and execution never searches by name. A track that cannot be found by its ID is reported as not found and never replaced.
 - The playlist is compared with the record before the window opens and again after the approval. Any difference is a refusal and needs a new preview.
-- After `Approve` the order is fixed: time, host and session; approval in the audit log; playlist compared, as the last read; first write. A difference found here is recorded in the log next to the approval, as `refused: changed`.
+- After `Approve` the order is fixed: time, host and session; approval in the audit log, with the state of the permission of the hosting app; playlist compared, as the last read; first write. A difference found here is recorded in the log next to the approval, as `refused: changed`.
 - The approval is a transition inside the engine, from the answer of the window to the execution of the same record. It is not a token, so there is nothing to copy, store or use again.
 - A write with an unknown result is never repeated automatically.
 
@@ -253,7 +255,9 @@ Tracks to add, in this order:
 [shortened]: a name is too long to be shown in full.
 {k} requested tracks are already in the playlist and are skipped.
 
-Nothing changes unless you press Approve.
+The app that runs this server can control this Mac. If you did not ask for this change, press Cancel.
+
+Nothing changes unless Approve is pressed.
 This window closes by itself after 2 minutes, without changes.
 ```
 
@@ -267,19 +271,21 @@ The playlist is empty and is added to your Apple Music library.
 Description: "{description}"
 {k} playlists with this name already exist. Another one is created.
 
-Nothing changes unless you press Approve.
+The app that runs this server can control this Mac. If you did not ask for this change, press Cancel.
+
+Nothing changes unless Approve is pressed.
 This window closes by itself after 2 minutes, without changes.
 ```
 
 - With one element: `Add 1 track to the playlist "{playlist}"?`, `Track to add:`, `1 requested track is already in the playlist and is skipped.`, `1 playlist with this name already exists. Another one is created.`
-- The lines about the library, the shortened names, the skipped tracks, the description and the existing playlists appear only when they apply.
+- The lines about the library, the shortened names, the skipped tracks, the description and the existing playlists appear only when they apply. The line about the app that runs the server appears only when that app has the interface-control permission.
 - AM-005C decides whether a second playlist with the same name can be created. If it cannot, the operation stops at preparation and that line is not needed.
 - Markers come before the names and outside the quotes, so a name cannot imitate them or push them out of sight.
 - `[shortened]` marks every row with a shortened name, because the missing part can be the one that tells two tracks apart. In the first line it comes before the name of the playlist.
 - The ID in the window is the one of the playlist. Track IDs stay in the record and in the audit log, because they say little to a person. A row shows its own, as `[ID {track ID}]`, only when two rows would look identical, as defined in [Names are data](#names-are-data), or the title is `(no name)`.
 - If title, artist and album do not tell two editions apart, the row gets another marker before the names, such as `[explicit]`. AM-005C defines when.
 - Duplicates are never added. If AM-005C ever allows them, those rows need a marker of their own.
-- The preview in the chat uses the same text, without the last two lines. The person must trust the window and not the chat.
+- The preview in the chat uses the same text, without the last two lines and without the line about the app that runs the server. The person must trust the window and not the chat.
 
 ### Names are data
 
@@ -314,7 +320,7 @@ The engine applies rules 1 to 7 to both texts at preparation, and refuses the op
 | Artist, album | 60 each |
 | Tracks per operation | 25 |
 
-The longest possible text, 25 tracks with names at the limit, is about 8,500 characters, counting every marker and the direction marks.
+The longest possible text, 25 tracks with names at the limit, is about 8,600 characters, counting every marker and the direction marks.
 
 **Everything that will be written must be visible.** The text is never cut with "and 10 more". Apple does not document the size of the window, so the server estimates it before preparing the operation and again before opening the window:
 
@@ -324,7 +330,7 @@ height = rows * ROW_HEIGHT + FRAME
 allowed if height <= 0.95 * height in points of the smallest active display
 ```
 
-Wide characters (East Asian width W or F) count as two columns; the direction marks added by the server count as zero. The starting values are assumptions, to be measured in AM-005B before use: `COLUMNS = 50`, `ROW_HEIGHT = 16`, `FRAME = 110`. With these values a display 900 points high fits about 14 tracks with names of usual length in a Latin alphabet, about 9 with wide characters, and 2 in the worst case: wide characters, all the names at the limit, every marker and every optional line. If the list does not fit, the operation is refused at preparation and the answer asks for a shorter list or, with one track, says that the text does not fit on this display.
+Wide characters (East Asian width W or F) count as two columns; the direction marks added by the server count as zero. The starting values are assumptions, to be measured in AM-005B before use: `COLUMNS = 50`, `ROW_HEIGHT = 16`, `FRAME = 110`. With these values a display 900 points high fits about 14 tracks with names of usual length in a Latin alphabet, about 9 with wide characters, and 2 in the worst case: wide characters, all the names at the limit, every marker and every optional line. The line about the app that runs the server takes 4 rows, with the empty line after it. It always counts, also when it is not shown, so these figures become about one or two tracks lower, and one track must still fit in the worst case. They must be calculated again with the measured constants. If the list does not fit, the operation is refused at preparation and the answer asks for a shorter list or, with one track, says that the text does not fit on this display.
 
 The number of tracks in the first line and the numbered rows let the person notice a text that was cut by mistake.
 
@@ -336,10 +342,10 @@ Every row ends without writing. "Stays prepared" means that no window was shown 
 |---|---|---|
 | **Before the window** | | |
 | Server not in write mode | The `operation` tool does not exist and the write is refused | None |
-| Write mode requested outside macOS, while interface control is enabled in the server, while the hosting app has the permission for it, or while that is unknown | The server stops at startup | None |
-| The hosting app gets the permission after the startup, or it becomes unknown | Refused, no attempt to open a window | `refused: host` |
+| Write mode requested outside macOS, while interface control is enabled in the server, or while it is unknown whether the hosting app has the permission for it | The server stops at startup | None |
+| The permission of the hosting app becomes unknown after the startup, or the operation is not one of the two allowed | Refused, no attempt to open a window | `refused: host` |
 | `/usr/bin/osascript` missing | Refused | `refused: unsupported` |
-| No graphical session: SSH, background service | Refused, no attempt to open a window | `refused: session` |
+| No graphical session, or a session established over the network: SSH, a service that runs outside the graphical session | Refused, no attempt to open a window | `refused: session` |
 | Screen locked, or another user at the console | Refused | `refused: session` |
 | Session data missing, incomplete or not readable | Treated as locked | `refused: session` |
 | The user of the graphical session is not the user of the server | Refused | `refused: session` |
@@ -355,7 +361,7 @@ Every row ends without writing. "Stays prepared" means that no window was shown 
 | No answer in 2 minutes | The window closes by itself. If it does not, the server ends it at 125 seconds | `expired` |
 | `Approve` after the deadline, for example after sleep | Refused | `expired` |
 | `Approve` before the earliest valid time | Refused | `refused: too_fast` |
-| Screen locked, user switched, or interface control now allowed to the hosting app | The server closes the window within about a second and checks again when it reads the answer | `refused: session` or `refused: host` |
+| Screen locked, user switched, or any change in the permission of the hosting app, also when it is removed or becomes unknown | The server closes the window within about a second and checks again when it reads the answer | `refused: session` or `refused: host` |
 | Window process that ends with an error or an unexpected output | Refused | `refused: window_error` |
 | Request cancelled by the client, connection closed, server stopped | The server closes the window. If a cancellation and an `Approve` arrive together, the cancellation wins | `cancelled` |
 | Server killed | The window may stay until its time runs out. Its buttons have no effect, because nothing reads the answer | Lost with the server |
@@ -409,7 +415,7 @@ AM-005C sets the values and tests them with a program and a connection that do n
 - There is no queue. A queue would open a second window right after the first click.
 - At most 5 prepared operations at a time. A sixth is refused until one ends, expires or is cancelled.
 - Any window that closes without an approval starts a pause of 60 seconds. This includes windows closed by the client or by the assistant, so opening and closing them does not avoid the pause.
-- From the third such window in a row the pause is 10 minutes. An approval resets the count. The count stops at three, because a higher one would change nothing. In the worst case an insistent assistant gets three windows, then at most one every 10 minutes.
+- From the third such window in a row the pause is 10 minutes. An approval resets the count. The count stops at three, because a higher one would change nothing. In the worst case an insistent assistant gets three windows, then at most one every 10 minutes. This limit does not hold if a program approves the windows: an approval resets the count.
 - The pause belongs to the Mac user and not to one server process, so a restart of the server or a second client does not reset it. It cannot be changed by a tool, a preference or an environment variable.
 - The pause record holds the number of windows closed in a row and the end of the pause on `CLOCK_MONOTONIC`. It is read and written only while holding the lock. It is written before the window opens, as if nobody had approved, with an end that covers the window and the pause, and it is corrected when the window closes. A server that is killed therefore leaves the pause behind it.
 - A record with a higher count is read as three. A record that cannot be understood, or longer than 1,024 bytes, counts as the longest pause and is written again. A record is ignored if its end passed more than an hour ago, or if its end is further away than a window and a pause can last, which means that the Mac was restarted.
@@ -423,16 +429,16 @@ AM-005C sets the values and tests them with a program and a connection that do n
 | **The assistant declares the consent**, in the text or with a parameter such as `confirm=True` or `allow_duplicates=True` | No parameter is read as an approval. `operation` accepts only an action and an ID. The approval can come only from the window process started by the server |
 | **It changes the parameters after the confirmation** | No parameter is accepted after the preparation. Execution reads only the frozen record. New parameters mean a new operation and a new window |
 | **It uses a confirmation again** | The approval is never kept for later or returned. Each operation has one window and ends with it. Repeated calls return the state |
-| **It floods the person with requests** | One window at a time, no queue, growing pauses that a restart or a second client does not reset, 5 prepared operations at most, `Cancel` as default |
+| **It floods the person with requests** | One window at a time, no queue, growing pauses that a restart or a second client does not reset, 5 prepared operations at most, `Cancel` as default. The pauses do not apply to windows that are approved |
 | It guesses or copies an operation ID | 128 random bits. The ID grants nothing |
-| It asks for the approval when nobody is there | Locked screen: refused. Unlocked: the window closes after 2 minutes and counts for the pause |
+| It asks for the approval when nobody is there | Locked screen: refused. Unlocked: the window closes after 2 minutes and counts for the pause, unless a program uses the interface-control permission to answer it (accepted risk) |
 | It chooses the words of the window | Fixed text. Only the name and the description of a new playlist come from the caller, cleaned, quoted and limited |
 | It describes the change wrongly in the chat | The window is complete on its own |
 | A name imitates the text of the window | Cleaning rules, quotes, markers before the names |
 | The playlist changes between preview and write | Compared twice, before the window and after the approval, as the last read before the first write. The moment between that read and the write remains. The operation only adds tracks by exact ID, so it cannot remove or replace what someone else has just added |
-| The assistant presses `Approve` by itself | In write mode the server has no tool that controls the interface, and it does not start if the hosting app has the permission for it. Checks 14 and 15 prove both |
+| The assistant presses `Approve` by itself | In write mode the server has no tool that controls the interface, so its own tools cannot do it. If the hosting app, or another program on this Mac, has the permission for it, a program can press the button: this risk is accepted, only to create playlists and to add tracks. The window warns the person only when it is the hosting app. The audit row holds the state of the hosting app. Check 14 covers a program without the permission, check 15 covers the reading of the permission |
 | The person presses a key or clicks by accident | `Return` and `Esc` refuse, and no single key approves. An `Approve` before the earliest valid time closes the window and is refused |
-| The client approves or answers automatically | The client has no part in the approval. Elicitation is not used |
+| The client approves or answers automatically | The client has no part in the approval. Elicitation is not used. If it has the interface-control permission, see "The assistant presses `Approve` by itself" |
 | Someone looks for a switch that turns the confirmation off | None exists: no option, preference or variable. Test doubles can be passed only from Python code |
 | Another program shows a similar window | Its answer reaches nobody. Only the process started by the server counts |
 
@@ -441,14 +447,14 @@ AM-005C sets the values and tests them with a program and a connection that do n
 | Case | Text |
 |---|---|
 | Prepared | `Prepared. Nothing has changed.` Then the preview, the ID and how to ask for the window |
-| Waiting | `Waiting for the person at the Mac. Nothing has changed. Only that person can answer the window.` |
+| Waiting | `Waiting for the person at the Mac. Nothing has changed. The answer belongs to that person.` |
 | Refused by the person, or no answer | `Not approved. Nothing has changed. Do not prepare it again unless the user asks.` |
 | Refused by the server | `Not possible: {reason}. Nothing has changed.` One short fixed sentence for each reason code |
 | Busy | `Another change is waiting or running. Nothing has changed.` |
 | Paused | `Approval requests are paused. Nothing has changed. Wait until the user asks again.` |
 | Unknown ID | `Unknown or finished operation. This call changed nothing. Check the playlist before preparing it again.` |
 
-These texts never explain how to approve without the person, how to enable write mode, how long a pause lasts or that a macOS permission has a part in the approval. The sentence for `refused: host` is `the setup of this Mac does not allow changes`. The status given by `config` follows the same rule: it lists the interface-control permission only when the level includes it (`macperms.report_lines()` [S19]), so never in write mode, and a test must keep it that way.
+These texts never explain how to approve without the person, how to enable write mode, how long a pause lasts or that a macOS permission has a part in the approval. The sentence for `refused: host` is `the setup of this Mac does not allow changes`. The status given by `config` follows the same rule: in write mode it never says whether the hosting app has or needs the interface-control permission, or that this permission has a part in the approval, and a test must keep it that way. The route `Accessibility control`, shown as disabled, can stay: it describes the server. `macperms.report_lines()` also writes a line when the level does not need that permission. In write mode `config` must leave that line out, whether the answer is built in `server.py` or in `access_report.py`. The command in Terminal keeps it.
 
 ## macOS permissions
 
@@ -458,7 +464,7 @@ They belong to the app that starts the server, for example Claude Desktop or the
 |---|---|---|
 | Automation, to control Music | Yes, already needed today | Reads and writes that go through Music |
 | Any permission for the window | None expected | The script sends no command to other apps [S1][S6]. To be proved on a clean account (check 7) |
-| Interface control, listed as "Accessibility". For macOS 27 the project uses the names "Device Control and Data Access" and, from 27.3, "System & App Protection Override" (`macperms.ui_permission()` [S19], not checked on an Apple page) | Must be absent | It would allow a program to press `Approve`. Write mode does not start if the hosting app has it |
+| Interface control, listed as "Accessibility". For macOS 27 the project uses the names "Device Control and Data Access" and, from 27.3, "System & App Protection Override" (`macperms.ui_permission()` [S19], not checked on an Apple page) | No, and the project never asks for it | It allows a program to press `Approve`. If the hosting app has it, the window warns the person. If that is unknown, write mode does not start. Write mode only creates playlists and adds tracks in every case |
 | Screen Recording, Full Disk Access, Notifications, Keychain | No | The confirmation does not use them |
 
 ADR 0001 keeps Automation for Music as the only macOS permission of the project, and this decision adds none. If the practical checks show that another permission is needed, work stops and the choice goes back to the maintainer.
@@ -472,7 +478,7 @@ No window was opened and no permission was requested for this document.
 - Buttons, default button, cancel button, their keys and the time limit are documented [S1][S2].
 - The script above compiles on macOS 27.2, with the same button as default and cancel.
 - Arguments after the script reach it as a list of strings [S3].
-- Outside a graphical session the session query returns nothing, and the project already treats that as a locked screen [S5].
+- Outside a graphical session the session query may return nothing, and the project already treats that as a locked screen [S5]. It can also return the data of the user at the console, for example over SSH, so it is not enough by itself (seen later, in a native check).
 - macOS has two checks that read the permission without asking for it: `AXIsProcessTrusted()`, already used by the project [S19], and `CGPreflightPostEventAccess()` for simulated keys and clicks [S18].
 - The name rules, tried in a throwaway script on 400,000 random combinations of the characters listed above, with Python 3.9 (Unicode 13) and 3.15 (Unicode 17): no double quotation mark, no two look-alikes of an apostrophe in a row, no blank character and no more than 3 marks in a row are left, also when invisible characters stand between them, and applying the rules again changes nothing.
 - In the code of `mcp` 1.30.0 an asynchronous tool can wait for a worker thread, and a cancellation reaches it while it waits [S14].
@@ -490,14 +496,14 @@ Checks 9, 14 and 15 and the native dialog tests require direct observation on re
 | 5 | Accents, emoji, Chinese, Arabic, Hebrew, Korean with blank letters, every kind of quote, apostrophe and space, backslash, leading hyphen in names | Shown as the name rules say and in the right order | Without U+2068 and U+2069 if they are drawn, else next mechanism |
 | 6 | No answer | Closed at 2 minutes, refused | End the process from the server at 2 minutes |
 | 7 | First use on a clean account | No permission request for the window | Stop, back to the maintainer |
-| 8 | SSH, background service, locked screen, another user at the console | Refused, no window. With the screen locked, `CGSSessionScreenIsLocked` is seen to be true | Stop, the session check must be corrected |
+| 8 | SSH while the same user is logged in at the Mac, a service without a graphical session, locked screen, another user at the console, session data missing | Refused, no window, with one complete record for each case. A missing record is a failure. With the screen locked, `CGSSessionScreenIsLocked` is seen to be true. A service started inside the open graphical session is recorded but is not a failure: it is an accepted risk | Stop, the session check must be corrected |
 | 9 | Screen locked and Mac asleep with the window open | The lock key becomes true, window closed, late `Approve` refused | Stop, the clock or session check must be corrected |
 | 10 | Request cancelled in the client, with `mcp` 1.30.0 and 2.x | Window closed, refused | Rely on `cancel` and on the deadline, and document it |
 | 11 | Window process ended, server ended, server killed | Nothing written. A window left open has no effect | Stop |
 | 12 | A call that lasts 45 seconds, in each client in use | Accepted, and `status` returns the report | Lower the time of the call |
 | 13 | Two clients, each with its own server and a different data folder. Then the server is killed with the window open and started again | The second gets "busy", one window only. The pause is still there after the new start | Stop, the lock or the pause must be corrected |
-| 14 | A program started by an app without the interface-control permission tries to press `Approve`, once through System Events and once with simulated events (`CGEvent`) | Both fail | Stop. The comparison between A and D changes, so the choice goes back to the maintainer |
-| 15 | The interface-control permission of the hosting app is given and removed, with the server running and after a new start | Both permission checks follow it, and write mode refuses while it is given | If only a new start shows the change, read both checks from a short-lived child process of the server and try again. If that does not follow it either, document it. If a value is wrong, stop, back to the maintainer |
+| 14 | A program tries to press `Approve`, once through System Events and once with simulated events (`CGEvent`). First the app that starts it has the interface-control permission, and the program presses the button: this shows that the attempt works. Then the permission is removed from that app and both attempts must fail. Automation for System Events is allowed in both cases | Both work with the permission, and both fail without it | If an attempt does not work with the permission, the check is not valid: correct it and repeat it. If one works without the permission, stop. The comparison between A and D changes, so the choice goes back to the maintainer |
+| 15 | The interface-control permission of the hosting app is given and removed, for every app and, where macOS offers it, for one app only, with the server running and after a new start | The state is present while it is given and absent after it is removed. With the permission for every app, both permission checks follow it. A change with the window open closes it, refused | If only a new start shows the change, read both checks from a short-lived child process of the server and try again. If that does not follow it either, or if a value is wrong, stop, back to the maintainer |
 
 ## Constraints for AM-005B
 
@@ -507,27 +513,27 @@ Checks 9, 14 and 15 and the native dialog tests require direct observation on re
 - **Tool wrapper.** `_tool` registers a synchronous function, so an asynchronous tool needs its own branch, chosen with `inspect.iscoroutinefunction(fn)`, with the same handling of `CapabilityDenied`.
 - **Waiting.** `await anyio.to_thread.run_sync(wait, abandon_on_cancel=True)`. On cancellation of the open call, call `cancel` in the engine and raise again. Do nothing when a call has already answered. Nothing blocks the event loop.
 - **Worker.** One daemon thread runs window, second check and write as one job. Not `ThreadPoolExecutor`: Python waits for its threads before it runs the `atexit` handlers, so the window would hold the shutdown. An `atexit` handler closes the window, then waits at most 5 seconds for the current track.
-- **Loop.** While the window is open the worker checks at least once a second: answer, deadline, cancellation, session, hosting app.
-- **Session.** The engine has its own check, `session_ok()`. It is true only if all of these hold: `CGSessionCopyCurrentDictionary()` returns a dictionary; `kCGSSessionOnConsoleKey` is present and true; `kCGSSessionUserIDKey` is present and equal to `os.getuid()`; `CGSSessionScreenIsLocked` is absent or false. An exception or any other value is a refusal. The existing `is_screen_locked()` serves other features and is not used here. The lock key is not in the public header [S5], so checks 8 and 9 must see it change, and are repeated for each major version of macOS.
-- **Hosting app.** `host_ok()` is true only if `macperms.accessibility()` is `False` and `CGPreflightPostEventAccess()`, called with `ctypes` like the first one, returns false. `None`, an error or a missing function counts as permission present. Neither call asks for a permission. It runs at startup, before the window, once a second while the window is open and when the answer is read.
+- **Loop.** While the window is open the worker checks at least once a second: answer, deadline, cancellation, session, hosting app. The state of the hosting app must be the one read just before the window opened.
+- **Session.** The engine has its own check, `session_ok()`. It is true only if all of these hold: `CGSessionCopyCurrentDictionary()` returns a dictionary; `kCGSSessionOnConsoleKey` is present and true; `kCGSSessionUserIDKey` is present and equal to `os.getuid()`; `CGSSessionScreenIsLocked` is absent or false. An exception or any other value is a refusal. `SessionGetInfo(callerSecuritySession)` [S20] must also succeed, with `sessionHasGraphicAccess` set and `sessionIsRemote` not set. An error or a missing value is a refusal. These bits only refuse: they do not prove that the start was local. The existing `is_screen_locked()` serves other features and is not used here. The lock key is not in the public header [S5], so checks 8 and 9 must see it change, and are repeated for each major version of macOS.
+- **Hosting app.** `host_state()` reads `macperms.accessibility()` and `CGPreflightPostEventAccess()`, called with `ctypes` like the first one. It is `absent` only if both return exactly false, `present` if at least one returns exactly true, and `unknown` in every other case, such as `None`, an error or a missing function. Neither call asks for a permission. It runs at startup, before the window, once a second while the window is open and when the answer is read. The exact type of the frozen record must always be in a fixed list that holds `CreatePlaylist` and `AddTracks`, whatever the state. With `absent` or `present` the operation then goes on. With `unknown` it is refused. A type outside the list and an unknown state both give `refused: host`. The list is separate from the types that the engine knows, so a new type is not allowed by default.
 - **Display.** The height comes from `CGGetActiveDisplayList` and `CGDisplayBounds`, in the Quartz package that the project already uses. If it cannot be read, the operation is refused.
 - **Lock.** `fcntl` exists only on Unix: import it in the macOS path, because the package also runs on Windows. The window process must not inherit the lock.
-- **Audit log.** The approval is recorded before the last comparison of the playlist, and the result after the last write, or `refused: changed` if nothing was written. `log_action` only logs a warning when it cannot write: approvals need a variant that raises.
-- **Registration.** `operation` is registered only in write mode, at the same point where tools are hidden by level. At startup, write mode stops with an error on the standard error output unless `capabilities.current().ui` is `False` and `host_ok()` is true. The message names the levels that work.
+- **Audit log.** The approval is recorded before the last comparison of the playlist, and the result after the last write, or `refused: changed` if nothing was written. `log_action` only logs a warning when it cannot write: approvals need a variant that raises. The approval row also holds the state of the hosting app, `absent` or `present`, as read when the answer was accepted. `absent` describes only the hosting app. It does not prove that a person answered. The person can read the state in the file, and `config` does not return it. The key of this field and its two words must be added to the lists of known keys and words in `audit_log.py`, otherwise the log writes `[hidden]`.
+- **Registration.** `operation` is registered only in write mode, at the same point where tools are hidden by level. At startup, write mode stops with an error on the standard error output unless `capabilities.current().ui` is `False` and `host_state()` is `absent` or `present`. The message names the levels that work. With `present` the server starts and writes a warning on the standard error output: `Write mode is on and the app that runs this server can control this Mac. An approval may come from a program and not from you. Only creating playlists and adding tracks is possible.`
 - **Refusals by level.** For the features that need interface control, `capabilities.denied_message()` suggests `--allow-ui`. In write mode the server would then not start, so in that mode the text only says that the feature is not available at this level.
 - **Annotations.** `readOnlyHint` and the others inform the client. They are not a control.
 
-Tests expected: every row of the refusal and abuse tables with a fake channel and a fake clock; the exact text for one, several and the maximum number of tracks; the name rules, with the random combinations and with runs of apostrophe look-alikes, mixed and with invisible characters between them; both comparisons of names, with names that differ only in invisible characters; two engines on the same folder, with the pause kept after a new start; startup refused for `--allow-ui`, for its variable, for `full`, with no level and with the permission present or unknown; no refusal by level that suggests `--allow-ui` in write mode; no text returned by a tool names that permission; end to end over stdio, `operation` absent in read-only mode and refused when no window is possible. For write mode these end-to-end tests start the server from a small Python launcher inside the test folder, which passes the test objects: the real checks depend on the Mac that runs the tests.
+Tests expected: every row of the refusal and abuse tables with a fake channel and a fake clock; the exact text for one, several and the maximum number of tracks; the name rules, with the random combinations and with runs of apostrophe look-alikes, mixed and with invisible characters between them; both comparisons of names, with names that differ only in invisible characters; two engines on the same folder, with the pause kept after a new start; startup refused for `--allow-ui`, for its variable, for `full`, with no level and with the permission unknown; startup accepted, with the warning, with the permission present; the three states from every pair of values of the two checks; with the permission absent and with the permission present, both operations accepted and an invented third type refused, with no window and no write; a session over the network, one without graphic access and one with missing data refused, also with the permission present; a window closed and refused for every change of state while it is open; the fixed line in the window only when the permission is present, and never in the preview; the state given to the window equal to the one in the audit row, read again from the file, and never in the answer of `config`; no line about the permission of the hosting app in the answer of `config` in write mode, through both functions that can build it; no refusal by level that suggests `--allow-ui` in write mode; no text returned by a tool names that permission; end to end over stdio, `operation` absent in read-only mode and refused when no window is possible. For write mode these end-to-end tests start the server from a small Python launcher inside the test folder, which passes the test objects: the real checks depend on the Mac that runs the tests.
 
 ## Steps to deliver
 
 The first release (#18–#20) is read-only. Its installation artifacts and supported entry points must provide no way to enable writes or request approval. Its audit and release approval cover only that read-only artifact.
 
 1. **Isolated engine (#40, blocked by #29).** Build `confirmation.py` and its tests using an injected fake channel, clock, playlist snapshot and write adapter. Exercise the internal API or a test-only launcher. Defer production registration, the write-mode startup option, reachable write adapters and approval endpoints until integration. No switch may enable writes in the app.
-2. **Synthetic verification.** Test immutable previews and exact binding, single use and replay, expiry, cancellation, uncertain session state, host permission changes, the second snapshot comparison, audit failure, concurrency and restart. Measure exactly one fake writer invocation for a valid single-item approval and zero additional calls for denials or replay. Require at least 95% engine module coverage and verify that shipped MCP entry points remain read-only.
+2. **Synthetic verification.** Test immutable previews and exact binding, single use and replay, expiry, cancellation, uncertain session state, remote sessions, host permission states and changes, an operation type that is not allowed, the second snapshot comparison, audit failure, concurrency and restart. Measure exactly one fake writer invocation for a valid single-item approval and zero additional calls for denials or replay. Require at least 95% engine module coverage and verify that shipped MCP entry points remain read-only.
 3. **Native feasibility (#27).** Complete checks 1–9, 14 and 15 with the constant script where applicable. Validate the three size constants and earliest valid approval time. Review the open window and keyboard findings before activation. Defer any window simplification to that review. The channel remains unchanged. A different mechanism requires a separate explicit decision.
 4. **Integration after native feasibility.** Complete AM-005B with `confirm_dialog.py` and its tests, the `operation` tool, asynchronous branch, startup checks and end-to-end tests under the constraints above. Integrate only playlist creation and track addition in AM-005C. Run checks 10–13 on the integrated candidate.
-5. **Write release.** Complete documentation (#37), including `SECURITY.md` and usage instructions, QA (#38) and audit (#39). Obtain explicit approval before enabling writes in a distributed app.
+5. **Write release.** Complete documentation (#37), including `SECURITY.md` and usage instructions, QA (#38) and audit (#39). Obtain explicit approval before enabling writes in a distributed app. One test on a real library with a development build may come before this step, only with a separate written approval that names the operation.
 
 This amendment grants no permission to use real libraries, credentials or a new test environment, deliver changes through Git or activate writes.
 
@@ -536,7 +542,7 @@ This amendment grants no permission to use real libraries, credentials or a new 
 | Item | Before | With this decision |
 |---|---|---|
 | AM-004 | Not stated | Write mode starts only with level `music`, `api` or `web` and without interface control. Any other combination stops the server at startup |
-| AM-005B | Not stated | Write mode does not start if the hosting app has the interface-control permission. The check is added to the startup rule of AM-004 |
+| AM-005B | Not stated | Write mode does not start if it is unknown whether the hosting app has the interface-control permission. If the app has it, the window warns the person. Only the two operations are possible in every case. The check is added to the startup rule of AM-004 |
 | AM-005B | "Confirmed" is a state | It is not stored. The approval is used at once and recorded in the audit log |
 | AM-005B | Six final states | Two more: `cancelled` and `refused`, the second with a reason code |
 | AM-005B | One lifetime, 2 minutes suggested | 2 minutes for the window. The preview lasts 10 minutes and grants nothing |
@@ -547,11 +553,11 @@ This amendment grants no permission to use real libraries, credentials or a new 
 
 ## Consequences
 
-**Better.** The approval belongs to a person in front of the Mac and to one exact operation. It works in the same way with every client. A refusal is always the default result.
+**Better.** The approval belongs to a person at the unlocked session and to one exact operation, unless the hosting app, or another program on this Mac, has the interface-control permission: then a program can give it, and only the exact operation is certain. It works in the same way with every client. A refusal is always the default result.
 
-**What stops working.** In write mode, `create` and `add` no longer write in one call. Nothing can be written over SSH, in the background, with a locked screen or with nobody at the Mac. Scripts that call the server without a person cannot write. Write mode needs an explicit level, and a hosting app without the interface-control permission: an app that uses it for other functions cannot host write mode.
+**What stops working.** In write mode, `create` and `add` no longer write in one call. Nothing can be written over SSH, from a service without a graphical session or with a locked screen. With nobody at the Mac, and from scripts that call the server without a person, nothing can be written unless a program on this Mac has the interface-control permission. A service started inside the open graphical session can ask for the window. This risk is accepted, only for the two operations of this decision. A person or a program that reaches the open graphical session from another computer, for example with screen sharing, may not be recognised. This risk is accepted too, only for the same two operations. Write mode needs an explicit level. In every case it can do nothing more than the two operations of this decision, also if others are added later.
 
-**What stays open.** An assistant that controls the interface, or that can edit the server, is outside this control (see [Threat model](#threat-model)). The client may ask for its own confirmation as well, so the person may answer twice. The size of the window and the key that reports the locked screen can change with a macOS update: checks 4, 8 and 9 must be repeated for each major version. While the window is open, its text, which holds names and an ID but no secret, is visible in the process list of the Mac.
+**What stays open.** An assistant that controls the interface, or that can edit the server, is outside this control (see [Threat model](#threat-model)). The client may ask for its own confirmation as well, so the person may answer twice. The size of the window and the key that reports the locked screen can change with a macOS update: checks 4, 8 and 9 must be repeated for each major version. While the window is open, its text, which holds names and an ID but no secret, is visible in the process list of the Mac. That text can also show that the hosting app has the interface-control permission.
 
 ## Sources
 
@@ -578,3 +584,4 @@ Read on 2026-12-26.
 | S17 | Unicode 18.0 data: [look-alike characters](https://www.unicode.org/Public/18.0.0/security/confusables.txt), [derived properties](https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt) | Name rules |
 | S18 | `CGEvent.h` in the macOS SDK | Check for simulated keys and clicks, available from macOS 10.15 |
 | S19 | Code of this repository, upstream version 0.25.1: `capabilities.py`, `macperms.py`, `paths.py` | Levels, permission checks, folders |
+| S20 | `AuthSession.h` in the macOS SDK 27.3, read on 2026-12-31 | Graphic access and remote access of a session |
