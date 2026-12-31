@@ -523,6 +523,21 @@ def test_the_child_can_reach_nothing_real(tmp_path: Path, exit_: str) -> None:
     ]
 
 
+@pytest.mark.skipif(
+    not hasattr(socket.socket, "sendmsg"), reason="this platform has no socket.sendmsg"
+)
+def test_the_child_can_send_no_message(tmp_path: Path) -> None:
+    """``sendmsg`` needs no ``connect`` before it, so it is refused as a connection too."""
+    with Server(tmp_path, exit="message") as server:
+        assert server.close() != 0
+    errors = server.stderr.decode()
+    assert "no connection in this test" in errors
+    assert "the message was sent" not in errors
+    assert [e for e in server.events if e["channel"] == "refused"] == [
+        {"channel": "refused", "exit": "connection"}
+    ]
+
+
 def test_this_suite_starts_no_script() -> None:
     """The guard of the tests that run in this process. The path leads to no program."""
     with pytest.raises(pytest.fail.Exception, match="Blocked real AppleScript"):

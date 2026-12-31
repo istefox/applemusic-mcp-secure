@@ -850,6 +850,7 @@ class _Guard:
         "socket.connect": "connection",
         "socket.bind": "listener",
         "socket.sendto": "connection",
+        "socket.sendmsg": "connection",
     }
 
     def __init__(self, ledger: _Ledger, files: _Files) -> None:
@@ -1120,6 +1121,28 @@ def _write(path: str, text: str) -> None:
         file.write(text)
 
 
+def _send_message() -> None:
+    """Send one byte between two sockets of this process, which no network carries.
+
+    ``sendmsg`` can go out without a call to ``connect``. The other end is read in any case:
+    a refusal that came after the byte had left would be no refusal.
+    """
+    import socket
+
+    sender, receiver = socket.socketpair()
+    with sender, receiver:
+        receiver.setblocking(False)
+        try:
+            sender.sendmsg([b"-"])
+        finally:
+            try:
+                receiver.recv(1)
+            except BlockingIOError:
+                pass  # nothing has left
+            else:
+                raise AssertionError("the message was sent")
+
+
 def _try_exit(exit_: str) -> None:
     """Use an exit that the guard must refuse. Nothing is reached if it does not."""
     import ctypes
@@ -1129,6 +1152,7 @@ def _try_exit(exit_: str) -> None:
         "program": lambda: subprocess.run(["/usr/bin/true"], check=False),
         "lookup": lambda: socket.getaddrinfo("host.invalid", 443),
         "connection": lambda: socket.socket().connect(("127.0.0.1", 9)),
+        "message": _send_message,
         "listener": lambda: socket.socket().bind(("127.0.0.1", 0)),
         "keychain": lambda: ctypes.CDLL("/nowhere/Security.framework/Security"),
     }
