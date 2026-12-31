@@ -179,7 +179,7 @@ class TestSetPrefTogether:
             assert "Updated: auto_add" in second.result(20)
         before["preferences"].update(clean_only=True, auto_add=True)
         assert json.loads(config_file.read_text()) == before
-        assert [row[1]["preference"] for row in audited] == ["clean_only", "auto_add"]
+        assert sorted(row[1]["preference"] for row in audited) == ["auto_add", "clean_only"]
 
     def test_two_processes_and_no_file_yet(self, tmp_path):
         home = tmp_path / "state"
