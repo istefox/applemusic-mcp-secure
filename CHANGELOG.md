@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Two tools at the same time**, which MCP 2 allows, no longer lose what one of them saved in the cache of tracks and albums. Reading the preferences no longer fails if `config.json` disappears at that moment.
 - **Two preferences changed at the same time** no longer undo each other, in one server or in two. A change that can't have its turn within 5 seconds, or can't be written, gives an error and saves nothing. This release still refuses `set-pref` to every client, so it matters only for the code behind it.
+- **Lock files created at the same moment** by several programs are opened with a limited number of tries. Each try checks the type, owner, links and permissions of the file.
 
 ## [0.25.3] - 2026-12-28
 

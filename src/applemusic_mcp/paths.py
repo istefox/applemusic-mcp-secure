@@ -83,6 +83,8 @@ _DIRECTORY: Final = _READ | getattr(os, "O_DIRECTORY", 0)
 # Never wait on a pipe that was put where a file should be.
 _NONBLOCK: Final = getattr(os, "O_NONBLOCK", 0)
 _MAX_LINKS: Final = 1
+# The most tries of ``Folder.open_lock``, so that it always ends.
+_LOCK_TRIES: Final = 5
 # How the system reports a link (which varies), a folder, or a pipe or socket.
 _NOT_A_FILE: Final = (errno.ELOOP, errno.EMLINK, errno.ENOTDIR, errno.EISDIR, errno.ENXIO)
 
@@ -572,9 +574,32 @@ class Folder:
                 f.write(data)
 
     def open_lock(self, name: str) -> int:
-        """Open a lock file, creating it when missing. The caller closes it."""
+        """Open a lock file, creating it when missing.
+
+        Several programs may create it at the same moment: a file reported as missing
+        is tried again, a limited number of times, with every check on each try.
+
+        Args:
+            name: File name, without folders.
+
+        Returns:
+            A descriptor of the file. The caller closes it.
+
+        Raises:
+            FileNotFoundError: The folder does not exist, or was deleted meanwhile.
+            PathRefused: See ``read_bytes``.
+            OSError: The file cannot be opened or created.
+        """
+        flags = os.O_RDWR | os.O_CREAT
         with _open_dir(self.path, create=False) as directory:
-            return self._open(name, os.O_RDWR | os.O_CREAT, directory)
+            for _ in range(_LOCK_TRIES - 1):
+                try:
+                    return self._open(name, flags, directory)
+                except FileNotFoundError:
+                    # macOS may answer this while another program creates the file.
+                    # The next try goes through every check of ``_open`` again.
+                    pass
+            return self._open(name, flags, directory)
 
     def open_folder(self) -> int:
         """Open the folder itself, to lock it. The caller closes the descriptor."""
