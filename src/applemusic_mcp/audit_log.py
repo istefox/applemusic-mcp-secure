@@ -86,6 +86,12 @@ _WORDS = frozenset(
 # "source" holds an engine for playback but a playlist's name for a copy, so only the
 # engine labels are kept there; "library" or "api" could be a name.
 _SOURCE_WORDS = frozenset(("deep_link", "ui_catalog", "ui_search"))
+# Whether the app that hosts the server had the permission for interface control when an
+# operation was approved. It has words of its own, so that they mean nothing under another
+# key and nothing else is accepted here. Only the file shows it: a client gets no row with
+# this field, because it would tell the assistant that the permission matters.
+HOST_STATE_KEY = "host_state"
+_HOST_STATES = ("absent", "present")
 _STOREFRONT_RE = re.compile(r"[a-z]{2}")
 
 _OUTCOMES = ("ok", "partial", "error")
@@ -131,6 +137,8 @@ def _clean_value(key: str, value: Any, names: bool) -> Any:
         The value, or a marker in its place. Lists keep their length, so counts
         stay readable when their items are hidden.
     """
+    if key == HOST_STATE_KEY:  # first: here a number or a list is no valid value either
+        return next((word for word in _HOST_STATES if value == word), HIDDEN)
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, dict):
@@ -162,6 +170,17 @@ def _clean_details(details: Any, names: bool) -> dict[str, Any]:
         # A key that isn't an identifier could itself carry content.
         if isinstance(key, str) and _KEY_RE.fullmatch(key) and redaction.redact_text(key) == key
     }
+
+
+def _without_host_state(value: Any) -> Any:
+    """Copy a cleaned value without the field that only the file shows, at every depth."""
+    if isinstance(value, dict):
+        return {
+            key: _without_host_state(item) for key, item in value.items() if key != HOST_STATE_KEY
+        }
+    if isinstance(value, list):
+        return [_without_host_state(item) for item in value]
+    return value
 
 
 def _outcome(details: Any) -> str:
@@ -392,7 +411,8 @@ def get_recent_entries(limit: int = 50) -> list[dict]:
     """Get the most recent audit log entries, as the current policy allows them.
 
     Rows written under an earlier policy are filtered here, so turning names off
-    also hides the names already on disk.
+    also hides the names already on disk. The state of the hosting app is left out: these
+    entries are what ``config`` returns to a client.
 
     Args:
         limit: Maximum number of entries to return
@@ -423,7 +443,7 @@ def get_recent_entries(limit: int = 50) -> list[dict]:
                 when = _parse_time(row["timestamp"])
                 # Checked again here: the file may have been impossible to rewrite.
                 if when is not None and _in_period(when, now):
-                    entries.append(_clean_entry(row, when, names))
+                    entries.append(_without_host_state(_clean_entry(row, when, names)))
             except Exception:  # noqa: BLE001 - skip what can't be read or checked
                 continue
     except Exception as e:  # noqa: BLE001

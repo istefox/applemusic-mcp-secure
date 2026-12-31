@@ -370,6 +370,53 @@ class TestPeriod:
         assert len(readings) == 1
 
 
+class TestHostState:
+    """The state of the hosting app: two words in the file, and nothing for a client."""
+
+    KEY = audit_log.HOST_STATE_KEY
+
+    def _written(self, path, value):
+        audit_log.log_action("approval", {self.KEY: value})
+        return json.loads(path.read_text().splitlines()[-1])["details"][self.KEY]
+
+    @pytest.mark.parametrize("names", ["", "1"])
+    @pytest.mark.parametrize("word", ["absent", "present"])
+    def test_both_words_are_written(self, mock_audit_log_for_all_tests, monkeypatch, names, word):
+        monkeypatch.setenv(audit_log.NAMES_ENV, names)
+        assert self._written(mock_audit_log_for_all_tests, word) == word
+
+    @pytest.mark.parametrize("names", ["", "1"])
+    @pytest.mark.parametrize(
+        "value", ["unknown", "Present", "true", "", None, True, 0, 1.5, ["present"], {"a": 1}]
+    )
+    def test_nothing_else_is(self, mock_audit_log_for_all_tests, monkeypatch, names, value):
+        monkeypatch.setenv(audit_log.NAMES_ENV, names)
+        assert self._written(mock_audit_log_for_all_tests, value) == audit_log.HIDDEN
+
+    def test_the_words_mean_nothing_under_another_key(self, mock_audit_log_for_all_tests):
+        audit_log.log_action("approval", {"mode": "present", "playlist": "absent"})
+        [entry] = audit_log.get_recent_entries()
+        assert entry["details"] == {"mode": audit_log.HIDDEN, "playlist": audit_log.HIDDEN}
+
+    @pytest.mark.parametrize("names", ["", "1"])
+    def test_no_entry_has_it(self, mock_audit_log_for_all_tests, monkeypatch, names):
+        monkeypatch.setenv(audit_log.NAMES_ENV, names)
+        state = {self.KEY: "present"}
+        audit_log.log_action(
+            "approval",
+            {**state, "count": 2, "items": [{**state, "track_id": "7"}]},
+            undo_info={**state, "count": 3},
+        )
+        before = mock_audit_log_for_all_tests.read_text()
+        assert before.count(self.KEY) == 3
+
+        [entry] = audit_log.get_recent_entries()
+        assert entry["details"] == {"count": 2, "items": [{"track_id": "7"}]}
+        assert entry["undo_info"] == {"count": 3}
+        assert self.KEY not in audit_log.format_entries_for_display([entry])
+        assert mock_audit_log_for_all_tests.read_text() == before
+
+
 class TestPathOverrideIsUndone:
     """A getter replaced during one test must not reach the next one.
 
