@@ -48,6 +48,10 @@ TWINS = {"A1A1A1A1A1A1A101": "First Twin Song", "A1A1A1A1A1A1A102": "Second Twin
 # Every way out of the process that is reported.
 EXITS = ("music", "http", "keychain", "refused")
 
+# All that happens at these exits before the server exists. urllib3 binds a local socket
+# while it is imported, to see if there is IPv6, and the guard refuses that too.
+BOOTSTRAP = [{"channel": "refused", "exit": "listener"}]
+
 # What the child reports about itself, because the parent can't see it.
 INSIDE = ("written files", "used names", "arguments", "environment", "scripts", "addresses")
 
@@ -314,6 +318,7 @@ class Server:
         [listing] = self.send(("tools/list", {}))
         tools = {tool["name"]: tool for tool in self.receive(listing)["result"]["tools"]}
         self.offered = set(tools)
+        self.effects()  # checks what came before the server, also for a test that never asks
         return tools
 
     def ask(self, *calls: tuple[str, dict[str, Any]]) -> list[int]:
@@ -426,15 +431,25 @@ class Server:
         if self._process.poll() is not None:
             self._finish()
 
+    def _split(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Return what happened at the exits before the server existed, and what came after."""
+        events = self.seen("ready", *EXITS)
+        started = [event["channel"] for event in events].index("ready")
+        return events[:started], events[started + 1 :]
+
+    def bootstrap(self) -> list[dict[str, Any]]:
+        """Return what happened at the exits before the server existed, in order."""
+        return self._split()[0]
+
     def effects(self) -> list[dict[str, Any]]:
         """Return everything that left the server or was refused at an exit.
 
-        urllib3 binds a local socket while it is imported, to see if there is IPv6. The
-        guard refuses that too, before the server exists, so it is not counted here.
+        What came before the server is not in the list. It has to be ``BOOTSTRAP``, neither
+        more nor less, or this fails.
         """
-        events = self.seen("ready", *EXITS)
-        started = [event["channel"] for event in events].index("ready")
-        return events[started + 1 :]
+        before, after = self._split()
+        assert before == BOOTSTRAP, f"unexpected events before the server: {before}"
+        return after
 
     def files(self) -> dict[str, bytes]:
         """Return the files under the folder of this server, by relative path."""
@@ -977,7 +992,6 @@ class _Doubles:
             "signed": "Authorization" in request.headers,
             "personal": "Music-User-Token" in request.headers,
             "cookies": "Cookie" in request.headers,
-            "redirects": bool(options.get("allow_redirects", False)),
         }
         self._ledger.add("http", **event)
         self._ledger.look("addresses", request.url.encode())
@@ -1178,6 +1192,12 @@ def child(settings: Mapping[str, Any], arguments: list[str]) -> None:
     if "probe" in settings:
         _probe(settings["probe"], sys.stdin.readline().strip(), ledger)
         return
+
+    if "early" in settings:
+        try:
+            _try_exit(settings["early"])
+        except _Refused:
+            pass  # the session goes on, so only the report can show it
 
     # From here on the application is imported.
     import requests

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,7 @@ trap, module, *arguments = sys.argv[1:]
 REFUSED = (
     "subprocess.Popen", "os.posix_spawn", "os.exec", "os.system", "os.fork", "os.forkpty",
     "pty.spawn", "socket.getaddrinfo", "socket.gethostbyname", "socket.connect", "socket.sendto",
+    "socket.sendmsg",
 )
 
 def note(text):
@@ -186,6 +188,37 @@ def test_the_trap_catches_what_it_should(tmp_path: Path) -> None:
     assert noted[-2:] == ["ended", "the engine was loaded"]
     exits = {"subprocess.Popen", "socket.getaddrinfo", "socket.connect", "keychain", "framework"}
     assert exits <= set(noted)
+
+
+@pytest.mark.skipif(
+    not hasattr(socket.socket, "sendmsg"), reason="this platform has no socket.sendmsg"
+)
+def test_the_trap_stops_a_message_before_it_leaves(tmp_path: Path) -> None:
+    """The two sockets are a pair inside the child, so no network could carry the byte."""
+    trap = tmp_path / "trap"
+    (tmp_path / "leaving.py").write_text(
+        "import socket\n"
+        "sender, receiver = socket.socketpair()\n"
+        "receiver.setblocking(False)\n"
+        "try:\n"
+        "    sender.sendmsg([b'-'])\n"
+        "except OSError as refused:\n"
+        "    print(refused)\n"
+        "try:\n"
+        "    print(receiver.recv(1))\n"
+        "except BlockingIOError:\n"
+        "    print('nothing has left')\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", _LAUNCHER, str(trap), "leaving"],
+        env=_environment(tmp_path, PYTHONPATH=str(tmp_path)),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert done.stdout.splitlines() == ["not in this test", "nothing has left"]
+    assert trap.read_text().splitlines() == ["socket.sendmsg", "ended"]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the keychain is a part of macOS")

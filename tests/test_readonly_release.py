@@ -23,6 +23,7 @@ import pytest
 
 from . import conftest
 from .readonly_support import (
+    BOOTSTRAP,
     PRIVATE_KEY,
     REPOSITORY,
     SERVICE,
@@ -536,6 +537,29 @@ def test_the_child_can_send_no_message(tmp_path: Path) -> None:
     assert [e for e in server.events if e["channel"] == "refused"] == [
         {"channel": "refused", "exit": "connection"}
     ]
+
+
+@pytest.mark.parametrize("level", [None, "api"])
+def test_only_the_known_events_come_before_the_server(tmp_path: Path, level: Optional[str]) -> None:
+    with Server(tmp_path, *_options(level)) as server:
+        server.start()
+        assert server.bootstrap() == BOOTSTRAP == [{"channel": "refused", "exit": "listener"}]
+        assert server.effects() == []
+
+
+@pytest.mark.parametrize("early", ["program", "lookup", "connection", "listener", "keychain"])
+def test_an_unexpected_event_before_the_server_is_an_error(tmp_path: Path, early: str) -> None:
+    """The server works all the same, so nothing but the report can tell.
+
+    A second event of the known kind is one too many as well.
+    """
+    with Server(tmp_path, early=early) as server:
+        with pytest.raises(AssertionError, match="unexpected events before the server"):
+            server.start()
+        assert server.offered == OFFERED[None]
+        with pytest.raises(AssertionError, match="unexpected events before the server"):
+            server.effects()
+        assert server.bootstrap() == [{"channel": "refused", "exit": early}, *BOOTSTRAP]
 
 
 def test_this_suite_starts_no_script() -> None:
