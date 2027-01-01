@@ -33,7 +33,7 @@ from applemusic_mcp import (
     redaction,
     server,
 )
-from applemusic_mcp.confirmation import Host, Operation, State
+from applemusic_mcp.confirmation import Answer, Host, Operation, State
 
 from .fake_keychain import FakeKeychain
 from .served import is_constant
@@ -313,8 +313,11 @@ def test_an_approval_through_the_tool(ask: Ask, world: World) -> None:
     ]
     assert "Song" not in json.dumps(answer) and "Road" not in json.dumps(answer)
     assert len(world.written) == 2
-    # The ID is used up: no second window, no second write.
-    assert ask(action="request_approval", operation_id=operation_id) == answer
+    # The ID is used up: a refusal, no second window, no second write. The result stays.
+    again = ask(action="request_approval", operation_id=operation_id)
+    assert again["code"] == "unknown_operation" and again["data"]["items"] == []
+    assert again["message"] == confirmation.UNKNOWN_ID
+    assert ask(action="status", operation_id=operation_id) == answer
     assert len(world.shown) == 1 and len(world.written) == 2
 
 
@@ -333,6 +336,47 @@ def test_a_withdrawal_through_the_tool(ask: Ask, world: World) -> None:
     assert answer["data"]["items"] == [{"type": "operation", "state": "cancelled"}]
     ask(action="request_approval", operation_id=operation_id)
     assert world.shown == [] and world.written == []
+
+
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        ({"hosts": Host(None, None)}, "host"),
+        ({"sessions": None}, "session"),
+        ({"is_available": False}, "unsupported"),
+        ({"is_fitting": False}, "too_long"),
+        ({"playlists": None}, "changed"),
+        ({"answer": Answer(5, "")}, "window_error"),
+        ({"after": 1.0}, "too_fast"),
+        ({"fail": {"check log": OSError()}}, "storage"),
+    ],
+)
+def test_a_refusal_through_the_tool_says_why(
+    ask: Ask, world: World, change: dict[str, Any], reason: str
+) -> None:
+    operation_id = prepared(ask)
+    for name, value in change.items():
+        setattr(world, name, value)
+    answer = ask(action="request_approval", operation_id=operation_id)
+    item = {"type": "operation", "state": "refused", "reason": reason}
+    assert answer["code"] == "ok" and answer["data"]["items"] == [item]
+    assert ask(action="status", operation_id=operation_id) == answer
+    assert world.written == []
+    told = json.dumps(answer).lower()
+    for word in ("permission", "accessibility", "interface", "trusted", "controls", "posts"):
+        assert word not in told
+
+
+def test_only_a_known_reason_of_a_refusal_goes_out() -> None:
+    def rows(state: State, reason: Optional[str]) -> Any:
+        sent = server._status_answer(confirmation.Status("x", state, reason))
+        return json.loads(sent)["data"]["items"]
+
+    for reason in confirmation._REASONS:
+        assert rows(State.REFUSED, reason)[0]["reason"] == reason
+    assert rows(State.EXPIRED, "host") == [{"type": "operation", "state": "expired"}]
+    with pytest.raises(KeyError):
+        rows(State.REFUSED, "PRIVATE")
 
 
 @pytest.mark.parametrize("action", policy.OPERATION_ACTIONS)

@@ -36,8 +36,8 @@ AM-005B (#12) connects the engine, the window, the startup option and the `opera
 - **Native checks before real writes.** A separate verification on real macOS covers the window (checks 1 to 7), the sessions (F08, check 8), lock and sleep (F09, check 9), F14 (check 14) and F15 (check 15), with the client apps and the displays in use. Its positive result, QA (#38), the audit (#39) and a separate explicit approval come before any real write becomes reachable. Synthetic evidence does not replace any of them.
 - **Level.** Write mode runs at level `music` only. The network, the catalog and the account data stay off. A request for another level together with write mode stops the server. This is narrower than the rest of this document, which also allowed `api`.
 - **Credentials.** In write mode a tool call, and the thread that runs an approved operation, can never delete a stored credential or the browser profile (#32). The supported commands in the terminal still can.
-- **Reading the hosting app.** A native check showed that a process that is already running can keep an old answer of `AXIsProcessTrusted`. So both permission checks are read in a new child process at every reading, as check 15 already provided. The child is the Python interpreter of the server with one fixed file of this package, no arguments, a reduced environment and a limit of 2 seconds. It is started directly, so that macOS holds the same app responsible for it. Only four exact answers are valid. A signal, an exit code other than 0, a timeout or any other output is `unknown`, which is a refusal. This is the second program that the server can start, after `osascript` ([ADR 0003](0003-startup-access.md), REQ-05).
-- **Keys.** The maintainer reported that `Return` presses `Cancel`, also with the focus ring on `Approve`, and that `Space` presses the button with the focus. The records of the native checks show the refusal and the number of keys, not which keys. The text that follows a cancellation and the documentation say so to the person.
+- **Reading the hosting app.** A native check showed that a process that is already running can keep an old answer of `AXIsProcessTrusted`. So both permission checks are read in a new child process at every reading, as check 15 already provided. The child is the Python interpreter of the server with one fixed file of this package, no arguments, a reduced environment and a limit of 2 seconds at most. While the window is open the limit is what the current check has left, see **Loop** below. It is started directly, so that macOS holds the same app responsible for it. Only four exact answers are valid. A signal, an exit code other than 0, a timeout or any other output is `unknown`, which is a refusal. This is the second program that the server can start, after `osascript` ([ADR 0003](0003-startup-access.md), REQ-05).
+- **Keys.** The maintainer reported that `Return` presses `Cancel`, also with the focus ring on `Approve`, and that `Space` presses the button with the focus. The records of the native checks show the refusal and the number of keys, not which keys. An earlier observation, with the keyboard navigation of macOS on, had `Esc` leave the window open, and the recorded cases for it were not carried out. So what `Esc` does stays open (check 2), and no text promises it. The text that follows a cancellation and the documentation say so to the person.
 
 ### Choices of the maintainer
 
@@ -182,7 +182,7 @@ The operation ID is a random value of 128 bits (`secrets.token_urlsafe(16)`). It
 | `executed` | Yes | Every track is confirmed as added, or the playlist exists |
 | `partial` | Yes | Approved. Some tracks were added, or the result of some is unknown. The others failed or were not attempted |
 | `failed` | Yes | Approved. Nothing was written |
-| `rejected` | Yes | `Cancel`, `Return`, `Esc` or `Cmd+Period` |
+| `rejected` | Yes | `Cancel` or `Return`. `Esc` and `Cmd+Period` are open until check 2 |
 | `expired` | Yes | No answer in time, answer too late, or preview too old |
 | `cancelled` | Yes | Withdrawn by the client, by `cancel` or by the shutdown of the server, before the first write |
 | `refused` | Yes | The server could not ask or could not accept the answer. A reason code says why |
@@ -363,18 +363,20 @@ Every row ends without writing. "Stays prepared" means that no window was shown 
 | Session data missing, incomplete or not readable | Treated as locked | `refused: session` |
 | The user of the graphical session is not the user of the server | Refused | `refused: session` |
 | Lock file, pause record or audit log cannot be opened or written | Refused | `refused: storage` |
-| ID unknown, already used, or from before a restart | Refused | None |
+| ID unknown, or from before a restart | Refused | None |
+| ID already used: its change was made, in full, in part or not at all | The request is refused as for an unknown ID, with no effect. `status` keeps the original result | Unchanged |
+| Request for an operation that ended without a write | The same refusal again, with no new window | Unchanged |
 | Preview older than 10 minutes | Refused | `expired` |
 | Playlist different from the preview, or impossible to read | Refused, new preview needed | `refused: changed` |
 | Text that does not fit in the window | Refused at preparation, or when the display has changed | `refused: too_long` |
 | Another window open or another write running, in this server or in another one | Request refused as busy. No queue | Stays prepared |
 | Pause active after windows closed without approval | Request refused as paused | Stays prepared |
 | **While the window is open** | | |
-| `Cancel`, `Return`, `Esc`, `Cmd+Period` | Refused | `rejected` |
+| `Cancel`, `Return`, and any other key that closes the window without `Approve` | Refused | `rejected` |
 | No answer in 2 minutes | The window closes by itself. If it does not, the server ends it at 125 seconds | `expired` |
 | `Approve` after the deadline, for example after sleep | Refused | `expired` |
 | `Approve` before the earliest valid time | Refused | `refused: too_fast` |
-| Screen locked, user switched, or any change in the permission of the hosting app, also when it is removed or becomes unknown | The server closes the window within about a second and checks again when it reads the answer | `refused: session` or `refused: host` |
+| Screen locked, user switched, or any change in the permission of the hosting app, also when it is removed, becomes unknown or is not read in time | The server closes the window within about a second and checks again when it reads the answer | `refused: session` or `refused: host` |
 | Window process that ends with an error or an unexpected output | Refused | `refused: window_error` |
 | Request cancelled by the client, connection closed, server stopped | The server closes the window. If a cancellation and an `Approve` arrive together, the cancellation wins | `cancelled` |
 | Server killed | The window may stay until its time runs out. Its buttons have no effect, because nothing reads the answer | Lost with the server |
@@ -432,7 +434,7 @@ AM-005C sets the values and tests them with a program and a connection that do n
 - The pause belongs to the Mac user and not to one server process, so a restart of the server or a second client does not reset it. It cannot be changed by a tool, a preference or an environment variable.
 - The pause record holds the number of windows closed in a row and the end of the pause on `CLOCK_MONOTONIC`. It is read and written only while holding the lock. It is written before the window opens, as if nobody had approved, with an end that covers the window and the pause, and it is corrected when the window closes. A server that is killed therefore leaves the pause behind it.
 - A record with a higher count is read as three. A record that cannot be understood, or longer than 1,024 bytes, counts as the longest pause and is written again. A record is ignored if its end passed more than an hour ago, or if its end is further away than a window and a pause can last, which means that the Mac was restarted.
-- `request_approval` repeated for the same operation joins the wait or returns the state. It never opens a second window and never writes twice.
+- `request_approval` repeated for the same operation joins the wait while the operation is open. After a write it is refused: the ID is used up, and only `status` gives the result. After an end without a write it returns the same refusal. It never opens a second window and never writes twice.
 - There is no "do not ask again" option.
 
 ## Abuse cases
@@ -441,7 +443,7 @@ AM-005C sets the values and tests them with a program and a connection that do n
 |---|---|
 | **The assistant declares the consent**, in the text or with a parameter such as `confirm=True` or `allow_duplicates=True` | No parameter is read as an approval. `operation` accepts only an action and an ID. The approval can come only from the window process started by the server |
 | **It changes the parameters after the confirmation** | No parameter is accepted after the preparation. Execution reads only the frozen record. New parameters mean a new operation and a new window |
-| **It uses a confirmation again** | The approval is never kept for later or returned. Each operation has one window and ends with it. Repeated calls return the state |
+| **It uses a confirmation again** | The approval is never kept for later or returned. Each operation has one window and ends with it. A call after the write is refused, and `status` keeps the result |
 | **It floods the person with requests** | One window at a time, no queue, growing pauses that a restart or a second client does not reset, 5 prepared operations at most, `Cancel` as default. The pauses do not apply to windows that are approved |
 | It guesses or copies an operation ID | 128 random bits. The ID grants nothing |
 | It asks for the approval when nobody is there | Locked screen: refused. Unlocked: the window closes after 2 minutes and counts for the pause, unless a program uses the interface-control permission to answer it (accepted risk) |
@@ -450,7 +452,7 @@ AM-005C sets the values and tests them with a program and a connection that do n
 | A name imitates the text of the window | Cleaning rules, quotes, markers before the names |
 | The playlist changes between preview and write | Compared twice, before the window and after the approval, as the last read before the first write. The moment between that read and the write remains. The operation only adds tracks by exact ID, so it cannot remove or replace what someone else has just added |
 | The assistant presses `Approve` by itself | In write mode the server has no tool that controls the interface, so its own tools cannot do it. If the hosting app, or another program on this Mac, has the permission for it, a program can press the button: this risk is accepted, only to create playlists and to add tracks. The window warns the person only when it is the hosting app. The audit row holds the state of the hosting app. Check 14 covers a program without the permission, check 15 covers the reading of the permission |
-| The person presses a key or clicks by accident | `Return` and `Esc` refuse, and no single key approves. An `Approve` before the earliest valid time closes the window and is refused |
+| The person presses a key or clicks by accident | `Return` refuses. `Esc` is open until check 2. No single key may approve. An `Approve` before the earliest valid time closes the window and is refused |
 | The client approves or answers automatically | The client has no part in the approval. Elicitation is not used. If it has the interface-control permission, see "The assistant presses `Approve` by itself" |
 | Someone looks for a switch that turns the confirmation off | None exists: no option, preference or variable. Test doubles can be passed only from Python code |
 | Another program shows a similar window | Its answer reaches nobody. Only the process started by the server counts |
@@ -462,10 +464,10 @@ AM-005C sets the values and tests them with a program and a connection that do n
 | Prepared | `Prepared. Nothing has changed.` Then the preview, the ID and how to ask for the window |
 | Waiting | `Waiting for the person at the Mac. Nothing has changed. The answer belongs to that person.` |
 | Refused by the person, or no answer | `Not approved. Nothing has changed. Do not prepare it again unless the user asks.` When the person refused, also `In the window, the Return key always presses Cancel.` |
-| Refused by the server | `Not possible: {reason}. Nothing has changed.` One short fixed sentence for each reason code |
+| Refused by the server | `Not possible: {reason}. Nothing has changed.` One short fixed sentence for each reason code. The code is also in the field `reason` of the operation, for programs. `host` is the only one about the hosting app, and it says nothing more |
 | Busy | `Another change is waiting or running. Nothing has changed.` |
 | Paused | `Approval requests are paused. Nothing has changed. Wait until the user asks again.` |
-| Unknown ID | `Unknown or finished operation. This call changed nothing. Check the playlist before preparing it again.` |
+| Unknown ID, or a new request after the write | `Unknown or finished operation. This call changed nothing. Check the playlist before preparing it again.` |
 
 These texts never explain how to approve without the person, how to enable write mode, how long a pause lasts or that a macOS permission has a part in the approval. The sentence for `refused: host` is `the setup of this Mac does not allow changes`. The status given by `config` follows the same rule: in write mode it never says whether the hosting app has or needs the interface-control permission, or that this permission has a part in the approval, and a test must keep it that way. The route `Accessibility control`, shown as disabled, can stay: it describes the server. `macperms.report_lines()` also writes a line when the level does not need that permission. In write mode `config` must leave that line out, whether the answer is built in `server.py` or in `access_report.py`. The command in Terminal keeps it.
 
@@ -526,7 +528,7 @@ Checks 9, 14 and 15 and the native dialog tests require direct observation on re
 - **Tool wrapper.** `_tool` registers a synchronous function, so an asynchronous tool needs its own branch, chosen with `inspect.iscoroutinefunction(fn)`, with the same handling of `CapabilityDenied`.
 - **Waiting.** `await anyio.to_thread.run_sync(wait, abandon_on_cancel=True)`. On cancellation of the open call, call `cancel` in the engine and raise again. Do nothing when a call has already answered. Nothing blocks the event loop.
 - **Worker.** One daemon thread runs window, second check and write as one job. Not `ThreadPoolExecutor`: Python waits for its threads before it runs the `atexit` handlers, so the window would hold the shutdown. An `atexit` handler closes the window, then waits at most 5 seconds for the current track.
-- **Loop.** While the window is open the worker checks at least once a second: answer, deadline, cancellation, session, hosting app. The state of the hosting app must be the one read just before the window opened.
+- **Loop.** While the window is open the worker checks at least once a second: answer, deadline, cancellation, session, hosting app. The state of the hosting app must be the one read just before the window opened. Each check has 0.9 seconds from its start to the next one, reads included, and the child process gets what is left of them. An answer that comes later is a refusal even if it is right, also for the read at the answer of the window, and the window closes. The child is ended within the same time, and nobody waits longer for it. A request for another operation of the same server is busy at once, so its reads never hold up this check.
 - **Session.** The engine has its own check, `session_ok()`. It is true only if all of these hold: `CGSessionCopyCurrentDictionary()` returns a dictionary; `kCGSSessionOnConsoleKey` is present and true; `kCGSSessionUserIDKey` is present and equal to `os.getuid()`; `CGSSessionScreenIsLocked` is absent or false. An exception or any other value is a refusal. `SessionGetInfo(callerSecuritySession)` [S20] must also succeed, with `sessionHasGraphicAccess` set and `sessionIsRemote` not set. An error or a missing value is a refusal. These bits only refuse: they do not prove that the start was local. The existing `is_screen_locked()` serves other features and is not used here. The lock key is not in the public header [S5], so checks 8 and 9 must see it change, and are repeated for each major version of macOS.
 - **Hosting app.** `host_state()` reads `AXIsProcessTrusted()` and `CGPreflightPostEventAccess()` with `ctypes`, in a new child process at every reading. It is `absent` only if both return exactly false, `present` if at least one returns exactly true, and `unknown` in every other case, such as `None`, an error or a missing function. Neither call asks for a permission. It runs at startup, before the window, once a second while the window is open and when the answer is read. The exact type of the frozen record must always be in a fixed list that holds `CreatePlaylist` and `AddTracks`, whatever the state. With `absent` or `present` the operation then goes on. With `unknown` it is refused. A type outside the list and an unknown state both give `refused: host`. The list is separate from the types that the engine knows, so a new type is not allowed by default.
 - **Display.** The height comes from `CGGetActiveDisplayList` and `CGDisplayBounds`, in the Quartz package that the project already uses. If it cannot be read, the operation is refused.

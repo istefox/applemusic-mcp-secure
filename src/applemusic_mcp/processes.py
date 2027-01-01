@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Final, Optional
 
@@ -39,7 +40,8 @@ WINDOW_SCRIPT: Final = """on run argv
 	return "refused"
 end run
 """  # noqa: E501 - byte for byte the constant of the ADR
-HOST_TIMEOUT: Final = 2.0
+HOST_TIMEOUT: Final = 2.0  # at most, with the end of a child that is too slow
+_HOST_CLEANUP: Final = 0.1
 _HOST_READER: Final = Path(__file__).with_name("_host_permissions.py")
 # Nothing of the environment of the server reaches the two commands of the approvals.
 _BARE_ENVIRONMENT: Final = {"PATH": "/usr/bin:/bin", "LC_CTYPE": "UTF-8"}
@@ -189,30 +191,48 @@ def start_window(text: str) -> subprocess.Popen[str]:
     )
 
 
-def read_host_permissions() -> Optional[bytes]:
+def read_host_permissions(limit: Optional[float] = None) -> Optional[bytes]:
     """Read two permission checks of the app that hosts this server, in a new process.
 
     It is a plain child, so macOS holds the same app responsible for it.
+
+    Args:
+        limit: Seconds that this call may take, if that is less than ``HOST_TIMEOUT``.
 
     Returns:
         What the child printed, or None when it did not start, end well or end in time.
     """
     if not sys.executable or not os.path.isabs(sys.executable):
         return None
+    allowed = HOST_TIMEOUT if limit is None else min(limit, HOST_TIMEOUT)
+    until = time.monotonic() + allowed - _HOST_CLEANUP  # the start of the child counts too
     try:
-        done = subprocess.run(
+        child = subprocess.Popen(
             [sys.executable, "-I", "-S", "-B", str(_HOST_READER)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             cwd="/",
             env=_BARE_ENVIRONMENT,
-            timeout=HOST_TIMEOUT,
-            check=False,
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    return done.stdout if done.returncode == 0 else None
+    # Not ``subprocess.run``: after the signal it waits for the child without a limit, and
+    # the caller has a window to close.
+    try:
+        output, _ = child.communicate(timeout=max(0.0, until - time.monotonic()))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    finally:
+        if child.returncode is None:
+            child.kill()
+            try:
+                child.wait(_HOST_CLEANUP)
+            except subprocess.TimeoutExpired:
+                pass  # Python collects it when it starts the next one
+            if child.stdout is not None:
+                child.stdout.close()
+    return output if child.returncode == 0 else None
 
 
 def refuse_program(feature: str, cap: str) -> None:

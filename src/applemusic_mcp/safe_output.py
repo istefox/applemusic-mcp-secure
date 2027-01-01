@@ -768,7 +768,8 @@ def operation_answer(text: str, rows: Iterable[Mapping[str, Any]], *, known: boo
 
     Args:
         text: One of the fixed sentences of ``confirmation``. Never a name or other data.
-        rows: ``type``, ``state`` and, for a track, its ``id``.
+        rows: ``type``, ``state`` and, for a track, its ``id``. For a refused operation,
+            also ``reason``: one of the fixed codes of ``confirmation``.
         known: Whether the operation exists.
 
     Returns:
@@ -779,7 +780,8 @@ def operation_answer(text: str, rows: Iterable[Mapping[str, Any]], *, known: boo
         for row in rows:
             if row["type"] not in _RESULT_TYPES:
                 raise OutputRefused("a row has an unknown type")
-            values = {name: _value(Kind.ID, row.get(name), False)[0] for name in ("id", "state")}
+            names = ("id", "state", "reason")
+            values = {name: _value(Kind.ID, row.get(name), False)[0] for name in names}
             shown = {name: value for name, value in values.items() if value is not None}
             items.append({"type": row["type"], **shown})
     except OutputRefused:

@@ -36,7 +36,8 @@ Your personal data online (recently played, recommendations, the library without
 - It needs macOS and the level `music`. With another level the server doesn't start.
 - It adds one tool, `operation`, which asks for the approval of a prepared change, follows it or withdraws it. Every other tool still only reads.
 - Each change would open a window on this Mac with the complete list. Only `Approve` in that window counts, never a word in the chat. Without an answer it closes after 2 minutes and nothing changes.
-- In the window, `Return` and `Esc` always press `Cancel`, also when `Approve` has the focus ring. `Space` presses the button that has the focus.
+- In the window, click `Cancel` or press `Return` to refuse: `Return` presses `Cancel` also when `Approve` has the focus ring. `Space` presses the button that has the focus. What `Esc` does is still to be checked on a real Mac, so don't count on it.
+- A prepared change is made once. Asking again after it was made is refused, and `status` still tells the result. When the server refuses, the answer has a short code in `reason`, next to the state.
 - If the app that runs the server has the macOS permission to control the interface, a program could press the button for you. The server then says so on its error output at startup, and the window says so too. If the permission can't be read, the server doesn't start.
 - While it runs, this server can't delete a stored credential or the browser profile. `logout` and `reset` in the terminal still can.
 

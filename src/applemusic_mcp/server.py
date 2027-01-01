@@ -13050,8 +13050,9 @@ def describe_tools(app) -> None:
 
 
 def _status_answer(status: "Status") -> str:
-    """Write the answer of ``operation``: a fixed sentence, the state, and each result."""
-    rows = [{"type": "operation", "state": status.state.value}]
+    """Write the answer of ``operation``: a fixed sentence, the state or the code of the
+    refusal, and each result."""
+    rows = [{"type": "operation", "state": status.state.value, "reason": status.refusal}]
     rows += [
         {"type": "track" if track_id else "playlist", "id": track_id, "state": outcome.value}
         for track_id, outcome in status.results

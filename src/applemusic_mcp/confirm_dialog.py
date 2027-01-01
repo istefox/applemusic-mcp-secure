@@ -72,6 +72,7 @@ CLOSING: Final = (
     "Nothing changes unless Approve is pressed.",
     "This window closes by itself after 2 minutes, without changes.",
 )
+STOP_WAIT: Final = 0.5  # seconds for the window to end after each of the two signals
 NO_NAME: Final = "(no name)"
 LIMITS: Final[Mapping[str, int]] = MappingProxyType(
     {"playlist": 80, "title": 120, "artist": 60, "album": 60}
@@ -353,12 +354,15 @@ _HOST_ANSWERS: Final[Mapping[bytes, Host]] = MappingProxyType(
 class MacChecks:
     """The reads that the engine repeats, before, during and after the window."""
 
-    def __init__(self, mac: Callable[[], Mac], read: Callable[[], Optional[bytes]]) -> None:
+    def __init__(
+        self, mac: Callable[[], Mac], read: Callable[[Optional[float]], Optional[bytes]]
+    ) -> None:
         """Create the checks. Nothing is read.
 
         Args:
             mac: Gives the reads of the session.
-            read: Reads the permissions of the hosting app in a new process.
+            read: Reads the permissions of the hosting app in a new process, within the
+                seconds that it is given.
         """
         self._mac = mac
         self._read = read
@@ -367,9 +371,9 @@ class MacChecks:
         """Read the graphical session."""
         return self._mac().session()
 
-    def host(self) -> Host:
+    def host(self, limit: Optional[float] = None) -> Host:
         """Read the permissions of the hosting app. Any other answer leaves both unknown."""
-        return _HOST_ANSWERS.get(self._read() or b"", Host(None, None))
+        return _HOST_ANSWERS.get(self._read(limit) or b"", Host(None, None))
 
 
 class SystemClock:
@@ -408,7 +412,7 @@ class DialogWindow:
                 break
             stop()
             try:
-                self._process.wait(2)
+                self._process.wait(STOP_WAIT)
             except subprocess.TimeoutExpired:
                 continue
         self.poll()  # frees the pipes

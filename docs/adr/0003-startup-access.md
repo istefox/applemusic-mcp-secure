@@ -54,7 +54,7 @@ At `music` nothing is sent and no name is looked up. Other HTTP clients in the p
 
 One module starts one program, `/usr/bin/osascript`, with separate arguments, without a shell and with a time limit. It runs only reviewed scripts for Music.app, and data is kept apart from the instructions. Nothing is started at import, at startup or by `status`.
 
-[ADR 0002](0002-write-confirmation.md) adds two uses, and only for a server started in write mode. `osascript` also draws the approval window, with one constant script and the text as an argument. A second program, the Python interpreter of the server, runs one fixed file of this package that reads two macOS permissions of the app that runs the server: at startup, and around each approval. It gets no data and a limit of 2 seconds.
+[ADR 0002](0002-write-confirmation.md) adds two uses, and only for a server started in write mode. `osascript` also draws the approval window, with one constant script and the text as an argument. A second program, the Python interpreter of the server, runs one fixed file of this package that reads two macOS permissions of the app that runs the server: at startup, and around each approval. It gets no data and a limit of 2 seconds, and less while the window is open (ADR 0002, Loop).
 
 ## Files (REQ-06)
 

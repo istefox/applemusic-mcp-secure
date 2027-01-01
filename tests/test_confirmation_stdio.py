@@ -339,7 +339,12 @@ async def _approve(command: list[str], env: dict[str, str], facts: Path) -> dict
         seen["approved"] = await ask("request_approval", first)
         while seen["approved"][0]["state"] in ("awaiting_user", "executing"):
             seen["approved"] = await ask("status", first)
-        seen["again"] = await ask("request_approval", first)
+        seen["again"] = _text(
+            await client.call_tool(
+                "operation", {"action": "request_approval", "operation_id": first}
+            )
+        )
+        seen["kept"] = await ask("status", first)
         seen["withdrawn"] = await ask("cancel", second)
         seen["late"] = await ask("request_approval", second)
         seen["unknown"] = _text(
@@ -367,7 +372,8 @@ def test_a_whole_approval_over_the_protocol(tmp_path: Path) -> None:
         {"type": "track", "id": "T1", "state": "added"},
         {"type": "track", "id": "T2", "state": "added"},
     ]
-    assert seen["again"] == seen["approved"]
+    assert json.loads(seen["again"])["code"] == "unknown_operation"
+    assert seen["kept"] == seen["approved"]
     assert seen["withdrawn"] == seen["late"] == [{"type": "operation", "state": "cancelled"}]
     assert json.loads(seen["unknown"])["code"] == "unknown_operation"
     assert is_constant(seen["write"], "denied")

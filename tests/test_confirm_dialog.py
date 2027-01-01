@@ -47,6 +47,7 @@ from applemusic_mcp.confirmation import (
     State,
     Status,
     Track,
+    UnknownOperation,
 )
 
 ADR = Path(__file__).parents[1] / "docs/adr/0002-write-confirmation.md"
@@ -377,7 +378,53 @@ def test_where_the_window_exists(
 
 
 def host_of(read: Callable[[], Optional[bytes]]) -> Host:
-    return MacChecks(lambda: pytest.fail("not the session"), read).host()
+    return MacChecks(lambda: pytest.fail("not the session"), lambda limit: read()).host()
+
+
+@pytest.mark.parametrize("limit", [None, 0.4])
+def test_the_limit_of_a_reading_reaches_the_child(limit: Optional[float]) -> None:
+    given: list[Optional[float]] = []
+    checks = MacChecks(lambda: pytest.fail("not the session"), lambda each: given.append(each))
+    assert checks.host(limit) == Host(None, None) and given == [limit]
+
+
+class FakeChild:
+    """A child that never answers, and that a signal may not end either."""
+
+    def __init__(self, ends: bool) -> None:
+        self.ends, self.returncode, self.events = ends, None, []  # type: ignore[var-annotated]
+        self.stdout = self
+
+    def communicate(self, timeout: float) -> None:
+        self.events.append(("read", timeout))
+        raise subprocess.TimeoutExpired("child", timeout)
+
+    def kill(self) -> None:
+        self.events.append(("kill", 0.0))
+
+    def wait(self, timeout: float) -> int:
+        self.events.append(("wait", timeout))
+        if not self.ends:
+            raise subprocess.TimeoutExpired("child", timeout)
+        return -9
+
+    def close(self) -> None:
+        self.events.append(("close", 0.0))
+
+
+@pytest.mark.parametrize("ends", [True, False])
+@pytest.mark.parametrize(
+    "limit, whole", [(None, 2.0), (60.0, 2.0), (0.5, 0.5), (0.05, 0.1), (-1.0, 0.1)]
+)
+def test_a_child_is_ended_within_its_limit(
+    monkeypatch: pytest.MonkeyPatch, ends: bool, limit: Optional[float], whole: float
+) -> None:
+    child = FakeChild(ends)
+    monkeypatch.setattr(processes.time, "monotonic", lambda: 50.0)  # type: ignore[attr-defined]
+    monkeypatch.setattr(processes.subprocess, "Popen", lambda *_, **__: child)  # type: ignore[attr-defined]
+    assert processes.read_host_permissions(limit) is None
+    assert [name for name, _ in child.events] == ["read", "kill", "wait", "close"]
+    assert sum(seconds for _, seconds in child.events) == pytest.approx(whole)
 
 
 @pytest.mark.parametrize("controls", [False, True])
@@ -722,7 +769,7 @@ class World:
         self._change()
         return Mac(self.macos.load)
 
-    def _host(self) -> Optional[bytes]:
+    def _host(self, limit: Optional[float] = None) -> Optional[bytes]:
         self._change()
         self.readings += 1
         return self.said
@@ -898,11 +945,14 @@ def test_anything_else_writes_nothing(
 def test_an_approval_is_used_once(world: World) -> None:
     engine = world.parts().engine()
     operation_id = engine.prepare(add()).operation_id
-    while not engine.request_approval(operation_id).final:
-        pass
+    status = engine.request_approval(operation_id)
+    while not status.final:
+        status = engine.status(operation_id)
     for _ in range(3):
-        assert engine.request_approval(operation_id).state is State.EXECUTED
-        engine.cancel(operation_id)
+        with pytest.raises(UnknownOperation):
+            engine.request_approval(operation_id)
+        assert engine.cancel(operation_id) == engine.status(operation_id) == status
+    assert status.state is State.EXECUTED
     assert len(world.calls) == 1 and len(world.windows) == 1
 
 
