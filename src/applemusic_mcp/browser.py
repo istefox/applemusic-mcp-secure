@@ -929,7 +929,7 @@ def clear_session() -> None:
     """Shut the browser engine down and delete the persistent Chrome profile (the
     signed-in Apple ID session). Lets logout/reset hand the user a clean slate so
     the next sign-in can use a different account."""
-    if policy.in_read_only_call():
+    if policy.keeps_credentials():
         destructive.deny()
     capabilities.require("web", "Deleting the browser profile")
     import shutil

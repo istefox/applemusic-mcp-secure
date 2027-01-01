@@ -28,6 +28,18 @@ At `api`, what a read can use depends on the credentials already stored:
 
 Your personal data online (recently played, recommendations, the library without a Mac) is disabled at every level. A Music User Token is not used, wherever it was saved, and `APPLEMUSIC_USER_TOKEN` has no effect: the server says so at startup, without printing the value. See [signing in](sign-in.md#your-account-data).
 
+## Write mode
+
+**This version can't change your music, in write mode either.** The option is there to develop and check the approval: no tool prepares a change yet, and the part that would write to Apple Music isn't connected. Leave it out of your client's config. The design is in [ADR 0002](adr/0002-write-confirmation.md).
+
+- Only `serve --allow-writes`, written in full, turns it on. No variable, preference or tool call does.
+- It needs macOS and the level `music`. With another level the server doesn't start.
+- It adds one tool, `operation`, which asks for the approval of a prepared change, follows it or withdraws it. Every other tool still only reads.
+- Each change would open a window on this Mac with the complete list. Only `Approve` in that window counts, never a word in the chat. Without an answer it closes after 2 minutes and nothing changes.
+- In the window, `Return` and `Esc` always press `Cancel`, also when `Approve` has the focus ring. `Space` presses the button that has the focus.
+- If the app that runs the server has the macOS permission to control the interface, a program could press the button for you. The server then says so on its error output at startup, and the window says so too. If the permission can't be read, the server doesn't start.
+- While it runs, this server can't delete a stored credential or the browser profile. `logout` and `reset` in the terminal still can.
+
 ## Capability matrix
 
 "Default" is a server started with no settings. "Necessary" is about the local reads it offers.
@@ -130,6 +142,7 @@ These are the commands of the launcher. `-h` or `--help` works on each one. With
 |---|---|---|
 | `serve` | `--level` | Starts the server at level `music` or `api`. Your client runs this |
 | `serve` | `--allow-ui` | Refused: the server doesn't start |
+| `serve` | `--allow-writes` | Starts in [write mode](#write-mode), which has no change to offer yet. Without it the server is read-only |
 | `import-key` | `path` | The full path of the `.p8` file, in quotes, or `-` to read the key from standard input. A path that starts in the current folder is not found |
 | `import-key` | `--team-id`, `--key-id` | The two IDs of the key. Without them the command asks. With `-` both are needed |
 | `login`, `signin` | `--dev`, `--safari`, `--chrome`, `--port` | The command isn't available in this version, and refuses its old options too |

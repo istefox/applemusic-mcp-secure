@@ -492,7 +492,13 @@ def cmd_serve(args):
         sys.exit(2)
     from .server import main
 
-    main()
+    if not getattr(args, "allow_writes", False):
+        main()
+        return
+    # Imported only here: a read-only server never loads the code of the approvals.
+    from . import confirm_dialog
+
+    main(write_mode=confirm_dialog.production_parts)
 
 
 def _run(command: Callable[[argparse.Namespace], int], args: argparse.Namespace) -> int:
@@ -526,12 +532,22 @@ def main():
     )
     sub = parser.add_subparsers(dest="command", help="Commands")
 
-    serve = sub.add_parser("serve", help="Run the MCP server (your client calls this)")
+    serve = sub.add_parser(
+        "serve",
+        help="Run the MCP server (your client calls this)",
+        allow_abbrev=False,  # the option below has to be written in full
+    )
     serve.add_argument(
         "--level",
         help="What the server may reach: music (Music.app only, no network) or api "
         "(+ Apple's official music services). Unset: music. The old names web and "
         "full mean api.",
+    )
+    serve.add_argument(
+        "--allow-writes",
+        action="store_true",
+        help="Start in write mode, where a window on this Mac asks you to approve each change "
+        "(macOS, level music only). Unset: read-only. This version has no change to offer yet.",
     )
     # Still parsed, so that an old client config gets the reason and not a usage error.
     serve.add_argument("--allow-ui", action="store_true", help=argparse.SUPPRESS)

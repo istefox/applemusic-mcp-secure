@@ -1612,19 +1612,36 @@ def test_closing_the_engine_waits_a_few_seconds_for_a_write(world: World) -> Non
     assert results[0].state is State.PARTIAL and len(world.written) == 1
 
 
-# ------------------------------------------------------------- nothing leads to it
+# ------------------------------------------------------------- what leads to it
 
 
-def test_no_module_of_the_package_uses_the_engine() -> None:
+def _imports(tree: ast.AST) -> set[str]:
+    """The last part of every name that the code imports."""
+    found = set()
+    for node in ast.walk(tree):
+        names = [alias.name for alias in getattr(node, "names", []) if hasattr(alias, "name")]
+        names.append(getattr(node, "module", None) or "")
+        found |= {name.split(".")[-1] for name in names}
+    return found
+
+
+def test_only_the_confirmed_writes_use_the_engine() -> None:
+    """In ``server`` and ``cli`` the import stands inside the code that the option starts."""
     package = Path(confirmation.__file__).parent
+    engine, users = {"confirmation", "confirm_dialog"}, {}
     for path in package.rglob("*.py"):
-        if path.name == "confirmation.py":
-            continue
-        source = path.read_text(encoding="utf-8")
-        for node in ast.walk(ast.parse(source)):
-            names = [alias.name for alias in getattr(node, "names", []) if hasattr(alias, "name")]
-            names.append(getattr(node, "module", None) or "")
-            assert not any(name.split(".")[-1] == "confirmation" for name in names), path.name
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if path.name not in ("confirmation.py", "confirm_dialog.py") and _imports(tree) & engine:
+            users[path.name] = sorted(
+                getattr(node, "name", type(node).__name__)
+                for node in tree.body
+                if _imports(node) & engine
+            )
+    assert users == {
+        "cli.py": ["cmd_serve"],
+        # ``If`` is the block that only a type checker runs.
+        "server.py": ["If", "_add_operation_tool", "_start_confirmed_writes"],
+    }
 
 
 def test_every_dependency_has_to_be_passed() -> None:

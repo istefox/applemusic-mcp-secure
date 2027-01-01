@@ -5,7 +5,9 @@ row in ``TOOLS``. A tool call is checked against that table once, in
 ``server._tool``, before the dispatcher runs and therefore before any
 AppleScript, HTTP request or file access. Whatever has no row is refused.
 
-The mode is a property of the running server, decided in ``current_mode``.
+The mode is a property of the running server, told by ``current_mode``. In both modes
+these tools only read. The mode with confirmed writes adds one tool, ``operation``,
+which has its own small table and can only ask for, follow or withdraw an approval.
 Nothing a client sends, no permission level and no saved preference takes part.
 
 A read that the mode allows still needs a way to its data. ``routes`` says which
@@ -33,9 +35,10 @@ from .safe_output import MAX_LIMIT, TRUST_NOTICE
 
 
 class Mode(Enum):
-    """How the server runs. A write mode does not exist yet."""
+    """How the server runs."""
 
     READ_ONLY = "read-only"
+    CONFIRMED_WRITES = "confirmed writes"  # a person approves each one (ADR 0002)
 
 
 class Access(Enum):
@@ -259,14 +262,23 @@ EXCLUDED_SUB_ACTIONS: Final[Mapping[tuple[str, str], frozenset[str]]] = MappingP
 # -- mode ---------------------------------------------------------------------
 
 
-def current_mode() -> Mode:
-    """Return the mode of this server.
+# Set once by ``enter_confirmed_writes``; nothing in the package sets it back.
+_confirmed_writes = False
 
-    This is the single place where the mode is decided. It takes no input on
-    purpose: a startup option for another mode, and the conditions that mode
-    has, belong here and nowhere else.
-    """
-    return Mode.READ_ONLY
+
+def enter_confirmed_writes() -> None:
+    """Put this process in the mode with confirmed writes, until it ends.
+
+    Only ``server.main`` calls it, for the startup option and after
+    ``confirm_dialog.startup_check`` accepted it. It takes no value, so no
+    setting, variable or preference can be passed through it by mistake."""
+    global _confirmed_writes
+    _confirmed_writes = True
+
+
+def current_mode() -> Mode:
+    """Return the mode of this server. It is read-only unless the startup changed it."""
+    return Mode.CONFIRMED_WRITES if _confirmed_writes else Mode.READ_ONLY
 
 
 _in_read_only_call: ContextVar[bool] = ContextVar("applemusic_read_only_call", default=False)
@@ -289,6 +301,17 @@ def read_only_call() -> Iterator[None]:
 def in_read_only_call() -> bool:
     """Whether the current code runs inside ``read_only_call``."""
     return _in_read_only_call.get()
+
+
+def keeps_credentials() -> bool:
+    """Whether the current code may not delete a credential or the browser profile.
+
+    A read says so through its context, which a new thread does not inherit. The thread
+    that makes an approved change is such a thread, so in that mode the answer is the
+    same for the whole process. The command line runs in another process, in no mode
+    with confirmed writes, and can still delete them.
+    """
+    return in_read_only_call() or current_mode() is not Mode.READ_ONLY
 
 
 # -- check --------------------------------------------------------------------
@@ -407,8 +430,10 @@ def authorize(tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         PolicyDenied: The call is not a read, or the table does not know it.
         PolicyError: The server runs in a mode this function does not know.
     """
-    if current_mode() is not Mode.READ_ONLY:
+    if not isinstance(current_mode(), Mode):
         raise PolicyError("no rules exist for this mode")
+    if tool == OPERATION:
+        return _authorize_operation(arguments)
 
     rules = TOOLS.get(tool, {})
     requested = arguments.get("action")
@@ -445,6 +470,28 @@ def authorize(tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     if "export" in checked:
         checked["export"] = "none"
     return checked
+
+
+# The tool of the mode with confirmed writes, and all it can do. It is not in ``TOOLS``:
+# it does not exist in the read-only mode, and none of its actions is a read or a write.
+OPERATION: Final = "operation"
+OPERATION_ACTIONS: Final = ("request_approval", "status", "cancel")
+_OPERATION_ID_RE: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _authorize_operation(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Check a call of ``operation``: its mode, its action, and its two arguments."""
+    if current_mode() is not Mode.CONFIRMED_WRITES:
+        raise PolicyDenied(
+            f"{OPERATION} was not run (changes capability): this server is read-only."
+        )
+    action = _match(arguments.get("action"), OPERATION_ACTIONS)
+    if action is None or set(arguments) != {"action", "operation_id"}:
+        raise PolicyDenied(f"{OPERATION} has no such action; nothing was run.")
+    operation_id = arguments["operation_id"]
+    if not isinstance(operation_id, str) or not _OPERATION_ID_RE.fullmatch(operation_id):
+        raise PolicyDenied(f"{OPERATION} needs the ID of an operation; nothing was run.")
+    return {"action": action, "operation_id": operation_id}
 
 
 # -- routes -------------------------------------------------------------------
@@ -669,8 +716,11 @@ def validate(tools: Iterable[str]) -> None:
     try:
         if not isinstance(current_mode(), Mode):
             raise PolicyError("unknown mode")
-        if (registered := set(tools)) != set(TOOLS):
-            names = ", ".join(sorted(registered ^ set(TOOLS)))
+        expected = set(TOOLS)
+        if current_mode() is Mode.CONFIRMED_WRITES:
+            expected.add(OPERATION)
+        if (registered := set(tools)) != expected:
+            names = ", ".join(sorted(registered ^ expected))
             raise PolicyError(f"tools and policy do not match: {names}")
         for tool, rules in TOOLS.items():
             if not rules:

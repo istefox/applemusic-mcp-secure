@@ -92,6 +92,19 @@ _SOURCE_WORDS = frozenset(("deep_link", "ui_catalog", "ui_search"))
 # this field, because it would tell the assistant that the permission matters.
 HOST_STATE_KEY = "host_state"
 _HOST_STATES = ("absent", "present")
+# How an approved operation ended, and why (``confirmation.State`` and its reasons). Each key
+# has its own words, for the same reason as the one above.
+_RESULT_WORDS = {
+    "approval_state": frozenset(
+        "executed partial failed rejected expired cancelled refused".split()
+    ),
+    "approval_reason": frozenset(
+        "host session channel storage changed too_long too_fast window_error".split()
+    ),
+    "approval_outcomes": frozenset(
+        "added created already_present not_found failed unknown not_attempted".split()
+    ),
+}
 _STOREFRONT_RE = re.compile(r"[a-z]{2}")
 
 _OUTCOMES = ("ok", "partial", "error")
@@ -146,6 +159,8 @@ def _clean_value(key: str, value: Any, names: bool) -> Any:
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_clean_value(key, item, names) for item in value]
     text = value if isinstance(value, str) else str(value)
+    if key in _RESULT_WORDS:
+        return text if text in _RESULT_WORDS[key] else HIDDEN
     if text in (_SOURCE_WORDS if key == "source" else _WORDS if key in _WORD_KEYS else ()):
         return text
     if _SECRET_KEY_RE.search(key):
@@ -371,6 +386,60 @@ def _encode(entry: dict[str, Any]) -> bytes:
     return json.dumps(entry).encode("utf-8") + b"\n"
 
 
+class AuditUnavailable(RuntimeError):
+    """A row that has to be written was not. The text is constant."""
+
+
+def _append(row: dict[str, Any]) -> bool:
+    """Clean a row and write it. Returns False when it does not fit the size limit."""
+    entry = _clean_entry(row, _now(), names_enabled())
+    line = _encode(entry)
+    if len(line) > MAX_LOG_SIZE:
+        entry["details"] = {"truncated": True}
+        entry.pop("undo_info", None)
+        line = _encode(entry)
+    log_path = get_audit_log_path()
+    with _locked(log_path):
+        # Not the time of the row: the wait for the lock could have been long.
+        _maintain(log_path, _now())
+        if len(line) > MAX_LOG_SIZE or not _rotate_if_needed(log_path, len(line)):
+            return False
+        _folder(log_path).append(log_path.name, line)
+    return True
+
+
+def require_writable() -> None:
+    """Check that a row could be written now, without writing one.
+
+    Raises:
+        AuditUnavailable: The log can't be opened, locked or extended.
+    """
+    try:
+        log_path = get_audit_log_path()
+        with _locked(log_path):
+            _folder(log_path).append(log_path.name, b"")
+    except Exception as e:  # noqa: BLE001 - whatever it is, a row would be lost
+        raise AuditUnavailable("the audit log can't be written") from e
+
+
+def record(action: str, details: dict[str, Any]) -> None:
+    """Write a row that the caller depends on. Unlike ``log_action``, it raises.
+
+    Args:
+        action: The action type.
+        details: Action-specific details.
+
+    Raises:
+        AuditUnavailable: The row is not in the log.
+    """
+    try:
+        written = _append({"action": action, "details": details})
+    except Exception as e:  # noqa: BLE001 - whatever it is, the row is not there
+        raise AuditUnavailable("the audit log can't be written") from e
+    if not written:
+        raise AuditUnavailable("the audit log is full")
+
+
 def log_action(
     action: str,
     details: dict[str, Any],
@@ -387,22 +456,8 @@ def log_action(
         undo_info: Optional information about the state before this action
     """
     try:
-        when = _now()
-        row = {"action": action, "details": details, "undo_info": undo_info}
-        entry = _clean_entry(row, when, names_enabled())
-        line = _encode(entry)
-        if len(line) > MAX_LOG_SIZE:
-            entry["details"] = {"truncated": True}
-            entry.pop("undo_info", None)
-            line = _encode(entry)
-        log_path = get_audit_log_path()
-        with _locked(log_path):
-            # Not ``when``: the wait for the lock could have been long.
-            _maintain(log_path, _now())
-            if len(line) > MAX_LOG_SIZE or not _rotate_if_needed(log_path, len(line)):
-                logger.warning("Audit log entry not written: it doesn't fit the size limit")
-                return
-            _folder(log_path).append(log_path.name, line)
+        if not _append({"action": action, "details": details, "undo_info": undo_info}):
+            logger.warning("Audit log entry not written: it doesn't fit the size limit")
     except Exception as e:  # noqa: BLE001 - auditing must not break the operation
         logger.warning("Failed to write audit log: %s", e)
 

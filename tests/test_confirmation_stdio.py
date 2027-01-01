@@ -1,4 +1,4 @@
-"""The public entry points stay read-only while the confirmation engine exists.
+"""The public entry points are read-only unless the startup option asks for more.
 
 The real server runs in a child process, started in each way that the package offers. Traps
 stand where the child would start a program, use the network or load the keychain.
@@ -7,6 +7,7 @@ stand where the child would start a program, use the network or load the keychai
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import socket
 import subprocess
@@ -145,7 +146,16 @@ def _failed(result: Any) -> bool:
 
 @pytest.mark.parametrize(
     "arguments",
-    [["serve", "--level", "write"], ["serve", "--write"], ["serve", "--confirm"], ["operation"]],
+    [
+        ["serve", "--level", "write"],
+        ["serve", "--write"],
+        ["serve", "--confirm"],
+        ["operation"],
+        ["serve", "--allow"],
+        ["serve", "--allow-write"],
+        ["serve", "--allow-writes=1"],
+        ["--allow-writes"],
+    ],
 )
 def test_no_option_turns_a_write_mode_on(tmp_path: Path, arguments: list[str]) -> None:
     home, trap = Path(os.path.realpath(tmp_path)) / "home", tmp_path / "trap"
@@ -244,3 +254,124 @@ def test_the_trap_stops_the_keychain_before_any_call(tmp_path: Path, way_in: str
     assert done.returncode == 1
     assert done.stderr.splitlines()[-1] == "OSError: not in this test"
     assert trap.read_text().splitlines() == ["keychain", "ended"]
+
+
+# ------------------------------------------------------------ with confirmed writes
+
+
+@pytest.mark.parametrize("extra", [{}, {"APPLEMUSIC_ALLOW_UI": "1"}], ids=["option", "with ui"])
+def test_the_option_does_not_start_without_a_window(tmp_path: Path, extra: dict[str, str]) -> None:
+    """Off the Mac there is no window. On it, the trap stops the read of the permissions."""
+    home, trap = Path(os.path.realpath(tmp_path)) / "home", tmp_path / "trap"
+    home.mkdir()
+    done = subprocess.run(
+        [sys.executable, "-c", _LAUNCHER, str(trap), "applemusic_mcp", "serve", "--allow-writes"],
+        env=_environment(home, **extra),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 2 and done.stdout == ""
+    assert done.stderr.startswith("applemusic-mcp-secure: ")
+    noted = trap.read_text().splitlines()
+    tried = ["subprocess.Popen"] if sys.platform == "darwin" and not extra else []
+    assert [event for event in noted if "." in event] == tried
+    assert "ended" in noted
+
+
+# The real server, with the stand-ins of ``test_confirmation`` and two prepared operations.
+_WRITE_LAUNCHER = """
+import json, sys
+from pathlib import Path
+
+trap, facts, written, folder, tests = sys.argv[1:]
+
+def guard(event, given):
+    if event in ("subprocess.Popen", "os.posix_spawn", "os.exec", "os.system", "socket.connect"):
+        with open(trap, "a") as log:
+            log.write(event + "\\n")
+        raise OSError("not in this test")
+
+sys.path.insert(0, tests)
+from tests.test_confirmation import World, add
+from applemusic_mcp import server
+
+world = World(Path(folder))
+world.channel = world.checks = world
+make, write = world.engine, world.add
+
+def engine():
+    made = make()
+    ids = [made.prepare(add(1, 2)).operation_id, made.prepare(add(3)).operation_id]
+    Path(facts).write_text(json.dumps(ids))
+    return made
+
+def add_one(operation, track):
+    # On disk at once: a client may end the process before it has closed.
+    with open(written, "a") as log:
+        log.write(track.id + "\\n")
+    return write(operation, track)
+
+world.engine, world.add = engine, add_one
+sys.addaudithook(guard)
+server.main(write_mode=lambda: world)
+"""
+
+
+async def _approve(command: list[str], env: dict[str, str], facts: Path) -> dict[str, Any]:
+    parameters = StdioServerParameters(command=sys.executable, args=command, env=env)
+    seen: dict[str, Any] = {}
+    async with stdio_client(parameters) as streams, ClientSession(*streams) as client:
+        await client.initialize()
+        tools = (await client.list_tools()).tools
+        seen["tool"] = next(tool for tool in tools if tool.name == "operation")
+        first, second = json.loads(facts.read_text())
+
+        async def ask(action: str, operation_id: str) -> list[dict[str, Any]]:
+            result = await client.call_tool(
+                "operation", {"action": action, "operation_id": operation_id}
+            )
+            items: list[dict[str, Any]] = json.loads(_text(result))["data"]["items"]
+            return items
+
+        seen["approved"] = await ask("request_approval", first)
+        while seen["approved"][0]["state"] in ("awaiting_user", "executing"):
+            seen["approved"] = await ask("status", first)
+        seen["again"] = await ask("request_approval", first)
+        seen["withdrawn"] = await ask("cancel", second)
+        seen["late"] = await ask("request_approval", second)
+        seen["unknown"] = _text(
+            await client.call_tool("operation", {"action": "status", "operation_id": "made-up"})
+        )
+        seen["write"] = _text(
+            await client.call_tool("playlist", {"action": "create", "name": "New list"})
+        )
+        seen["config"] = _text(await client.call_tool("config", {"action": "info"}))
+    return seen
+
+
+def test_a_whole_approval_over_the_protocol(tmp_path: Path) -> None:
+    root = Path(os.path.realpath(tmp_path))
+    home, trap, facts, written = (root / name for name in ("home", "trap", "facts", "written"))
+    home.mkdir()
+    places = [trap, facts, written, root / "confirm", Path(__file__).parents[1]]
+    command = ["-c", _WRITE_LAUNCHER, *map(str, places)]
+    seen = asyncio.run(asyncio.wait_for(_approve(command, _environment(home), facts), 90))
+
+    schema = getattr(seen["tool"], "inputSchema", None) or seen["tool"].input_schema
+    assert set(schema["properties"]) == set(schema["required"]) == {"action", "operation_id"}
+    assert seen["approved"] == [
+        {"type": "operation", "state": "executed"},
+        {"type": "track", "id": "T1", "state": "added"},
+        {"type": "track", "id": "T2", "state": "added"},
+    ]
+    assert seen["again"] == seen["approved"]
+    assert seen["withdrawn"] == seen["late"] == [{"type": "operation", "state": "cancelled"}]
+    assert json.loads(seen["unknown"])["code"] == "unknown_operation"
+    assert is_constant(seen["write"], "denied")
+    assert json.loads(seen["config"])["code"] == "ok" and "read-only" not in seen["config"]
+    # The writer was reached for the approved operation only, once for each track.
+    assert written.read_text().split() == ["T1", "T2"]
+    assert not trap.exists()

@@ -134,7 +134,7 @@ def _unrestricted_level(monkeypatch):
     So these tests say nothing about what production may reach. Tests about that
     take ``production_level``, which undoes all of it. It also keeps a level
     exported in the developer's shell out of the suite."""
-    from applemusic_mcp import amp_api, apple_api, capabilities, paths, server
+    from applemusic_mcp import amp_api, apple_api, capabilities, paths, policy, server
 
     monkeypatch.delenv("APPLEMUSIC_LEVEL", raising=False)
     monkeypatch.delenv("APPLEMUSIC_ALLOW_UI", raising=False)
@@ -143,6 +143,7 @@ def _unrestricted_level(monkeypatch):
         "full", network=True, web=True, ui=True, explicit=False, account=True
     )
     monkeypatch.setattr(capabilities, "_frozen", record)
+    monkeypatch.setattr(policy, "_confirmed_writes", False)  # also undoes what a test sets
     monkeypatch.setattr(paths, "_pinned", None)
     for module in (server, amp_api, apple_api):
         monkeypatch.setattr(module, "requests", requests)
@@ -186,6 +187,8 @@ def _refuse_osascript(monkeypatch):
                 "(or the helper that calls it) instead of driving Music.app or Safari. "
                 "Live AppleScript belongs in the ui / ui_live gates."
             )
+        if not isinstance(args, str) and any("_host_permissions" in str(each) for each in args):
+            pytest.fail("Blocked a real read of the macOS permissions: pass a fake reader.")
         _real_popen_init(self, args, *rest, **kwargs)
 
     monkeypatch.setattr(subprocess.Popen, "__init__", _guard)

@@ -1,7 +1,11 @@
 """The only place that starts another program (ADR 0003, REQ-05).
 
-One program is allowed, ``/usr/bin/osascript``, by absolute path so that ``PATH``
-cannot choose another one, with separate arguments and never through a shell.
+A read-only server starts one program, ``/usr/bin/osascript``, by absolute path so that
+``PATH`` cannot choose another one, with separate arguments and never through a shell.
+
+A server with confirmed writes (ADR 0002) also starts two fixed commands, which take nothing
+from a caller but the text of the window: the window itself, and a copy of the running Python
+that reads two permission checks.
 
 AppleScript is itself a way to run programs and to reach other apps, so the
 script is checked before it starts: it may address Music.app and nothing else.
@@ -11,14 +15,34 @@ only if their capability is on, which no startup setting can do today.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
-from typing import Final
+import sys
+from pathlib import Path
+from typing import Final, Optional
 
 from . import capabilities
 
 OSASCRIPT: Final = "/usr/bin/osascript"
 TIMEOUT: Final = 30.0
+
+WINDOW_TITLE: Final = "Apple Music MCP"
+WINDOW_SECONDS: Final = 120
+# The constant of ADR 0002. It names no app, and the text arrives as an argument: data only.
+WINDOW_SCRIPT: Final = """on run argv
+	set dialogTitle to item 1 of argv
+	set dialogText to item 2 of argv
+	set waitSeconds to (item 3 of argv) as integer
+	set answer to display dialog dialogText with title dialogTitle buttons {"Cancel", "Approve"} default button "Cancel" cancel button "Cancel" with icon caution giving up after waitSeconds
+	if (gave up of answer) is false and (button returned of answer) is "Approve" then return "approved"
+	return "refused"
+end run
+"""  # noqa: E501 - byte for byte the constant of the ADR
+HOST_TIMEOUT: Final = 2.0
+_HOST_READER: Final = Path(__file__).with_name("_host_permissions.py")
+# Nothing of the environment of the server reaches the two commands of the approvals.
+_BARE_ENVIRONMENT: Final = {"PATH": "/usr/bin:/bin", "LC_CTYPE": "UTF-8"}
 
 # One pass over the source, so that a quote inside a comment, or "--" inside a
 # string, is read for what it is. AppleScript also has "#" comments.
@@ -138,6 +162,57 @@ def run_applescript(script: str) -> tuple[bool, str]:
     return result.returncode == 0, (
         result.stdout if result.returncode == 0 else result.stderr
     ).strip()
+
+
+def start_window(text: str) -> subprocess.Popen[str]:
+    """Open the approval window, without waiting for it.
+
+    Args:
+        text: What it says.
+
+    Returns:
+        The process that draws it. It inherits no open file, so it can't hold a lock.
+
+    Raises:
+        OSError: It did not start.
+    """
+    return subprocess.Popen(
+        [OSASCRIPT, "-e", WINDOW_SCRIPT, WINDOW_TITLE, text, str(WINDOW_SECONDS)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd="/",
+        env=_BARE_ENVIRONMENT,
+        close_fds=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
+def read_host_permissions() -> Optional[bytes]:
+    """Read two permission checks of the app that hosts this server, in a new process.
+
+    It is a plain child, so macOS holds the same app responsible for it.
+
+    Returns:
+        What the child printed, or None when it did not start, end well or end in time.
+    """
+    if not sys.executable or not os.path.isabs(sys.executable):
+        return None
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", str(_HOST_READER)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd="/",
+            env=_BARE_ENVIRONMENT,
+            timeout=HOST_TIMEOUT,
+            check=False,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
 
 
 def refuse_program(feature: str, cap: str) -> None:

@@ -461,7 +461,7 @@ AM-005C sets the values and tests them with a program and a connection that do n
 |---|---|
 | Prepared | `Prepared. Nothing has changed.` Then the preview, the ID and how to ask for the window |
 | Waiting | `Waiting for the person at the Mac. Nothing has changed. The answer belongs to that person.` |
-| Refused by the person, or no answer | `Not approved. Nothing has changed. Do not prepare it again unless the user asks.` |
+| Refused by the person, or no answer | `Not approved. Nothing has changed. Do not prepare it again unless the user asks.` When the person refused, also `In the window, the Return key always presses Cancel.` |
 | Refused by the server | `Not possible: {reason}. Nothing has changed.` One short fixed sentence for each reason code |
 | Busy | `Another change is waiting or running. Nothing has changed.` |
 | Paused | `Approval requests are paused. Nothing has changed. Wait until the user asks again.` |

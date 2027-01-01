@@ -1,8 +1,9 @@
 """The engine that turns a person's answer into one write (docs/adr/0002-write-confirmation.md).
 
-Nothing in this package imports it yet, and no setting can: the window, the checks of the
-Mac and the writes to Apple Music are not built. Whoever creates an ``Engine`` passes all
-of them as Python objects, and there is no default for any.
+Only ``confirm_dialog`` and ``server`` import it, and only for a server started with the
+option for confirmed writes. Whoever creates an ``Engine`` passes the window, the checks of
+the Mac, the library and the writer as Python objects, and there is no default for any. The
+writes to Apple Music are not built: that server passes a writer that refuses.
 
 The rules that everything here serves:
 
@@ -386,6 +387,24 @@ class HostState(str, Enum):
     PRESENT = "present"
 
 
+def host_state(host: Host) -> Optional[HostState]:
+    """Tell the state of the hosting app from its two permission checks.
+
+    Args:
+        host: What was read.
+
+    Returns:
+        The state, or None when it is not known. Only exact values count: 1 is not a
+        permission, and 0 or None is not its absence.
+    """
+    permissions = (host.controls_interface, host.posts_events)
+    if any(each is True for each in permissions):
+        return HostState.PRESENT
+    if all(each is False for each in permissions):
+        return HostState.ABSENT
+    return None
+
+
 @dataclass(frozen=True)
 class Answer:
     """How the window process ended.
@@ -543,6 +562,8 @@ _REASONS: Final = {
     "too_fast": "the answer came too early",
     "window_error": "the window did not work",
 }
+# The person may have pressed Return to approve: it presses Cancel, whatever has the focus.
+_RETURN_KEY: Final = " In the window, the Return key always presses Cancel."
 _NOT_APPROVED: Final = (
     "Not approved. Nothing has changed. Do not prepare it again unless the user asks."
 )
@@ -559,7 +580,7 @@ _TEXTS: Final = {
         "Check the playlist before preparing it again."
     ),
     State.FAILED: "Approved, but nothing was written.",
-    State.REJECTED: _NOT_APPROVED,
+    State.REJECTED: _NOT_APPROVED + _RETURN_KEY,
     State.EXPIRED: _NOT_APPROVED,
     State.CANCELLED: "Cancelled. Nothing has changed.",
 }
@@ -1211,16 +1232,12 @@ class Engine:
         if type(record) not in _ALLOWED:
             raise _refused("host")
         try:
-            host = self._checks.host()
-            permissions = (host.controls_interface, host.posts_events)
+            state = host_state(self._checks.host())
         except Exception:  # noqa: BLE001 - what can't be read is not known
             raise _refused("host") from None
-        # Exact values again: 1 is not a permission, and 0 or None is not its absence.
-        if any(each is True for each in permissions):
-            return HostState.PRESENT
-        if all(each is False for each in permissions):
-            return HostState.ABSENT
-        raise _refused("host")
+        if state is None:
+            raise _refused("host")
+        return state
 
     def _check_unchanged(self, record: Operation, host: HostState) -> None:
         """Refuse if the Mac can't be used any more, or the hosting app changed.
