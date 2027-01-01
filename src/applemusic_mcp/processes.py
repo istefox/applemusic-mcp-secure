@@ -41,7 +41,7 @@ WINDOW_SCRIPT: Final = """on run argv
 end run
 """  # noqa: E501 - byte for byte the constant of the ADR
 HOST_TIMEOUT: Final = 2.0  # at most, with the end of a child that is too slow
-_HOST_CLEANUP: Final = 0.1
+_HOST_CLEANUP: Final = 0.1  # kept free of that time, to end the child
 _HOST_READER: Final = Path(__file__).with_name("_host_permissions.py")
 # Nothing of the environment of the server reaches the two commands of the approvals.
 _BARE_ENVIRONMENT: Final = {"PATH": "/usr/bin:/bin", "LC_CTYPE": "UTF-8"}
@@ -201,11 +201,14 @@ def read_host_permissions(limit: Optional[float] = None) -> Optional[bytes]:
 
     Returns:
         What the child printed, or None when it did not start, end well or end in time.
+        Without the time to end a child, none is started.
     """
     if not sys.executable or not os.path.isabs(sys.executable):
         return None
     allowed = HOST_TIMEOUT if limit is None else min(limit, HOST_TIMEOUT)
-    until = time.monotonic() + allowed - _HOST_CLEANUP  # the start of the child counts too
+    if allowed <= _HOST_CLEANUP:
+        return None
+    until = time.monotonic() + allowed  # one moment for start, read and end together
     try:
         child = subprocess.Popen(
             [sys.executable, "-I", "-S", "-B", str(_HOST_READER)],
@@ -220,19 +223,23 @@ def read_host_permissions(limit: Optional[float] = None) -> Optional[bytes]:
     # Not ``subprocess.run``: after the signal it waits for the child without a limit, and
     # the caller has a window to close.
     try:
-        output, _ = child.communicate(timeout=max(0.0, until - time.monotonic()))
+        left = until - _HOST_CLEANUP - time.monotonic()
+        if left <= 0:  # the start took it all
+            return None
+        output, _ = child.communicate(timeout=left)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     finally:
         if child.returncode is None:
             child.kill()
             try:
-                child.wait(_HOST_CLEANUP)
+                child.wait(max(0.0, until - time.monotonic()))
             except subprocess.TimeoutExpired:
                 pass  # Python collects it when it starts the next one
             if child.stdout is not None:
                 child.stdout.close()
-    return output if child.returncode == 0 else None
+    # ``communicate`` can return late, for example after the Mac slept.
+    return output if child.returncode == 0 and time.monotonic() <= until else None
 
 
 def refuse_program(feature: str, cap: str) -> None:

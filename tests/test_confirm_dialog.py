@@ -389,42 +389,109 @@ def test_the_limit_of_a_reading_reaches_the_child(limit: Optional[float]) -> Non
 
 
 class FakeChild:
-    """A child that never answers, and that a signal may not end either."""
+    """A child on a clock of its own: each step takes the seconds that the test gives."""
 
-    def __init__(self, ends: bool) -> None:
-        self.ends, self.returncode, self.events = ends, None, []  # type: ignore[var-annotated]
+    def __init__(
+        self, *, start: float = 0.0, read: float = 60.0, kill: float = 0.0, ends: bool = True
+    ) -> None:
+        self.now = 50.0
+        self.start, self.read, self.signal, self.ends = start, read, kill, ends
+        self.returncode: Optional[int] = None
+        self.events: list[tuple[str, float]] = []
         self.stdout = self
 
-    def communicate(self, timeout: float) -> None:
+    def popen(self, *_: Any, **__: Any) -> "FakeChild":
+        self.events.append(("start", self.now))
+        self.now += self.start
+        return self
+
+    def communicate(self, timeout: float) -> tuple[bytes, None]:
         self.events.append(("read", timeout))
-        raise subprocess.TimeoutExpired("child", timeout)
+        if self.read > timeout and self.read >= 60:
+            self.now += timeout
+            raise subprocess.TimeoutExpired("child", timeout)
+        self.now += self.read  # it may return late too, when this process was not running
+        self.returncode = 0
+        return NO_PERMISSION, None
 
     def kill(self) -> None:
-        self.events.append(("kill", 0.0))
+        self.events.append(("kill", self.now))
+        self.now += self.signal
 
     def wait(self, timeout: float) -> int:
         self.events.append(("wait", timeout))
         if not self.ends:
+            self.now += timeout
             raise subprocess.TimeoutExpired("child", timeout)
         return -9
 
     def close(self) -> None:
-        self.events.append(("close", 0.0))
+        self.events.append(("close", self.now))
+
+    def answer(self, monkeypatch: pytest.MonkeyPatch, limit: Optional[float]) -> Optional[bytes]:
+        monkeypatch.setattr(processes.time, "monotonic", lambda: self.now)  # type: ignore[attr-defined]
+        monkeypatch.setattr(processes.subprocess, "Popen", self.popen)  # type: ignore[attr-defined]
+        return processes.read_host_permissions(limit)
+
+    @property
+    def names(self) -> list[str]:
+        return [name for name, _ in self.events]
 
 
 @pytest.mark.parametrize("ends", [True, False])
-@pytest.mark.parametrize(
-    "limit, whole", [(None, 2.0), (60.0, 2.0), (0.5, 0.5), (0.05, 0.1), (-1.0, 0.1)]
-)
+@pytest.mark.parametrize("limit, whole", [(None, 2.0), (60.0, 2.0), (0.5, 0.5), (0.15, 0.15)])
 def test_a_child_is_ended_within_its_limit(
     monkeypatch: pytest.MonkeyPatch, ends: bool, limit: Optional[float], whole: float
 ) -> None:
-    child = FakeChild(ends)
-    monkeypatch.setattr(processes.time, "monotonic", lambda: 50.0)  # type: ignore[attr-defined]
-    monkeypatch.setattr(processes.subprocess, "Popen", lambda *_, **__: child)  # type: ignore[attr-defined]
-    assert processes.read_host_permissions(limit) is None
-    assert [name for name, _ in child.events] == ["read", "kill", "wait", "close"]
-    assert sum(seconds for _, seconds in child.events) == pytest.approx(whole)
+    child = FakeChild(ends=ends)
+    assert child.answer(monkeypatch, limit) is None
+    assert child.names == ["start", "read", "kill", "wait", "close"]
+    assert dict(child.events)["read"] == pytest.approx(whole - 0.1)
+    assert dict(child.events)["wait"] == pytest.approx(0.1)
+    assert child.now <= 50.0 + whole + 1e-9
+
+
+@pytest.mark.parametrize("limit", [0.1, 0.05, 0.0, -1.0])
+def test_no_child_starts_without_the_time_to_end_it(
+    monkeypatch: pytest.MonkeyPatch, limit: float
+) -> None:
+    child = FakeChild(read=0.0)
+    assert child.answer(monkeypatch, limit) is None
+    assert child.events == [] and child.now == 50.0
+
+
+@pytest.mark.parametrize("start, rest", [(0.45, 0.05), (0.5, 0.0), (0.7, 0.0)])
+def test_a_slow_start_leaves_only_the_rest_for_the_end(
+    monkeypatch: pytest.MonkeyPatch, start: float, rest: float
+) -> None:
+    child = FakeChild(start=start, read=0.0, ends=False)
+    assert child.answer(monkeypatch, 0.5) is None
+    assert child.names == ["start", "kill", "wait", "close"]  # nothing is read any more
+    assert dict(child.events)["wait"] == pytest.approx(rest)
+    assert child.now == pytest.approx(50.0 + start + rest)
+
+
+@pytest.mark.parametrize("kill, rest", [(0.06, 0.04), (0.3, 0.0)])
+def test_the_wait_after_the_signal_gets_only_the_rest(
+    monkeypatch: pytest.MonkeyPatch, kill: float, rest: float
+) -> None:
+    child = FakeChild(kill=kill, ends=False)
+    assert child.answer(monkeypatch, 0.5) is None
+    assert dict(child.events)["wait"] == pytest.approx(rest)
+
+
+@pytest.mark.parametrize("limit, whole", [(0.5, 0.5), (None, 2.0)])
+@pytest.mark.parametrize("over, expected", [(-0.01, NO_PERMISSION), (0.01, None)])
+def test_an_answer_after_the_limit_does_not_count(
+    monkeypatch: pytest.MonkeyPatch,
+    limit: Optional[float],
+    whole: float,
+    over: float,
+    expected: Optional[bytes],
+) -> None:
+    child = FakeChild(read=whole + over)
+    assert child.answer(monkeypatch, limit) == expected
+    assert child.names == ["start", "read"]
 
 
 @pytest.mark.parametrize("controls", [False, True])
