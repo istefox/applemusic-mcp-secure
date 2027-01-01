@@ -412,8 +412,9 @@ def test_an_error_inside_says_nothing(
 def test_the_tool_has_two_parameters(ask: Ask, app: types.SimpleNamespace) -> None:
     function, options = app.tools["operation"]
     assert list(inspect.signature(function).parameters) == ["action", "operation_id"]
-    hints = options["annotations"]
-    assert hints.readOnlyHint is False and hints.destructiveHint is False
+    # As a client gets them: the names of the Python fields differ between the SDK versions.
+    hints = options["annotations"].model_dump(by_alias=True, exclude_none=True)
+    assert hints["readOnlyHint"] is False and hints["destructiveHint"] is False
 
 
 def _give_up(app: types.SimpleNamespace, action: str, operation_id: str, ready: Any) -> None:

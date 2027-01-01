@@ -298,6 +298,9 @@ sys.path.insert(0, tests)
 from tests.test_confirmation import World, add
 from applemusic_mcp import server
 
+# Off the Mac the server hides every tool that needs Music.app, and then a write would only
+# meet an unknown tool. This test is about the refusal of a write by a tool that is there.
+server.APPLESCRIPT_AVAILABLE = True
 world = World(Path(folder))
 world.channel = world.checks = world
 make, write = world.engine, world.add
@@ -326,6 +329,7 @@ async def _approve(command: list[str], env: dict[str, str], facts: Path) -> dict
     async with stdio_client(parameters) as streams, ClientSession(*streams) as client:
         await client.initialize()
         tools = (await client.list_tools()).tools
+        seen["offered"] = {tool.name for tool in tools}
         seen["tool"] = next(tool for tool in tools if tool.name == "operation")
         first, second = json.loads(facts.read_text())
 
@@ -376,7 +380,7 @@ def test_a_whole_approval_over_the_protocol(tmp_path: Path) -> None:
     assert seen["kept"] == seen["approved"]
     assert seen["withdrawn"] == seen["late"] == [{"type": "operation", "state": "cancelled"}]
     assert json.loads(seen["unknown"])["code"] == "unknown_operation"
-    assert is_constant(seen["write"], "denied")
+    assert "playlist" in seen["offered"] and is_constant(seen["write"], "denied")
     assert json.loads(seen["config"])["code"] == "ok" and "read-only" not in seen["config"]
     # The writer was reached for the approved operation only, once for each track.
     assert written.read_text().split() == ["T1", "T2"]
