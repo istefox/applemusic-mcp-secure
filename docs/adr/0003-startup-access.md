@@ -54,6 +54,8 @@ At `music` nothing is sent and no name is looked up. Other HTTP clients in the p
 
 One module starts one program, `/usr/bin/osascript`, with separate arguments, without a shell and with a time limit. It runs only reviewed scripts for Music.app, and data is kept apart from the instructions. Nothing is started at import, at startup or by `status`.
 
+[ADR 0002](0002-write-confirmation.md) adds two uses, and only for a server started in write mode. `osascript` also draws the approval window, with one constant script and the text as an argument. A second program, the Python interpreter of the server, runs one fixed file of this package that reads two macOS permissions of the app that runs the server: at startup, and around each approval. It gets no data and a limit of 2 seconds, and less while the window is open (ADR 0002, Loop).
+
 ## Files (REQ-06)
 
 State lives in dedicated folders, by default `~/.config/applemusic-mcp`, `~/.cache/applemusic-mcp` and `~/.applemusic-mcp`, or in folders the user names at startup. They are fixed at startup. Shared folders, links and names that lead elsewhere are refused; folders and files are private to the user; files are replaced as a whole. `reset` deletes only the sign-ins and `config.json`. `reset --all` deletes whole folders, a browser profile in them included, but only folders that this version created and marked and that hold nothing else; otherwise it deletes nothing. On a system without the file operations this needs, Windows among them, the server does not start.
@@ -66,7 +68,7 @@ Replay is read from the `Replay YYYY` playlists in Music.app, whatever credentia
 
 - An installation that set no level used to have every route. It now has Music.app only.
 - Off the Mac only the catalog and the public search are left, at `api`. Playlists, the library and playback are not available there; `library` is still offered for snapshots saved earlier.
-- The checks of ADR 0002 are unchanged, and a level alone never allows a write. The confirmation window will need its own rule for starting a program, set by AM-005B.
+- The checks of ADR 0002 are unchanged, and a level alone never allows a write. The rule for the confirmation window is in [Programs](#programs-req-05).
 - The code of the disabled routes stays, behind the checks, to keep merges from upstream small.
 
 ## Alternatives considered

@@ -617,7 +617,7 @@ class CredentialStore:
             StoreLocked, StoreStateUnknown, StoreChangeBlocked: Nothing was deleted.
             DestructiveOperationDenied: A client's call led here.
         """
-        if policy.in_read_only_call():
+        if policy.keeps_credentials():
             destructive.deny()
         with _one_change_at_a_time():
             # A locked keychain does not stop a deletion in macOS, so this check must.
@@ -718,7 +718,7 @@ class CredentialStore:
             StoreChangeBlocked: It is another document, or another change is running.
             StoreError: As for ``delete``.
         """
-        if policy.in_read_only_call():
+        if policy.keeps_credentials():
             destructive.deny()
         with _one_change_at_a_time():
             if not self.holds(kind, raw):

@@ -1,8 +1,9 @@
 """The engine that turns a person's answer into one write (docs/adr/0002-write-confirmation.md).
 
-Nothing in this package imports it yet, and no setting can: the window, the checks of the
-Mac and the writes to Apple Music are not built. Whoever creates an ``Engine`` passes all
-of them as Python objects, and there is no default for any.
+Only ``confirm_dialog`` and ``server`` import it, and only for a server started with the
+option for confirmed writes. Whoever creates an ``Engine`` passes the window, the checks of
+the Mac, the library and the writer as Python objects, and there is no default for any. The
+writes to Apple Music are not built: that server passes a writer that refuses.
 
 The rules that everything here serves:
 
@@ -42,7 +43,10 @@ EXECUTION: Final = 300.0
 REQUEST_WAIT: Final = 45.0
 STATUS_WAIT: Final = 30.0
 SHUTDOWN_WAIT: Final = 5.0
-TICK: Final = 0.5  # the ADR asks for a check at least once a second
+TICK: Final = 0.5
+# From one check of an open window to the next, reads included. The ADR asks for one at least
+# once a second: the rest of that second is for the thread to wake up.
+CHECK_EVERY: Final = 0.9
 SHORT_PAUSE: Final = 60.0
 LONG_PAUSE: Final = 600.0
 STALE_PAUSE: Final = 3600.0
@@ -386,6 +390,24 @@ class HostState(str, Enum):
     PRESENT = "present"
 
 
+def host_state(host: Host) -> Optional[HostState]:
+    """Tell the state of the hosting app from its two permission checks.
+
+    Args:
+        host: What was read.
+
+    Returns:
+        The state, or None when it is not known. Only exact values count: 1 is not a
+        permission, and 0 or None is not its absence.
+    """
+    permissions = (host.controls_interface, host.posts_events)
+    if any(each is True for each in permissions):
+        return HostState.PRESENT
+    if all(each is False for each in permissions):
+        return HostState.ABSENT
+    return None
+
+
 @dataclass(frozen=True)
 class Answer:
     """How the window process ended.
@@ -451,10 +473,13 @@ class Checks(Protocol):
     def session(self) -> Session:
         """Read the graphical session."""
 
-    def host(self) -> Host:
+    def host(self, limit: Optional[float] = None) -> Host:
         """Read the permissions of the app that hosts the server.
 
         If only one of them can't be read, that one is None and the other one still counts.
+
+        Args:
+            limit: Seconds that the read may take, if that is less than its own limit.
         """
 
 
@@ -531,6 +556,8 @@ class State(str, Enum):
 
 
 _OPEN: Final = (State.PREPARED, State.AWAITING_USER, State.EXECUTING)
+# The approval was used for a write, whatever came of it.
+_USED: Final = (State.EXECUTED, State.PARTIAL, State.FAILED)
 
 # No sentence says how to approve without the person, or that a permission matters.
 _REASONS: Final = {
@@ -543,6 +570,8 @@ _REASONS: Final = {
     "too_fast": "the answer came too early",
     "window_error": "the window did not work",
 }
+# The person may have pressed Return to approve: it presses Cancel, whatever has the focus.
+_RETURN_KEY: Final = " In the window, the Return key always presses Cancel."
 _NOT_APPROVED: Final = (
     "Not approved. Nothing has changed. Do not prepare it again unless the user asks."
 )
@@ -559,7 +588,7 @@ _TEXTS: Final = {
         "Check the playlist before preparing it again."
     ),
     State.FAILED: "Approved, but nothing was written.",
-    State.REJECTED: _NOT_APPROVED,
+    State.REJECTED: _NOT_APPROVED + _RETURN_KEY,
     State.EXPIRED: _NOT_APPROVED,
     State.CANCELLED: "Cancelled. Nothing has changed.",
 }
@@ -599,12 +628,17 @@ class Status:
         return self.state not in _OPEN
 
     @property
+    def refusal(self) -> Optional[str]:
+        """The code of a refusal: a key of ``_REASONS``, or None in any other state."""
+        return (self.reason or "window_error") if self.state is State.REFUSED else None
+
+    @property
     def text(self) -> str:
         """The fixed sentence for the assistant. It holds no name and no error text."""
         if self.notice:
             return _NOTICES[self.notice]
         if self.state is State.REFUSED:
-            text = f"Not possible: {_REASONS[self.reason or 'window_error']}. Nothing has changed."
+            text = f"Not possible: {_REASONS[self.refusal or '']}. Nothing has changed."
         else:
             text = _TEXTS[self.state]
         return f"{text} The audit log does not hold the result." if self.audit_failed else text
@@ -746,8 +780,9 @@ class Engine:
     def request_approval(self, operation_id: str) -> Status:
         """Ask for the window of an operation, and wait a while for the end.
 
-        The first accepted request opens the only window that the operation gets. Any
-        other one joins the wait, or returns how it ended.
+        The first accepted request opens the only window that the operation gets. Another
+        one joins the wait, or returns the refusal that ended it. After a write the ID is
+        used up, so a request is refused, and only ``status`` tells the result.
 
         Args:
             operation_id: The ID from ``prepare``.
@@ -756,11 +791,14 @@ class Engine:
             How it ended, or how far it is after 45 seconds.
 
         Raises:
-            UnknownOperation: No operation has this ID.
+            UnknownOperation: No operation has this ID, or its change was already made.
         """
         with self._news:
             until = self._clock.now() + REQUEST_WAIT
             job = self._find(operation_id)
+            # Only on entry: who already waits when the change ends gets the result.
+            if job.final is not None and job.state in _USED:
+                raise UnknownOperation()
             if job.final is None and not job.claimed:
                 try:
                     self._claim(job)
@@ -875,6 +913,10 @@ class Engine:
         """
         if fcntl is None:
             raise _refused("unsupported")
+        # Before the read below: this call holds ``_news``, which the checks of an open
+        # window need, and the window must not wait for a child process of another request.
+        if any(other.claimed and other.final is None for other in self._jobs.values()):
+            raise _NotNow("busy")
         self._check_mac(job.record)  # before the lock: a locked Mac is not "busy" or "paused"
         lock = self._take_lock()
         thread: Optional[threading.Thread] = None
@@ -1081,19 +1123,21 @@ class Engine:
                 raise _refused("window_error") from None
             # Read after the answer: the Mac may have slept, and then this is hours later.
             now = self._clock.now()
+            until = now + CHECK_EVERY
             self._check_withdrawn(job)  # wins over an approval at the same moment
             if answer is not None:
                 self._judge(answer, now - started, now - opened)
-                self._check_unchanged(job.record, host)
+                self._check_unchanged(job.record, host, until)
                 self._check_withdrawn(job)
                 return now
-            left = WINDOW_DEADLINE - (now - started)
-            if left <= 0:
+            if now - started >= WINDOW_DEADLINE:
                 raise _Stop(State.EXPIRED)
-            self._check_unchanged(job.record, host)
+            self._check_unchanged(job.record, host, until)
             with self._news:
-                if not job.withdrawn:
-                    self._clock.wait(self._news, min(TICK, left))
+                now = self._clock.now()  # the checks took a part of the time
+                rest = min(TICK, until - now, started + WINDOW_DEADLINE - now)
+                if rest > 0 and not job.withdrawn:
+                    self._clock.wait(self._news, rest)
 
     @staticmethod
     def _judge(answer: Answer, since_start: float, since_open: float) -> None:
@@ -1176,7 +1220,7 @@ class Engine:
         except Exception:  # noqa: BLE001 - a display that can't be measured
             return False
 
-    def _check_mac(self, record: Operation) -> HostState:
+    def _check_mac(self, record: Operation, until: Optional[float] = None) -> HostState:
         """Refuse unless somebody can answer, and this may be asked at all.
 
         This doesn't prove that a person will answer: a program with the permission for
@@ -1185,13 +1229,14 @@ class Engine:
 
         Args:
             record: The frozen operation.
+            until: The moment when the answers come too late, while a window is open.
 
         Returns:
             The state of the hosting app.
 
         Raises:
-            _Stop: The session can't be used, the operation is not in the list, or the
-                state is not known.
+            _Stop: The session can't be used, the operation is not in the list, the
+                state is not known, or it was not known in time.
         """
         try:
             session = self._checks.session()
@@ -1205,30 +1250,29 @@ class Engine:
             )
         except Exception:  # noqa: BLE001 - what can't be read counts as locked
             present = False
-        if not present:
+        left = None if until is None else until - self._clock.now()
+        if not present or (left is not None and left <= 0):
             raise _refused("session")
         # The exact type: a subclass could be another operation under a known name.
         if type(record) not in _ALLOWED:
             raise _refused("host")
         try:
-            host = self._checks.host()
-            permissions = (host.controls_interface, host.posts_events)
+            state = host_state(self._checks.host(left))
         except Exception:  # noqa: BLE001 - what can't be read is not known
             raise _refused("host") from None
-        # Exact values again: 1 is not a permission, and 0 or None is not its absence.
-        if any(each is True for each in permissions):
-            return HostState.PRESENT
-        if all(each is False for each in permissions):
-            return HostState.ABSENT
-        raise _refused("host")
+        # A right answer that comes too late is refused too: the limit of the read is up to
+        # the reader, and the window must not stay open on an old answer.
+        if state is None or (until is not None and self._clock.now() > until):
+            raise _refused("host")
+        return state
 
-    def _check_unchanged(self, record: Operation, host: HostState) -> None:
+    def _check_unchanged(self, record: Operation, host: HostState, until: float) -> None:
         """Refuse if the Mac can't be used any more, or the hosting app changed.
 
         A permission that was taken away counts too: the window that the person sees was
         made for the other state.
         """
-        if self._check_mac(record) is not host:
+        if self._check_mac(record, until) is not host:
             raise _refused("host")
 
     def _check_withdrawn(self, job: _Job) -> None:

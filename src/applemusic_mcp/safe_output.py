@@ -760,6 +760,36 @@ def failure(code: str, limit: int = 0) -> str:
     return _envelope(MESSAGES[code], code, [], _meta(limit, 0, False, False, "no"))
 
 
+_RESULT_TYPES: Final = ("operation", "playlist", "track")
+
+
+def operation_answer(text: str, rows: Iterable[Mapping[str, Any]], *, known: bool = True) -> str:
+    """Return the envelope of the ``operation`` tool, which has a sentence for each state.
+
+    Args:
+        text: One of the fixed sentences of ``confirmation``. Never a name or other data.
+        rows: ``type``, ``state`` and, for a track, its ``id``. For a refused operation,
+            also ``reason``: one of the fixed codes of ``confirmation``.
+        known: Whether the operation exists.
+
+    Returns:
+        The JSON text. A row with another type of value gives ``upstream_error``.
+    """
+    items: list[dict[str, Any]] = []
+    try:
+        for row in rows:
+            if row["type"] not in _RESULT_TYPES:
+                raise OutputRefused("a row has an unknown type")
+            names = ("id", "state", "reason")
+            values = {name: _value(Kind.ID, row.get(name), False)[0] for name in names}
+            shown = {name: value for name, value in values.items() if value is not None}
+            items.append({"type": row["type"], **shown})
+    except OutputRefused:
+        return failure("upstream_error")
+    code = "ok" if known else "unknown_operation"
+    return _envelope(text, code, items, _meta(MAX_LIMIT, len(items), False, False, "no"))
+
+
 def _meta(limit: int, returned: int, cut: bool, clipped: bool, more: str) -> dict[str, Any]:
     return {
         "limit": limit,

@@ -98,6 +98,9 @@ class World:
         self.fail: dict[str, Exception] = {}
         self.hooks: dict[str, Callable[[], None]] = {}
         self.opened_at = 0.0
+        self.read_times: list[float] = []  # when each read of the hosting app began
+        self.limits: list[Optional[float]] = []
+        self.reading: Callable[[Optional[float]], None] = lambda limit: None
 
     def _event(self, name: str) -> None:
         self.events.append(name)
@@ -140,7 +143,10 @@ class World:
     def session(self) -> Session:
         return self._give(self.sessions)
 
-    def host(self) -> Host:
+    def host(self, limit: Optional[float] = None) -> Host:
+        self.read_times.append(self.clock.now())
+        self.limits.append(limit)
+        self.reading(limit)
         return self._give(self.hosts)
 
     # The library.
@@ -531,9 +537,59 @@ def test_a_used_id_writes_nothing_more(world: World) -> None:
     first = finish(engine, key)
     assert len(world.written) == 1
 
-    assert engine.request_approval(key) == first
-    assert engine.status(key) == engine.cancel(key) == first
+    before = list(world.events), pause(world), len(world.read_times)
+    for _ in range(2):
+        with pytest.raises(UnknownOperation) as caught:
+            engine.request_approval(key)
+        assert str(caught.value) == confirmation.UNKNOWN_ID
+        assert engine.status(key) == engine.cancel(key) == first
+    # No window, write, audit row, pause or read of the Mac.
+    assert (list(world.events), pause(world), len(world.read_times)) == before
     assert world.count("open") == len(world.written) == 1
+
+
+@pytest.mark.parametrize(
+    "outcomes, state",
+    [
+        ([Outcome.ADDED, Outcome.UNKNOWN], State.PARTIAL),
+        ([Outcome.FAILED, Outcome.FAILED], State.FAILED),
+    ],
+)
+def test_an_id_is_used_up_however_its_write_ended(
+    world: World, outcomes: list[Outcome], state: State
+) -> None:
+    world.outcomes = list(outcomes)
+    engine = world.engine()
+    key = engine.prepare(add(1, 2)).operation_id
+    first = finish(engine, key)
+    assert first.state is state
+    with pytest.raises(UnknownOperation):
+        engine.request_approval(key)
+    assert engine.status(key) == first and len(world.written) == 2
+
+
+@pytest.mark.parametrize("ending", ["rejected", "late", "old", "cancelled", "refused"])
+def test_a_refusal_asked_again_is_the_same_refusal(world: World, ending: str) -> None:
+    """It says why, and for how long not to ask, which the answer for a used ID doesn't."""
+    engine = world.engine()
+    key = engine.prepare(add()).operation_id
+    if ending == "rejected":
+        world.answer = Answer(1, "", dismissed=True)
+    elif ending == "late":
+        world.after = 1000.0
+    elif ending == "old":
+        world.clock.time += confirmation.PREVIEW_AGE + 1
+    elif ending == "cancelled":
+        engine.cancel(key)
+    else:
+        world.hosts = Host(None, None)
+    first = finish(engine, key)
+    assert first.final and first.state not in (State.EXECUTED, State.PARTIAL, State.FAILED)
+    world.answer, world.after, world.hosts = APPROVED, 5.0, ABSENT
+    world.clock.time += confirmation.LONG_PAUSE
+    opened = world.count("open")
+    assert engine.request_approval(key) == engine.status(key) == first
+    assert world.count("open") == opened and world.written == []
 
 
 def test_an_id_alone_authorizes_nothing(world: World) -> None:
@@ -797,6 +853,97 @@ def test_a_mac_that_changes_later_refuses(
         assert world.clock.now() - world.opened_at <= 1
 
 
+# ---------------------------------------- the time that the checks of a window take
+
+
+def takes(world: World, seconds: float, *, obeys: bool) -> Callable[[Optional[float]], None]:
+    """A read of the hosting app that takes this long once the window is open."""
+
+    def read(limit: Optional[float]) -> None:
+        if world.count("open"):
+            stops = obeys and limit is not None and limit < seconds
+            world.clock.time += limit if stops and limit is not None else seconds
+            if stops:
+                raise OSError(PRIVATE)  # the child was ended
+
+    return read
+
+
+@pytest.mark.parametrize("seconds", [0.0, 0.05, 0.4, 0.7])
+def test_an_open_window_is_checked_at_least_once_a_second(world: World, seconds: float) -> None:
+    world.after = 60.0
+    world.reading = takes(world, seconds, obeys=True)
+    assert run(world).state is State.EXECUTED
+    during = [moment for moment in world.read_times if moment >= world.opened_at]
+    assert len(during) > 60
+    assert max(after - before for before, after in zip(during, during[1:])) <= 1
+    # Before the window the reader has its own limit. After that, what the second leaves.
+    assert world.limits[:2] == [None, None]
+    assert all(limit is not None and 0 < limit < 1 for limit in world.limits[2:])
+
+
+@pytest.mark.parametrize("after", [60.0, 5.0, 0.0], ids=["waiting", "later answer", "at once"])
+@pytest.mark.parametrize("obeys", [True, False], ids=["ended in time", "answers late"])
+def test_a_read_that_takes_too_long_closes_the_window(
+    world: World, obeys: bool, after: float
+) -> None:
+    """Also when what it says in the end is right."""
+    world.after = after
+    world.reading = takes(world, 2.0, obeys=obeys)
+    if after == 0.0:  # the read at the answer is the first one, and not too early
+        world.hooks["poll"] = lambda: setattr(world.clock, "time", world.clock.time + 4)
+    engine = world.engine()
+    status = run(world, engine=engine)
+    assert_nothing_written(world, status, State.REFUSED, "host")
+    assert world.count("open") == world.count("close") == 1
+    closed = world.clock.now() - world.opened_at - (4 if after == 0.0 else 0)
+    assert closed <= (1 if obeys else 2)
+    # The pause counts, and the lock is free for the next one.
+    assert pause(world)["closed"] == 1
+    world.hooks.clear()
+    world.after, world.reading = 5.0, lambda limit: None
+    world.clock.time += confirmation.LONG_PAUSE
+    assert run(world, engine=engine).state is State.EXECUTED
+
+
+def test_a_slow_read_of_the_answer_refuses(world: World) -> None:
+    def read(limit: Optional[float]) -> None:
+        if world.count("open") and world.clock.now() - world.opened_at >= world.after:
+            world.clock.time += 1
+
+    world.reading = read
+    assert_nothing_written(world, run(world), State.REFUSED, "host")
+
+
+def test_a_session_that_takes_too_long_refuses(world: World) -> None:
+    usual = world.session
+
+    def session() -> Session:
+        if world.count("open"):
+            world.clock.time += 1
+        return usual()
+
+    world.session = session  # type: ignore[method-assign]
+    before = world.count("open")
+    assert_nothing_written(world, run(world), State.REFUSED, "session")
+    assert world.count("open") == world.count("close") == before + 1
+    assert world.limits == [None, None]  # no child for an answer that nobody would use
+
+
+def test_a_second_request_does_not_hold_up_an_open_window(world: World) -> None:
+    """It would read the Mac with the lock held that the checks of the window need."""
+    engine = world.engine()
+    first, second = (engine.prepare(add()).operation_id for _ in range(2))
+    reached, go = holding(world, "open")
+    with beside(lambda: finish(engine, first)) as results:
+        assert reached.wait(_LONG)
+        reads = len(world.read_times)
+        assert engine.request_approval(second).notice == "busy"
+        assert len(world.read_times) == reads
+        go.set()
+    assert results[0].state is State.EXECUTED
+
+
 # ------------------------------------------------- the app that hosts the server
 
 
@@ -1029,7 +1176,9 @@ def test_a_result_that_cannot_be_recorded_keeps_the_effects(world: World) -> Non
     assert status.state is State.EXECUTED and status.audit_failed
     assert status.results == (("T1", Outcome.ADDED),)
     assert status.text == "Approved and done. The audit log does not hold the result."
-    assert engine.request_approval(key) == status and len(world.written) == 1
+    with pytest.raises(UnknownOperation):
+        engine.request_approval(key)
+    assert engine.status(key) == status and len(world.written) == 1
 
 
 @pytest.mark.parametrize("error", [SystemExit(PRIVATE), KeyboardInterrupt(), GeneratorExit()])
@@ -1053,8 +1202,13 @@ def test_a_log_that_ends_the_thread_still_ends_the_operation(
     assert status.final and status.audit_failed and PRIVATE not in status.text
     assert status.state is (State.REFUSED if changed else State.EXECUTED)
     assert status.results == (() if changed else (("T1", Outcome.ADDED),))
-    # The same answer again, and no other write.
-    assert engine.request_approval(key) == status
+    # The same answer again, or none for an ID that was used, and no other write.
+    if changed:
+        assert engine.request_approval(key) == status
+    else:
+        with pytest.raises(UnknownOperation):
+            engine.request_approval(key)
+    assert engine.status(key) == status
     assert len(world.written) == world.count("write") == (not changed)
 
     world.fail.clear()
@@ -1132,11 +1286,23 @@ def test_a_long_execution_stops_before_the_next_track(world: World) -> None:
 def test_many_requests_for_one_operation_share_its_window(world: World) -> None:
     engine = world.engine()
     key = engine.prepare(add()).operation_id
-    start = threading.Barrier(8)
     results: list[Status] = []
+    joined: set[int] = set()
+    everyone = threading.Event()
+    usual = world.clock.wait
+
+    def wait(news: threading.Condition, seconds: float) -> None:
+        if threading.current_thread().name != "confirmation":
+            joined.add(threading.get_ident())
+            if len(joined) == 8:
+                everyone.set()
+        usual(news, seconds)
+
+    world.clock.wait = wait  # type: ignore[method-assign]
+    # A request that comes after the end is another case: the ID is used up by then.
+    world.hooks["open"] = lambda: None if everyone.wait(_LONG) else pytest.fail("not joined")
 
     def ask() -> None:
-        start.wait(_LONG)
         results.append(finish(engine, key))
 
     threads = [threading.Thread(target=ask, daemon=True) for _ in range(8)]
@@ -1612,19 +1778,36 @@ def test_closing_the_engine_waits_a_few_seconds_for_a_write(world: World) -> Non
     assert results[0].state is State.PARTIAL and len(world.written) == 1
 
 
-# ------------------------------------------------------------- nothing leads to it
+# ------------------------------------------------------------- what leads to it
 
 
-def test_no_module_of_the_package_uses_the_engine() -> None:
+def _imports(tree: ast.AST) -> set[str]:
+    """The last part of every name that the code imports."""
+    found = set()
+    for node in ast.walk(tree):
+        names = [alias.name for alias in getattr(node, "names", []) if hasattr(alias, "name")]
+        names.append(getattr(node, "module", None) or "")
+        found |= {name.split(".")[-1] for name in names}
+    return found
+
+
+def test_only_the_confirmed_writes_use_the_engine() -> None:
+    """In ``server`` and ``cli`` the import stands inside the code that the option starts."""
     package = Path(confirmation.__file__).parent
+    engine, users = {"confirmation", "confirm_dialog"}, {}
     for path in package.rglob("*.py"):
-        if path.name == "confirmation.py":
-            continue
-        source = path.read_text(encoding="utf-8")
-        for node in ast.walk(ast.parse(source)):
-            names = [alias.name for alias in getattr(node, "names", []) if hasattr(alias, "name")]
-            names.append(getattr(node, "module", None) or "")
-            assert not any(name.split(".")[-1] == "confirmation" for name in names), path.name
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if path.name not in ("confirmation.py", "confirm_dialog.py") and _imports(tree) & engine:
+            users[path.name] = sorted(
+                getattr(node, "name", type(node).__name__)
+                for node in tree.body
+                if _imports(node) & engine
+            )
+    assert users == {
+        "cli.py": ["cmd_serve"],
+        # ``If`` is the block that only a type checker runs.
+        "server.py": ["If", "_add_operation_tool", "_start_confirmed_writes"],
+    }
 
 
 def test_every_dependency_has_to_be_passed() -> None:

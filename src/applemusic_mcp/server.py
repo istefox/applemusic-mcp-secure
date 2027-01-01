@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator, Optional
 
 from urllib3.exceptions import MaxRetryError
 
@@ -71,6 +71,10 @@ from . import policy
 from . import destructive
 from . import legacy
 from .credential_store import PRIVATE_KEY, USER_TOKEN, CredentialMissing, StoreError
+
+if TYPE_CHECKING:  # a read-only server does not load the code of the approvals
+    from .confirm_dialog import Parts
+    from .confirmation import Engine, Status
 
 log = redaction.get_logger(__name__)
 
@@ -1080,7 +1084,7 @@ except TypeError:  # mcp 1.x
 
 
 # Every registered tool: name -> (function a client reaches, annotations).
-_registered_tools: dict[str, tuple[Callable[..., str], ToolAnnotations]] = {}
+_registered_tools: dict[str, tuple[Callable[..., Any], ToolAnnotations]] = {}
 
 
 # Rows a client gets when it names no limit. Direct Python calls keep their own defaults.
@@ -1140,6 +1144,37 @@ def _output_call(tool: str, arguments: dict[str, Any]) -> Optional[safe_output.C
     )
 
 
+def _waiting_tool(
+    fn: Callable[..., Awaitable[str]], signature: inspect.Signature
+) -> Callable[..., Awaitable[str]]:
+    """The check of ``_tool`` for a tool that waits for a person.
+
+    Such a tool is async, so that the server can answer other calls meanwhile. It writes
+    its own envelope, with the fixed sentences of ``confirmation``."""
+
+    @functools.wraps(fn)
+    async def level_safe(*a: Any, **kw: Any) -> str:
+        with redaction.operation():
+            try:
+                call = signature.bind(*a, **kw)
+                call.apply_defaults()
+                try:
+                    checked = policy.authorize(fn.__name__, call.arguments)
+                except policy.PolicyDenied as e:
+                    log.info("%s", redaction.safe_text(e))
+                    return safe_output.failure("invalid_request")
+                return await fn(**checked)
+            except (policy.PolicyDenied, capabilities.CapabilityDenied) as e:
+                log.info("%s", redaction.safe_text(e))
+                return safe_output.failure("unavailable")
+            except Exception as e:  # noqa: BLE001 - raised again below
+                log.warning("%s failed: %s", fn.__name__, redaction.safe_text(e))
+        raise ToolFailed(safe_output.failure("upstream_error"))
+
+    level_safe.__signature__ = signature  # type: ignore[attr-defined]
+    return level_safe
+
+
 def _tool(*args, **kwargs):
     """``mcp.tool`` with the read-only check in front of the function.
 
@@ -1155,6 +1190,11 @@ def _tool(*args, **kwargs):
 
     def decorate(fn):
         signature = _client_signature(fn)
+        if inspect.iscoroutinefunction(fn):
+            waiting = _waiting_tool(fn, signature)
+            register(waiting)
+            _registered_tools[fn.__name__] = (waiting, kwargs["annotations"])
+            return fn
 
         @functools.wraps(fn)
         def level_safe(*a, **kw):
@@ -10815,7 +10855,7 @@ def config(
 
             lvl = capabilities.current()
             if read_only:
-                output.append("Access: read-only (this server changes nothing in Apple Music)")
+                output.append(access_report.access_line())
             origin = "set in the MCP client config" if lvl.explicit else "the default"
             output.append(f"Permission level: {lvl.name} ({origin})")
             if lvl.name == "music" and not APPLESCRIPT_AVAILABLE:
@@ -12992,8 +13032,8 @@ def describe_tools(app) -> None:
     lvl = capabilities.current()
     hidden = hidden_tools(lvl)
     for name, (fn, annotations) in _registered_tools.items():
-        if name in hidden:
-            continue
+        if name in hidden or name not in policy.TOOLS:
+            continue  # ``operation`` has its own text, and it is not a read
         # A registered tool can't be edited through the SDK, so register it again.
         _remove_tool(app, name)
         app.add_tool(
@@ -13009,8 +13049,102 @@ def describe_tools(app) -> None:
         )
 
 
-def main():
-    """Run the MCP server."""
+def _status_answer(status: "Status") -> str:
+    """Write the answer of ``operation``: a fixed sentence, the state or the code of the
+    refusal, and each result."""
+    rows = [{"type": "operation", "state": status.state.value, "reason": status.refusal}]
+    rows += [
+        {"type": "track" if track_id else "playlist", "id": track_id, "state": outcome.value}
+        for track_id, outcome in status.results
+    ]
+    return safe_output.operation_answer(status.text, rows)
+
+
+def _add_operation_tool(engine: "Engine") -> None:
+    """Register ``operation``. Only a server with confirmed writes has it.
+
+    Args:
+        engine: Holds the prepared operations. The tool can't prepare one.
+    """
+    import anyio.to_thread
+
+    from .confirmation import UnknownOperation
+
+    calls = {
+        "request_approval": engine.request_approval,
+        "status": engine.status,
+        "cancel": engine.cancel,
+    }
+
+    @_tool(
+        annotations=ToolAnnotations(
+            title="Operation",
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=True,  # an operation gets one window and is done once
+            openWorldHint=True,
+        )
+    )
+    async def operation(action: str, operation_id: str) -> str:
+        """Ask the person at the Mac to approve a prepared change, or follow or withdraw it.
+
+        Args:
+            action: request_approval shows the change to the person and waits up to 45
+                seconds. status says where it is. cancel withdraws it.
+            operation_id: The ID given when the change was prepared.
+        """
+        try:
+            # The wait takes no slot of the event loop, and ends with the request.
+            status = await anyio.to_thread.run_sync(
+                calls[action], operation_id, abandon_on_cancel=True
+            )
+        except UnknownOperation as e:
+            return safe_output.operation_answer(str(e), [], known=False)
+        except anyio.get_cancelled_exc_class():
+            if action == "request_approval":
+                # Nobody waits for the answer any more, so the window must not stay open.
+                with anyio.CancelScope(shield=True):
+                    try:
+                        await anyio.to_thread.run_sync(engine.cancel, operation_id)
+                    except UnknownOperation:
+                        pass
+            raise
+        return _status_answer(status)
+
+
+def _start_confirmed_writes(parts_of: Callable[[], "Parts"], level: capabilities.Level) -> "Engine":
+    """Put this process in the mode with confirmed writes, or refuse to start.
+
+    Args:
+        parts_of: Gives what the engine is made of.
+        level: The permission level in force.
+
+    Returns:
+        The engine, which the caller closes when the server ends.
+    """
+    from . import confirm_dialog
+
+    try:
+        parts = parts_of()
+        warning = confirm_dialog.startup_check(level, parts)
+        engine = parts.engine()
+    except (ValueError, OSError, KeyError) as e:
+        print(f"applemusic-mcp-secure: {e}", file=sys.stderr)
+        sys.exit(2)
+    if warning:
+        print(warning, file=sys.stderr)
+    policy.enter_confirmed_writes()
+    _add_operation_tool(engine)
+    return engine
+
+
+def main(write_mode: Optional[Callable[[], "Parts"]] = None) -> None:
+    """Run the MCP server.
+
+    Args:
+        write_mode: Gives the parts of the approvals, for a server started with the option
+            for confirmed writes. None, the default, is a read-only server.
+    """
     # pragma: no cover  # entrypoint: starts the MCP server, not exercised under test
     import atexit
     import signal
@@ -13025,6 +13159,9 @@ def main():
         sys.exit(2)
     capabilities.install_network_guard()
     atexit.register(_shutdown_browser_engine)
+    engine = _start_confirmed_writes(write_mode, lvl) if write_mode is not None else None
+    if engine is not None:
+        atexit.register(engine.close)
     # MCP clients usually stop the server with SIGTERM, which by default skips atexit —
     # turn it into a normal exit so the Chrome profile flushes before we die.
     try:
@@ -13049,7 +13186,11 @@ def main():
         # not a tool, and stdout belongs to the protocol.
         print(legacy.COMMAND, file=sys.stderr)
     with developer_token_lifetime():  # it ends with the server
-        mcp.run()
+        try:
+            mcp.run()
+        finally:
+            if engine is not None:
+                engine.close()  # before Python waits for the threads of open calls
 
 
 if __name__ == "__main__":

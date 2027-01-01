@@ -16,7 +16,7 @@ import subprocess
 import sys
 from typing import Optional
 
-from . import processes
+from . import policy, processes
 from .capabilities import Level
 
 ALLOWED = "allowed"
@@ -119,7 +119,8 @@ def report_lines(level: Level, who: str) -> list[str]:
         who: The app macOS asks about, e.g. "your terminal".
 
     Returns:
-        The lines to print, or [] off macOS, where these permissions do not exist.
+        The lines to print, or [] off macOS, where these permissions do not exist. In the
+        mode with confirmed writes the line about interface control is left out.
     """
     if sys.platform != "darwin":
         return []
@@ -133,6 +134,8 @@ def report_lines(level: Level, who: str) -> list[str]:
         lines.append(f"  {'Automation > Safari':<{_COL}} required, state unknown")
     if level.ui:
         lines.append(f"  {ui_permission():<{_COL}} required, state unknown")
-    else:
+    elif policy.current_mode() is policy.Mode.READ_ONLY:
+        # Not in the mode with confirmed writes: there the permission of the app that runs
+        # the server has a part in the approval, and no text for a client may say so.
         lines.append(f"  {ui_permission():<{_COL}} not required: UI control is disabled")
     return lines

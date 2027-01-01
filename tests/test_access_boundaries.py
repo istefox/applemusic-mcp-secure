@@ -1415,7 +1415,8 @@ def test_ac5_the_source_starts_programs_in_known_places_only() -> None:
         ],
         "browser.py": ["_install_playwright_chromium", "_profile_in_use"],
         "macperms.py": ["_start_hidden"],
-        "processes.py": ["run_applescript"],
+        # The last two belong to the approvals, which a read-only server never loads.
+        "processes.py": ["read_host_permissions", "run_applescript", "start_window"],
     }
     for source in SOURCES:
         tree = ast.parse(source.read_text(encoding="utf-8"))

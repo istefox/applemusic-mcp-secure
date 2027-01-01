@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Final
 
-from . import auth, capabilities, macperms, redaction
+from . import auth, capabilities, macperms, policy, redaction
 from .capabilities import Level
 from .credential_store import PRIVATE_KEY, CredentialMissing
 
@@ -98,6 +98,13 @@ def mode_line(level: Level) -> str:
     return f"Mode: auto (the saved mode, {shown}, is ignored: it is not available here)"
 
 
+def access_line() -> str:
+    """Say whether this server can change something in Apple Music."""
+    if policy.current_mode() is policy.Mode.READ_ONLY:
+        return "Access: read-only (this server changes nothing in Apple Music)"
+    return "Access: changes need the approval of the person at the Mac, one at a time"
+
+
 def report(level: Level, who: str) -> str:
     """Build the whole report.
 
@@ -126,7 +133,7 @@ def report(level: Level, who: str) -> str:
     origin = "set when the server started" if level.explicit else "the default"
     lines = [
         f"Permission level: {level.name} ({origin})",
-        "Access: read-only (this server changes nothing in Apple Music)",
+        access_line(),
         mode_line(level),
         f"Credentials: {held}",
         "",
