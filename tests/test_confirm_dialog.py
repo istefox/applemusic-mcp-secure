@@ -913,6 +913,13 @@ def test_an_approval_writes_what_the_window_showed(world: World, warned: bool) -
     assert "host_state" not in shown and state.value not in shown
 
 
+def test_the_log_has_one_outcome_for_each_approved_track(world: World) -> None:
+    status = world.run(add(track(1), skipped=(track(9),)))
+    assert [key for key, _ in status.results] == ["T1", "T9"]
+    details = log_rows()[-1]["details"]
+    assert (details["track_ids"], details["approval_outcomes"]) == (["T1"], ["added"])
+
+
 def _sleep(world: World) -> None:
     world.slept = 3600.0
 

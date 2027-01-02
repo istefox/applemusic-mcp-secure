@@ -296,6 +296,7 @@ def guard(event, given):
 
 sys.path.insert(0, tests)
 from tests.test_confirmation import World, add
+from tests.test_playlist_changes import FakeMusic
 from applemusic_mcp import server
 
 # Off the Mac the server hides every tool that needs Music.app, and then a write would only
@@ -303,7 +304,9 @@ from applemusic_mcp import server
 server.APPLESCRIPT_AVAILABLE = True
 world = World(Path(folder))
 world.channel = world.checks = world
-make, write = world.engine, world.add
+music = FakeMusic()
+world.connect(music)
+make, write = world.engine, music.add
 
 def engine():
     made = make()
@@ -311,19 +314,21 @@ def engine():
     Path(facts).write_text(json.dumps(ids))
     return made
 
-def add_one(operation, track):
+def add_one(playlist_id, song_id):
     # On disk at once: a client may end the process before it has closed.
     with open(written, "a") as log:
-        log.write(track.id + "\\n")
-    return write(operation, track)
+        log.write(song_id + "\\n")
+    return write(playlist_id, song_id)
 
-world.engine, world.add = engine, add_one
+world.engine, music.add = engine, add_one
 sys.addaudithook(guard)
 server.main(write_mode=lambda: world)
 """
 
 
-async def _approve(command: list[str], env: dict[str, str], facts: Path) -> dict[str, Any]:
+async def _approve(
+    command: list[str], env: dict[str, str], facts: Path, written: Path
+) -> dict[str, Any]:
     parameters = StdioServerParameters(command=sys.executable, args=command, env=env)
     seen: dict[str, Any] = {}
     async with stdio_client(parameters) as streams, ClientSession(*streams) as client:
@@ -331,6 +336,7 @@ async def _approve(command: list[str], env: dict[str, str], facts: Path) -> dict
         tools = (await client.list_tools()).tools
         seen["offered"] = {tool.name for tool in tools}
         seen["tool"] = next(tool for tool in tools if tool.name == "operation")
+        seen["playlist"] = next(tool for tool in tools if tool.name == "playlist").description
         first, second = json.loads(facts.read_text())
 
         async def ask(action: str, operation_id: str) -> list[dict[str, Any]]:
@@ -354,8 +360,20 @@ async def _approve(command: list[str], env: dict[str, str], facts: Path) -> dict
         seen["unknown"] = _text(
             await client.call_tool("operation", {"action": "status", "operation_id": "made-up"})
         )
-        seen["write"] = _text(
+        seen["new"] = _text(
             await client.call_tool("playlist", {"action": "create", "name": "New list"})
+        )
+        # A request of a client, from its preview to the write.
+        request = {"action": "add", "playlist": "Road", "track": "T1,T4"}
+        seen["alone"] = _text(await client.call_tool("playlist", {**request, "dry_run": True}))
+        seen["prepared"] = json.loads(_text(await client.call_tool("playlist", request)))
+        seen["before"] = written.read_text().split()
+        third = seen["prepared"]["data"]["items"][0]["operation_id"]
+        seen["added"] = await ask("request_approval", third)
+        while seen["added"][0]["state"] in ("awaiting_user", "executing"):
+            seen["added"] = await ask("status", third)
+        seen["write"] = _text(
+            await client.call_tool("playlist", {"action": "delete", "playlist": "Road"})
         )
         seen["config"] = _text(await client.call_tool("config", {"action": "info"}))
     return seen
@@ -367,7 +385,7 @@ def test_a_whole_approval_over_the_protocol(tmp_path: Path) -> None:
     home.mkdir()
     places = [trap, facts, written, root / "confirm", Path(__file__).parents[1]]
     command = ["-c", _WRITE_LAUNCHER, *map(str, places)]
-    seen = asyncio.run(asyncio.wait_for(_approve(command, _environment(home), facts), 90))
+    seen = asyncio.run(asyncio.wait_for(_approve(command, _environment(home), facts, written), 90))
 
     schema = getattr(seen["tool"], "inputSchema", None) or seen["tool"].input_schema
     assert set(schema["properties"]) == set(schema["required"]) == {"action", "operation_id"}
@@ -382,6 +400,17 @@ def test_a_whole_approval_over_the_protocol(tmp_path: Path) -> None:
     assert json.loads(seen["unknown"])["code"] == "unknown_operation"
     assert "playlist" in seen["offered"] and is_constant(seen["write"], "denied")
     assert json.loads(seen["config"])["code"] == "ok" and "read-only" not in seen["config"]
-    # The writer was reached for the approved operation only, once for each track.
-    assert written.read_text().split() == ["T1", "T2"]
+    assert json.loads(seen["new"])["data"]["items"][0]["state"] == "prepared"
+    assert "operation_id" not in seen["alone"]
+    # The client is told that the two requests exist and that they only prepare.
+    assert "only prepare a change" in seen["playlist"] and "Read-only" not in seen["playlist"]
+    states = [item.get("state") for item in seen["prepared"]["data"]["items"]]
+    assert states == ["prepared", None, "to_add", "already_present"]
+    assert seen["added"] == [
+        {"type": "operation", "state": "executed"},
+        {"type": "track", "id": "T4", "state": "added"},
+        {"type": "track", "id": "T1", "state": "already_present"},
+    ]
+    # The writer was reached for the approved operations only, once for each track.
+    assert seen["before"] == ["T1", "T2"] and written.read_text().split() == ["T1", "T2", "T4"]
     assert not trap.exists()

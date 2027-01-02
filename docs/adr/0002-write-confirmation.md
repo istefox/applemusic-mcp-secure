@@ -31,13 +31,26 @@ The decision does not change. Some examples below describe the startup settings 
 
 AM-005B (#12) connects the engine, the window, the startup option and the `operation` tool. Its evidence is synthetic: fake window, clock, session, hosting app, library and writer. This is what the change allows, and what it does not:
 
-- **No real write.** The server that ships has no writer and no preview tool. In write mode `operation` is registered, and every operation ID is unknown to it. Connecting the two real writes belongs to AM-005C (#13).
+- **No real write.** The server that ships has no writer and no preview tool. In write mode `operation` is registered, and every operation ID is unknown to it. Connecting the two requests belongs to AM-005C (#13), see the note of 2027-01-02.
 - **Off by default.** Only an explicit option of the `serve` command turns write mode on. No environment variable, preference or tool call does.
 - **Native checks before real writes.** A separate verification on real macOS covers the window (checks 1 to 7), the sessions (F08, check 8), lock and sleep (F09, check 9), F14 (check 14) and F15 (check 15), with the client apps and the displays in use. Its positive result, QA (#38), the audit (#39) and a separate explicit approval come before any real write becomes reachable. Synthetic evidence does not replace any of them.
 - **Level.** Write mode runs at level `music` only. The network, the catalog and the account data stay off. A request for another level together with write mode stops the server. This is narrower than the rest of this document, which also allowed `api`.
 - **Credentials.** In write mode a tool call, and the thread that runs an approved operation, can never delete a stored credential or the browser profile (#32). The supported commands in the terminal still can.
 - **Reading the hosting app.** A native check showed that a process that is already running can keep an old answer of `AXIsProcessTrusted`. So both permission checks are read in a new child process at every reading, as check 15 already provided. The child is the Python interpreter of the server with one fixed file of this package, no arguments, a reduced environment and a limit of 2 seconds at most. While the window is open the limit is what the current check has left, see **Loop** below. It is started directly, so that macOS holds the same app responsible for it. Only four exact answers are valid. A signal, an exit code other than 0, a timeout or any other output is `unknown`, which is a refusal. This is the second program that the server can start, after `osascript` ([ADR 0003](0003-startup-access.md), REQ-05).
 - **Keys.** The maintainer reported that `Return` presses `Cancel`, also with the focus ring on `Approve`, and that `Space` presses the button with the focus. The records of the native checks show the refusal and the number of keys, not which keys. An earlier observation, with the keyboard navigation of macOS on, had `Esc` leave the window open, and the recorded cases for it were not carried out. So what `Esc` does stays open (check 2), and no text promises it. The text that follows a cancellation and the documentation say so to the person.
+
+### Note of 2027-01-02: the two requests, still without a real write
+
+AM-005C (#13) connects `playlist(action='create')` and `playlist(action='add')` to the engine. Its evidence is synthetic too. The server that ships still has no library to read and no writer: in write mode both requests answer `unavailable`, and the conditions under **Native checks before real writes** stay as they are.
+
+- **What a request can hold.** `create` takes `name` and `description`; `add` takes `playlist` and `track`. Both take `dry_run`. Any other option that would change the result is refused, so that none is ignored in silence. The code that used to write at once is never reached.
+- **The same name.** `create` stops at preparation if a playlist with that name exists, whatever its kind. Names are compared as in [Names are data](#names-are-data), and also without regard to case. The sentence about an existing playlist stays in the text of the window, but no request leads to it.
+- **Which playlist.** An exact ID, or a name that only one playlist has. With more than one, the answer lists them with their IDs and nothing is prepared. Only a normal playlist that the user can edit is accepted.
+- **Which tracks.** Exact IDs, 25 at most. An ID that is not found stops the whole request. Tracks that are already there are left out and listed, in the preview and in the results. Every ID has to resolve to a song in the library, also when two IDs lead to the same one. If their answers differ, the whole request is refused.
+- **Editions.** `[explicit]` or `[clean]` is shown whenever Apple Music states it. When two rows look identical and the markers don't settle it, because one is missing or both are the same, each row also shows its exact ID. A missing marker alone is not a refusal. A track without a valid exact ID is.
+- **The library.** Decision of the maintainer: one track that is not in the library refuses the whole request before the window, with any credential tier and with `auto_add` saved or in the call. Nothing is written and no other way is tried. This replaces, for AM-005C, the addition with tier 2 of [ADR 0001](0001-credential-storage-and-access-routes.md). The engine keeps the `[+library]` marker, but no request leads to it, and the writer refuses such a record.
+- **The write.** It uses the IDs of the record only, and reads the track and the playlist before and after each write. An approved ID that gives a song with another ID is not written, and after the write it makes the result `unknown`. `added` and `created` are said only after the second read. `failed` means that nothing was written, and what can't be read back is `unknown`, for example during a delay of iCloud. Before each track the playlist has to be the approved one plus exactly the tracks that were confirmed as added. Any other change, also an approved track that somebody else added, stops the remaining writes. Nothing is ever removed. The same request again adds only what is missing.
+- **Still to do with the real writes.** The time limits of each write, and their tests, described in [Time limit of the writes](#time-limit-of-the-writes).
 
 ### Choices of the maintainer
 
@@ -292,11 +305,11 @@ This window closes by itself after 2 minutes, without changes.
 
 - With one element: `Add 1 track to the playlist "{playlist}"?`, `Track to add:`, `1 requested track is already in the playlist and is skipped.`, `1 playlist with this name already exists. Another one is created.`
 - The lines about the library, the shortened names, the skipped tracks, the description and the existing playlists appear only when they apply. The line about the app that runs the server appears only when that app has the interface-control permission.
-- AM-005C decides whether a second playlist with the same name can be created. If it cannot, the operation stops at preparation and that line is not needed.
+- A second playlist with the same name can't be created: the operation stops at preparation (note of 2027-01-02).
 - Markers come before the names and outside the quotes, so a name cannot imitate them or push them out of sight.
 - `[shortened]` marks every row with a shortened name, because the missing part can be the one that tells two tracks apart. In the first line it comes before the name of the playlist.
 - The ID in the window is the one of the playlist. Track IDs stay in the record and in the audit log, because they say little to a person. A row shows its own, as `[ID {track ID}]`, only when two rows would look identical, as defined in [Names are data](#names-are-data), or the title is `(no name)`.
-- If title, artist and album do not tell two editions apart, the row gets another marker before the names, such as `[explicit]`. AM-005C defines when.
+- If title, artist and album do not tell two editions apart, the row gets another marker before the names, `[explicit]` or `[clean]`, as defined in the note of 2027-01-02.
 - Duplicates are never added. If AM-005C ever allows them, those rows need a marker of their own.
 - The preview in the chat uses the same text, without the last two lines and without the line about the app that runs the server. The person must trust the window and not the chat.
 
@@ -421,7 +434,7 @@ The engine checks its limits between two tracks. It cannot interrupt a write, an
 - when that limit passes, end the program or the connection that it started before it returns to the engine, so that it starts nothing more once the lock is free;
 - then report the result as unknown, by raising or with `unknown`, unless it knows for certain that nothing was written. It never tries again by itself.
 
-AM-005C sets the values and tests them with a program and a connection that do not answer.
+The change that connects the real writes sets the values (note of 2027-01-02) and tests them with a program and a connection that do not answer.
 
 ## Requests at the same time and repeated requests
 

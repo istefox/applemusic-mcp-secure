@@ -88,6 +88,8 @@ _APOSTROPHES: Final = frozenset(
     "\u055b\u055d\u05f3\u07f4\u07f5\u1fbd\u1fbf\u1ffe\u2018\u2019\u201b\u2032\u2035\u275b"
     "\u275c\u2cff\uff07\uff40\U0001e94b"
 )
+# The characters that Unicode defines as default ignorable and ``clean_text`` can keep.
+_IGNORABLE: Final = frozenset("\u200c\u200d\ufe0e\ufe0f")
 _QUOTES: Final = frozenset(
     '"\u00ab\u00bb\u02ba\u02dd\u02ee\u02f5\u02f6\u05f4\u1cd3\u1fcd\u1fce\u1fdd\u1fde\u201c'
     "\u201d\u201e\u201f\u2033\u2034\u2036\u2037\u2057\u275d\u275e\u2760\u2e42\u3003\u301d"
@@ -154,6 +156,19 @@ def clean_text(text: str) -> str:
     return ""
 
 
+def compare_form(text: str) -> str:
+    """Give a clean name the form that is used only to compare it with another one.
+
+    Args:
+        text: A name that went through ``clean_text``.
+
+    Returns:
+        The name without the characters that are not drawn, and with one apostrophe for
+        all that look like it. Never shown, written or compared with an approved record.
+    """
+    return "".join("'" if c in _APOSTROPHES else c for c in text if c not in _IGNORABLE)
+
+
 # ------------------------------------------------------------------ the record
 
 
@@ -162,6 +177,13 @@ class Route(Enum):
 
     MUSIC_APP = "music_app"
     OFFICIAL_API = "official_api"
+
+
+class Edition(str, Enum):
+    """The version of a song, as Apple Music states it. None stands for a missing one."""
+
+    EXPLICIT = "explicit"
+    CLEAN = "clean"
 
 
 @dataclass(frozen=True)
@@ -174,6 +196,7 @@ class Track:
         artist: Artist, not shortened.
         album: Album, not shortened.
         enters_library: Whether adding it also puts it in the library.
+        edition: Explicit or clean, only when that is verified. None is never a guess.
     """
 
     id: str
@@ -181,6 +204,7 @@ class Track:
     artist: str
     album: str
     enters_library: bool = False
+    edition: Optional[Edition] = None
 
 
 @dataclass(frozen=True)
@@ -272,6 +296,12 @@ def _flag(value: object) -> bool:
     return value
 
 
+def _edition(value: object) -> Optional[Edition]:
+    if value is not None and not isinstance(value, Edition):
+        raise NotPrepared("invalid")
+    return value
+
+
 def _route(value: object) -> Route:
     if not isinstance(value, Route):
         raise NotPrepared("invalid")
@@ -292,6 +322,7 @@ def _tracks(values: object) -> tuple[Track, ...]:
                 _text(track.artist),
                 _text(track.album),
                 _flag(track.enters_library),
+                _edition(track.edition),
             )
         )
     return tuple(copies)
@@ -585,7 +616,9 @@ _TEXTS: Final = {
     State.EXECUTED: "Approved and done.",
     State.PARTIAL: (
         "Approved, but not everything is confirmed as done. "
-        "Check the playlist before preparing it again."
+        "Each result says what happened to it; an unknown one can be a delay of iCloud. "
+        "Check the playlist before preparing it again. "
+        "A new request adds only the tracks that are missing."
     ),
     State.FAILED: "Approved, but nothing was written.",
     State.REJECTED: _NOT_APPROVED + _RETURN_KEY,
@@ -610,8 +643,9 @@ class Status:
         reason: Why, when the state is ``refused``.
         notice: ``busy`` or ``paused`` when a request opened no window and the
             operation is still prepared.
-        results: The ID and the outcome of each track. For a new playlist, one
-            outcome with no ID. Empty until the first write.
+        results: The ID and the outcome of each requested track: first the approved
+            ones, then those that were in the playlist already. For a new playlist,
+            one outcome with no ID. Empty until the first write.
         audit_failed: Whether the end of an approved operation is missing in the log.
     """
 
@@ -678,7 +712,11 @@ class _Job:
 
     def report(self, state: State, reason: Optional[str]) -> Status:
         ids = [None if track is None else track.id for track in self.items()]
-        return Status(self.id, state, reason, results=tuple(zip(ids, self.outcomes)))
+        results: list[tuple[Optional[str], Outcome]] = list(zip(ids, self.outcomes))
+        if results and isinstance(self.record, AddTracks):
+            # Kept out of ``outcomes``: they were not written, so they don't decide the state.
+            results += [(track.id, Outcome.PRESENT) for track in self.record.skipped]
+        return Status(self.id, state, reason, results=tuple(results))
 
 
 class _Stop(Exception):
@@ -750,6 +788,23 @@ class Engine:
 
     # ---- what a caller can do
 
+    def preview(self, operation: Operation) -> Operation:
+        """Check an operation as ``prepare`` does, without keeping it.
+
+        Args:
+            operation: The resolved change.
+
+        Returns:
+            A copy of what would be frozen. It has no ID, so nobody can approve it.
+
+        Raises:
+            NotPrepared: A value or a limit is wrong, or the text doesn't fit in the window.
+        """
+        record = _freeze(operation)
+        if not self._fits(record):
+            raise NotPrepared("too_long")
+        return record
+
     def prepare(self, operation: Operation) -> Prepared:
         """Freeze an operation and give it an ID.
 
@@ -763,9 +818,7 @@ class Engine:
             NotPrepared: A value or a limit is wrong, the text doesn't fit in the
                 window, too many operations are prepared, or the engine is closed.
         """
-        record = _freeze(operation)
-        if not self._fits(record):
-            raise NotPrepared("too_long")
+        record = self.preview(operation)
         with self._news:
             self._sweep()
             if self._closed:

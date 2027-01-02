@@ -30,11 +30,12 @@ Your personal data online (recently played, recommendations, the library without
 
 ## Write mode
 
-**This version can't change your music, in write mode either.** The option is there to develop and check the approval: no tool prepares a change yet, and the part that would write to Apple Music isn't connected. Leave it out of your client's config. The design is in [ADR 0002](adr/0002-write-confirmation.md).
+**This version can't change your music, in write mode either.** The option is there to develop and check the approval: the part that would read and write Apple Music for a change isn't connected, so a request to create a playlist or to add tracks answers `unavailable`. Leave it out of your client's config. The design is in [ADR 0002](adr/0002-write-confirmation.md).
 
 - Only `serve --allow-writes`, written in full, turns it on. No variable, preference or tool call does.
 - It needs macOS and the level `music`. With another level the server doesn't start.
 - It adds one tool, `operation`, which asks for the approval of a prepared change, follows it or withdraws it. Every other tool still only reads.
+- `playlist` also takes `create` (`name`, `description`) and `add` (`playlist`, `track`). They would only prepare a change and return its preview with an ID for `operation`; with `dry_run=True`, the preview alone. Any other option that would change the result is refused. `track` takes exact IDs, 25 at most. A track that is not in the library refuses the whole request, whatever `auto_add` says.
 - Each change would open a window on this Mac with the complete list. Only `Approve` in that window counts, never a word in the chat. Without an answer it closes after 2 minutes and nothing changes.
 - In the window, click `Cancel` or press `Return` to refuse: `Return` presses `Cancel` also when `Approve` has the focus ring. `Space` presses the button that has the focus. What `Esc` does is still to be checked on a real Mac, so don't count on it.
 - A prepared change is made once. Asking again after it was made is refused, and `status` still tells the result. When the server refuses, the answer has a short code in `reason`, next to the state.
@@ -143,7 +144,7 @@ These are the commands of the launcher. `-h` or `--help` works on each one. With
 |---|---|---|
 | `serve` | `--level` | Starts the server at level `music` or `api`. Your client runs this |
 | `serve` | `--allow-ui` | Refused: the server doesn't start |
-| `serve` | `--allow-writes` | Starts in [write mode](#write-mode), which has no change to offer yet. Without it the server is read-only |
+| `serve` | `--allow-writes` | Starts in [write mode](#write-mode), which can't change anything yet. Without it the server is read-only |
 | `import-key` | `path` | The full path of the `.p8` file, in quotes, or `-` to read the key from standard input. A path that starts in the current folder is not found |
 | `import-key` | `--team-id`, `--key-id` | The two IDs of the key. Without them the command asks. With `-` both are needed |
 | `login`, `signin` | `--dev`, `--safari`, `--chrome`, `--port` | The command isn't available in this version, and refuses its old options too |

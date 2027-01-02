@@ -19,8 +19,8 @@ import sys
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, Optional
@@ -28,7 +28,6 @@ from typing import Any, Final, Optional
 from . import audit_log, processes
 from .capabilities import Level
 from .confirmation import (
-    _APOSTROPHES,
     AddTracks,
     Answer,
     Audit,
@@ -49,8 +48,10 @@ from .confirmation import (
     Window,
     Writer,
     clean_text,
+    compare_form,
     host_state,
 )
+from .playlist_changes import Listed, Music, Song
 
 FOLDER_NAME: Final = ".applemusic-mcp-confirm"
 
@@ -80,8 +81,6 @@ LIMITS: Final[Mapping[str, int]] = MappingProxyType(
 _KEPT_END: Final = 20
 # What sets the direction of a name apart from the text around it.
 _FSI, _PDI = "\u2068", "\u2069"
-# The characters that Unicode defines as default ignorable and ``clean_text`` can keep.
-_IGNORABLE: Final = frozenset("\u200c\u200d\ufe0e\ufe0f")
 # An ID is not cleaned, because it has to be exact: one with other characters is not shown.
 _PLAIN_ID: Final = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
@@ -117,10 +116,7 @@ def _names(track: Track) -> list[tuple[str, bool]]:
 
 def _look(track: Track) -> tuple[str, ...]:
     """The names of a track in the form used only to compare them."""
-    return tuple(
-        "".join("'" if c in _APOSTROPHES else c for c in name if c not in _IGNORABLE)
-        for name, _ in _names(track)
-    )
+    return tuple(compare_form(name) for name, _ in _names(track))
 
 
 def _quoted(name: str) -> str:
@@ -131,18 +127,33 @@ def _row(number: int, track: Track, same: bool) -> tuple[str, bool]:
     (title, a), (artist, b), (album, c) = _names(track)
     cut = a or b or c
     marks = "[+library] " if track.enters_library else ""
+    marks += f"[{track.edition.value}] " if track.edition else ""
     marks += "[shortened] " if cut else ""
     marks += f"[ID {track.id}] " if same or title == NO_NAME else ""
     return f"{number}. {marks}{_quoted(title)}, {_FSI}{artist}{_PDI}, {_quoted(album)}", cut
 
 
+def _unclear(tracks: Sequence[Track]) -> list[bool]:
+    """Tell which rows need their ID, because the names and the edition don't identify them.
+
+    The comparison is made on the names as they are drawn, so it also covers two long names
+    that become the same once shortened. An edition that is not known settles nothing: the
+    track may be the same version as the one next to it."""
+    looks = [_look(track) for track in tracks]
+    shared = [[other.edition for other, its in zip(tracks, looks) if its == look] for look in looks]
+    return [
+        len(editions) > 1 and (None in editions or editions.count(track.edition) > 1)
+        for track, editions in zip(tracks, shared)
+    ]
+
+
 def _add_lines(operation: AddTracks) -> list[str]:
     count = len(operation.tracks)
     name, name_cut = _shown(operation.playlist.name, "playlist")
-    looks = [_look(track) for track in operation.tracks]
+    unclear = _unclear(operation.tracks)
     rows = [
-        _row(place, track, looks.count(look) > 1)
-        for place, (track, look) in enumerate(zip(operation.tracks, looks), 1)
+        _row(place, track, same)
+        for place, (track, same) in enumerate(zip(operation.tracks, unclear), 1)
     ]
     mark = "[shortened] " if name_cut else ""
     lines = [
@@ -209,6 +220,23 @@ def window_text(operation: Operation, host: HostState) -> str:
     if host is HostState.PRESENT:
         lines += [WARNING, ""]
     return "\n".join([*lines, *CLOSING])
+
+
+def preview_lines(operation: Operation) -> list[str]:
+    """Write the preview for the chat: the text of the window, without what is only about it.
+
+    Args:
+        operation: The checked record of the engine.
+
+    Returns:
+        The lines, without the warning about the hosting app, which no answer may report,
+        and without the closing lines, which describe the window.
+
+    Raises:
+        ValueError: An ID has characters that could be read as other text.
+    """
+    lines = window_text(operation, HostState.ABSENT).split("\n")
+    return [line for line in lines[: -len(CLOSING)] if line]
 
 
 def _ids(operation: AddTracks) -> list[str]:
@@ -469,10 +497,13 @@ class AuditRows:
 
     def finished(self, operation_id: str, operation: Operation, status: Status) -> None:
         """Record how an approved operation ended."""
+        # One outcome for each of ``track_ids``: the results also hold the tracks that were
+        # in the playlist already, which come after them and were not part of the write.
+        written = len(operation.tracks) if isinstance(operation, AddTracks) else 1
         details: dict[str, Any] = {
             **_facts(operation),
             "approval_state": status.state.value,
-            "approval_outcomes": [outcome.value for _, outcome in status.results],
+            "approval_outcomes": [outcome.value for _, outcome in status.results[:written]],
         }
         if status.reason:
             details["approval_reason"] = status.reason
@@ -507,9 +538,35 @@ class NoWriter:
         raise NotConnected("no change is connected")
 
 
+class NoMusic:
+    """Stands where the reads and the writes of ``playlist_changes`` will be. It refuses."""
+
+    def playlists(self) -> Sequence[Listed]:
+        """Refuse to list the playlists."""
+        raise NotConnected("no change is connected")
+
+    def track_ids(self, playlist_id: str) -> Sequence[str]:
+        """Refuse to read a playlist."""
+        raise NotConnected("no change is connected")
+
+    def song(self, song_id: str) -> Optional[Song]:
+        """Refuse to read a song."""
+        raise NotConnected("no change is connected")
+
+    def create(self, name: str, description: str) -> str:
+        """Refuse to create a playlist."""
+        raise NotConnected("no change is connected")
+
+    def add(self, playlist_id: str, song_id: str) -> None:
+        """Refuse to add a song."""
+        raise NotConnected("no change is connected")
+
+
 @dataclass(frozen=True)
 class Parts:
-    """What an engine is made of. Tests pass their own; no setting can."""
+    """What an engine is made of. Tests pass their own; no setting can.
+
+    ``music`` is what the ``playlist`` tool resolves a request with. The default refuses."""
 
     channel: Channel
     checks: Checks
@@ -518,6 +575,7 @@ class Parts:
     writer: Writer
     audit: Audit
     folder: Path
+    music: Music = field(default_factory=NoMusic)
 
     def engine(self) -> Engine:
         """Build the engine. Nothing is opened, read or started."""
@@ -553,6 +611,7 @@ def production_parts() -> Parts:
         writer=NoWriter(),
         audit=AuditRows(),
         folder=Path(pwd.getpwuid(os.getuid()).pw_dir) / FOLDER_NAME,
+        music=NoMusic(),
     )
 
 

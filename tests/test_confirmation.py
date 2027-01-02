@@ -24,7 +24,7 @@ from typing import Any, Optional, Union
 
 import pytest
 
-from applemusic_mcp import audit_log, confirmation, server
+from applemusic_mcp import audit_log, confirm_dialog, confirmation, playlist_changes, server
 from applemusic_mcp.confirmation import (
     AddTracks,
     Answer,
@@ -101,6 +101,16 @@ class World:
         self.read_times: list[float] = []  # when each read of the hosting app began
         self.limits: list[Optional[float]] = []
         self.reading: Callable[[Optional[float]], None] = lambda limit: None
+        # This double stands for both, unless ``connect`` puts the real ones here.
+        self.library: Any = self
+        self.writer: Any = self
+        self.music: Any = confirm_dialog.NoMusic()
+
+    def connect(self, music: Any) -> None:
+        """Use the library and the writer that ship, over a double of Apple Music."""
+        self.music = music
+        self.library = playlist_changes.MusicLibrary(music)
+        self.writer = playlist_changes.MusicWriter(music)
 
     def _event(self, name: str) -> None:
         self.events.append(name)
@@ -188,8 +198,8 @@ class World:
             channel=self,
             checks=self,
             clock=self.clock,
-            library=self,
-            writer=self,
+            library=self.library,
+            writer=self.writer,
             audit=self,
             folder=self.folder,
         )
@@ -346,7 +356,24 @@ def test_all_parts_of_the_record_reach_the_writer(world: World) -> None:
     )
     status = run(world, operation)
     assert world.written == [(operation, operation.tracks[0]), (operation, operation.tracks[1])]
-    assert [key for key, _ in status.results] == ["T2", "T1"]
+    assert [key for key, _ in status.results] == ["T2", "T1", "T3"]
+
+
+@pytest.mark.parametrize(
+    "answer, state",
+    [
+        (Outcome.ADDED, State.EXECUTED),
+        (Outcome.FAILED, State.FAILED),
+        (Outcome.UNKNOWN, State.PARTIAL),
+    ],
+)
+def test_a_skipped_track_is_reported_and_does_not_decide_the_state(
+    world: World, answer: Outcome, state: State
+) -> None:
+    world.outcomes = [answer]
+    status = run(world, add(1, skipped=(track(9),)))
+    assert status.state is state and len(world.written) == 1
+    assert status.results == (("T1", answer), ("T9", Outcome.PRESENT))
 
 
 class _Text(str):
@@ -1794,10 +1821,11 @@ def _imports(tree: ast.AST) -> set[str]:
 def test_only_the_confirmed_writes_use_the_engine() -> None:
     """In ``server`` and ``cli`` the import stands inside the code that the option starts."""
     package = Path(confirmation.__file__).parent
-    engine, users = {"confirmation", "confirm_dialog"}, {}
+    engine, users = {"confirmation", "confirm_dialog", "playlist_changes"}, {}
+    own = {f"{name}.py" for name in engine}
     for path in package.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        if path.name not in ("confirmation.py", "confirm_dialog.py") and _imports(tree) & engine:
+        if path.name not in own and _imports(tree) & engine:
             users[path.name] = sorted(
                 getattr(node, "name", type(node).__name__)
                 for node in tree.body
@@ -1806,7 +1834,7 @@ def test_only_the_confirmed_writes_use_the_engine() -> None:
     assert users == {
         "cli.py": ["cmd_serve"],
         # ``If`` is the block that only a type checker runs.
-        "server.py": ["If", "_add_operation_tool", "_start_confirmed_writes"],
+        "server.py": ["If", "_add_operation_tool", "_prepare_change", "_start_confirmed_writes"],
     }
 
 
