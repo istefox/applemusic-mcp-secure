@@ -10,7 +10,7 @@ How to check a change to this fork. The tests need no Apple account, no credenti
 | Refusal before any effect | Test suite | Stand-ins for the network and for `osascript` record each attempt, so a test can show that there was none |
 | Network rules | Test suite | Approved and refused addresses, redirects, page links, headers, proxies and saved logins, with made-up credentials |
 | Personal data online | Test suite | A saved token and one in the environment have no effect. The rule for a future sign-in is tested with a hand-built record that no setting can produce |
-| Programs | Test suite | The server starts only `osascript`, by full path, with separate arguments and no shell. In write mode it also starts its own Python, with one fixed file that reads two permissions. The reads and writes of a confirmed change run against a made-up program, which also hangs, fails and sends wrong answers. No test shows how the real Music.app behaves |
+| Programs | Test suite | The server starts only `osascript`, by full path, with separate arguments and no shell. In write mode it also starts its own Python, with one fixed file that reads two permissions. The reads and writes of a confirmed change run against a made-up program, which also hangs, fails and sends wrong answers. On macOS in CI, the script that lists the playlists also runs on made-up records, some without a property, and sends nothing to Music.app. No test shows how the real Music.app behaves |
 | Files | Test suite | Temporary folders, with links and names that lead outside, and a file outside that must not change |
 | A whole session | Test suite | The real server in a child process, with stand-ins for Music.app, the network and the keychain. It lists the tools, reads, refuses, repeats, gets a request while another one waits for its answer, fails and recovers. Two sessions of one user are also at work at the same moment. Each effect is compared with the targets that a read may have |
 | Secrets in the output | Test suite | Made-up secrets, searched for in the answers, the diagnostics, the files and their names, the arguments, the environment, the scripts and the addresses. A file counts with what each writing left in it, also when it is overwritten, replaced or removed before the end. No place may hold one. A sample shows that the search works in each place |
@@ -52,6 +52,24 @@ uv run --no-sync python scripts/check_versions.py
 The simulated tests can't show what macOS asks. Use a fresh VM where nobody has answered for Music yet, in its desktop session, with the network blocked and only made-up data. Don't answer the question: take a screenshot inside the VM and let the read end by itself. A locked session, or a VM where the question was already answered, proves nothing.
 
 Delete the VM when you are done, and leave the template as it was.
+
+## Check the reads of write mode
+
+Only for the owner of the Mac, before a trial of `serve --allow-writes`. No test and no CI job runs it against Music.app. In the folder of the commit to try, with Python 3.10 or later:
+
+```bash
+python3 -I scripts/check_music_reads.py --read-my-library
+```
+
+It runs the three read scripts of write mode one time each: the playlists, the tracks of the shortest normal playlist that has some, and the first of those songs. It can start no other script, so it changes nothing. It opens Music if it is closed, and macOS can ask for permission to control it. It prints only this, with no name and no ID, and saves nothing:
+
+```text
+playlists: ok
+track_ids: ok
+song: ok
+```
+
+Instead of `ok`, a line can say `failed` with a reason or an error number such as `error -1728`, `nothing found`, or `not run` if an earlier read gave it nothing to work on. The exit code is 0 only with three times `ok`. This says that the reads work on that library. It says nothing about the two writes.
 
 ## GitHub Actions
 

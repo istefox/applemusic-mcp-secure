@@ -82,6 +82,7 @@ class Kind(Enum):
     SMART = "smart"
     BUILT_IN = "built_in"
     APPLE_MUSIC = "apple_music"
+    UNKNOWN = "unknown"  # Music.app did not say, so it is treated as one that can't get tracks
 
 
 @dataclass(frozen=True)

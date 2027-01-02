@@ -57,6 +57,47 @@ on plainText(theValue)
 end plainText
 """
 
+# Music.app leaves a property out of the record of some playlists, and then reading it is an
+# error. Only error -1728, "can't get", means that: every other one still ends the script.
+# A missing description is an empty one. What decides the kind has to be there: "normal" needs
+# all four answers, so a playlist that doesn't tell what it is never gets tracks. A missing ID,
+# name or count still ends the script, because without them no playlist can be told apart. An
+# ID or a name that is "missing value" or empty counts as missing too.
+_FROM_RECORD: Final = """
+on identityOf(theValue)
+	if theValue is missing value then error number -1728
+	set theText to theValue as text
+	if theText is "" then error number -1728
+	return theText
+end identityOf
+
+on descriptionOf(theRecord)
+	tell application "Music"
+		try
+			return my plainText(description of theRecord)
+		on error number errorNumber
+			if errorNumber is not -1728 then error number errorNumber
+		end try
+	end tell
+	return ""
+end descriptionOf
+
+on kindOf(theRecord)
+	tell application "Music"
+		try
+			if smart of theRecord is true then return "smart"
+			if special kind of theRecord is not none then return "built_in"
+			if class of theRecord is not user playlist then return "built_in"
+			if genius of theRecord is true then return "built_in"
+			if genius of theRecord is false and smart of theRecord is false then return "normal"
+		on error number errorNumber
+			if errorNumber is not -1728 then error number errorNumber
+		end try
+	end tell
+	return "unknown"
+end kindOf
+"""
+
 PLAYLISTS_SCRIPT: Final = """on run argv
 	set fieldMark to item 1 of argv
 	set rowMark to item 2 of argv
@@ -65,24 +106,20 @@ PLAYLISTS_SCRIPT: Final = """on run argv
 		tell application "Music"
 			set userLists to properties of every user playlist
 			repeat with r in userLists
-				set kindWord to "normal"
-				if special kind of r is not none then set kindWord to "built_in"
-				if class of r is folder playlist then set kindWord to "built_in"
-				if genius of r then set kindWord to "built_in"
-				if smart of r then set kindWord to "smart"
+				set kindWord to my kindOf(contents of r)
 				set trackTotal to count of tracks of user playlist id (id of r)
-				set end of outRows to my joined({persistent ID of r, my plainText(name of r), kindWord, trackTotal as text, my plainText(description of r)}, fieldMark)
+				set end of outRows to my joined({my identityOf(persistent ID of r), my identityOf(name of r), kindWord, trackTotal as text, my descriptionOf(contents of r)}, fieldMark)
 			end repeat
 			set addedLists to properties of every subscription playlist
 			repeat with r in addedLists
 				set trackTotal to count of tracks of subscription playlist id (id of r)
-				set end of outRows to my joined({persistent ID of r, my plainText(name of r), "apple_music", trackTotal as text, my plainText(description of r)}, fieldMark)
+				set end of outRows to my joined({my identityOf(persistent ID of r), my identityOf(name of r), "apple_music", trackTotal as text, my descriptionOf(contents of r)}, fieldMark)
 			end repeat
 		end tell
 	end timeout
 	return my joined(outRows, rowMark) & rowMark
 end run
-""" + _JOINED  # noqa: E501 - AppleScript has no shorter way to write a list
+""" + _FROM_RECORD + _JOINED  # noqa: E501 - AppleScript has no shorter way to write a list
 
 TRACK_IDS_SCRIPT: Final = """on run argv
 	set rowMark to item 2 of argv
@@ -153,7 +190,7 @@ ADD_SCRIPT: Final = """on run argv
 				set theList to item 1 of foundLists
 				set theSong to item 1 of foundSongs
 				if special kind of theList is not none then return "refused" & rowMark
-				if class of theList is folder playlist then return "refused" & rowMark
+				if class of theList is not user playlist then return "refused" & rowMark
 				if genius of theList then return "refused" & rowMark
 				if smart of theList then return "refused" & rowMark
 			on error
@@ -226,6 +263,8 @@ class MusicApp:
             if len(row) != 5 or not _COUNT.fullmatch(row[3]):
                 raise NoAnswer("Music.app sent a playlist in an unknown form")
             list_id, name, word, count, description = row
+            if not name:  # the script refuses it too: nobody could tell what they approve
+                raise NoAnswer("Music.app sent a playlist without a name")
             try:
                 kind = Kind(word)
             except ValueError:

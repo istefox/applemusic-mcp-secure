@@ -46,13 +46,14 @@ AM-005C (#13) connects `playlist(action='create')` and `playlist(action='add')` 
 
 - **When it can write.** Only in a server started with `serve --allow-writes`, only after `Approve` and after the second comparison with the library. The port looks at the mode again before each write, and refuses inside a tool call that only prepares. No network, no account, no deletion and no replacement.
 - **How it writes.** One new `osascript` for each read and each write, with a constant script. Names and IDs are arguments. Tracks and playlists are found by exact persistent ID. The script that adds checks the kind of the playlist once more and can say that it refused only before its one statement that writes.
-- **Evidence before the merge.** Tests with a made-up program in place of `osascript`, which also hangs, fails and sends wrong answers. None of them reaches Music.app, so they prove nothing about how Music.app behaves. That is what the maintainer's own trial is for, on the exact commit of the draft and before the merge. A new commit needs a new trial.
+- **Evidence before the merge.** Tests with a made-up program in place of `osascript`, which also hangs, fails and sends wrong answers. None of them reaches Music.app, so they prove nothing about how Music.app behaves. That is what the maintainer's own trial is for, on the exact commit of the draft and before the merge. A new commit needs a new trial. Before it, the maintainer can run `scripts/check_music_reads.py`, which runs only the three read scripts and prints only their outcomes and error numbers ([testing](../TESTING_AND_CI.md#check-the-reads-of-write-mode)).
 - **After the trial.** QA (#38) and the audit (#39). Checks 1–9, 14 and 15 stay on the list as checks, not as conditions for the integration. Their stop conditions still hold if one of them fails.
 - **Accepted risks.** The maintainer accepted these three on 2027-01-02:
   1. A program that has the permission to control the interface can give the approval.
   2. A change of that permission can be missed.
   3. A complete stop while the window is open is still to be proved.
 - **What Music.app can't tell.** It has no property for "explicit", so no marker is shown and rows that look identical get their exact ID. It has none for "editable" either: a playlist is accepted if it is a normal one of the user, so not smart, Genius, a folder, built in or added from Apple Music.
+- **A property that Music.app leaves out.** A playlist without a description counts as one with an empty description, in the list and when a new playlist is read back. A playlist is normal only if Music.app says all four: it is a user playlist, of no special kind, not smart and not Genius. If one of these is missing, its kind is `unknown` and it gets no tracks. A playlist without an ID, a name or a count, or whose ID or name is a missing value or empty, ends the read, because leaving it out could hide one with the same name.
 - **A read that fails** while a request is prepared, for example because Automation for Music was refused, answers `unavailable`.
 
 The rules of the two requests:

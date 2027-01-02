@@ -34,6 +34,7 @@ from applemusic_mcp.confirmation import (
 )
 from applemusic_mcp.music_app import MusicApp
 from applemusic_mcp.playlist_changes import (
+    Declined,
     Kind,
     Listed,
     MusicLibrary,
@@ -96,6 +97,9 @@ if fault == "hang":
     hang()
 if fault == "fail":
     sys.stderr.write("a private name")
+    sys.exit(1)
+if fault == "error":  # as ``osascript`` ends its message, with a number in a name before it
+    sys.stderr.write("6:9: execution error: can't get a private name (12). (-1728)\\n")
     sys.exit(1)
 rows = ["ok"]
 if name == "playlists":
@@ -249,7 +253,7 @@ def test_every_script_reaches_only_music(script: str) -> None:
 def test_the_script_that_adds_says_refused_only_before_it_writes() -> None:
     before, after = music_app.ADD_SCRIPT.split("duplicate theSong to theList")
     assert before.count('"refused"') == 7 and "refused" not in after
-    for check in ("special kind", "folder playlist", "genius", "smart"):
+    for check in ("special kind", "is not user playlist", "genius", "smart"):
         assert check in before
 
 
@@ -538,6 +542,55 @@ def test_an_approved_change_is_made_once(
         engine.request_approval(ready.operation_id)
     assert len(program.writes) == (2 if request_ is ADD else 1)
     program.assert_all_gone()
+
+
+@pytest.mark.parametrize("request_", [{"action": "create", "name": "New list"}, CREATE])
+def test_a_new_playlist_is_read_back_with_its_description(
+    program: Program, write_mode: None, world: World, request_: dict[str, Any]
+) -> None:
+    """The list has an empty text where there is none, and that is what was asked."""
+    engine = world.engine()
+    ready = Preparer(world.music, engine).prepare(request_)
+    assert ready.operation_id
+    status = finish(engine, ready.operation_id)
+    assert status.state is State.EXECUTED
+    assert [outcome for _, outcome in status.results] == [Outcome.CREATED]
+    assert program.state["lists"][-1] == [
+        NEW,
+        "New list",
+        "normal",
+        request_.get("description", ""),
+    ]
+
+
+@pytest.mark.parametrize("place", [0, -1])
+def test_a_playlist_with_an_empty_name_ends_the_read(
+    program: Program, write_mode: None, world: World, place: int
+) -> None:
+    state = program.state
+    state["lists"][place][1] = ""
+    program._save(state)
+    with pytest.raises(NoAnswer):
+        world.music.playlists()
+    for request_ in (ADD, CREATE):
+        with pytest.raises(NoAnswer):
+            Preparer(world.music, world.engine()).prepare(request_)
+    assert program.writes == [] and world.events == []
+
+
+def test_a_playlist_of_an_undecided_kind_gets_no_tracks(
+    program: Program, write_mode: None, world: World
+) -> None:
+    state = program.state
+    state["lists"][0][2] = "unknown"
+    program._save(state)
+    assert world.music.playlists()[0] == Listed(
+        ROAD, "Road", Kind.UNKNOWN, False, 1, "For the road"
+    )
+    with pytest.raises(Declined) as no:
+        Preparer(world.music, world.engine()).prepare(ADD)
+    assert no.value.code == "playlist_not_editable"
+    assert program.writes == [] and world.events == []
 
 
 @pytest.mark.parametrize("request_", [ADD, CREATE], ids=["add", "create"])
