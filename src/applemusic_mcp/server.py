@@ -75,6 +75,7 @@ from .credential_store import PRIVATE_KEY, USER_TOKEN, CredentialMissing, StoreE
 if TYPE_CHECKING:  # a read-only server does not load the code of the approvals
     from .confirm_dialog import Parts
     from .confirmation import Engine, Status
+    from .playlist_changes import Preparer
 
 log = redaction.get_logger(__name__)
 
@@ -1144,6 +1145,42 @@ def _output_call(tool: str, arguments: dict[str, Any]) -> Optional[safe_output.C
     )
 
 
+# Resolves the changes of ``playlist``. Only a start with confirmed writes sets it.
+_preparer: Optional["Preparer"] = None
+
+
+def _prepare_change(arguments: dict[str, Any]) -> str:
+    """Prepare a change, or preview it, and write the answer. It never writes to Apple Music.
+
+    The functions behind the tool are not used: they look songs up by name and write at once.
+
+    Args:
+        arguments: What ``policy.authorize`` returned.
+
+    Returns:
+        The text for the client.
+    """
+    # Not at the top: a read-only server does not load the code of the approvals.
+    from .confirm_dialog import NotConnected, preview_lines
+    from .playlist_changes import Declined, NoAnswer
+
+    if _preparer is None:
+        return safe_output.failure("unavailable")
+    try:
+        ready = _preparer.prepare(arguments)
+    except Declined as no:
+        return safe_output.change_answer(no.text, no.rows, code=no.code)
+    except (NotConnected, NoAnswer) as e:
+        log.info("%s", redaction.safe_text(e))
+        return safe_output.failure("unavailable")
+    return safe_output.change_answer(
+        ready.text,
+        ready.rows,
+        operation_id=ready.operation_id,
+        preview=preview_lines(ready.operation),
+    )
+
+
 def _waiting_tool(
     fn: Callable[..., Awaitable[str]], signature: inspect.Signature
 ) -> Callable[..., Awaitable[str]]:
@@ -1206,9 +1243,15 @@ def _tool(*args, **kwargs):
                     call.apply_defaults()  # an omitted action is checked like a written one
                     try:
                         checked = policy.authorize(fn.__name__, call.arguments)
+                    except policy.InvalidChange as e:
+                        log.info("%s", redaction.safe_text(e))
+                        return safe_output.failure("invalid_request")
                     except policy.PolicyDenied as e:
                         log.info("%s", redaction.safe_text(e))
                         return safe_output.failure("denied")
+                    if policy.is_change(fn.__name__, checked["action"]):
+                        with policy.read_only_call():
+                            return _prepare_change(checked)
                     # A read that has no way to its data stops here, before any effect
                     # and before a function could try another way.
                     _check_routes(fn.__name__, checked)
@@ -13123,17 +13166,21 @@ def _start_confirmed_writes(parts_of: Callable[[], "Parts"], level: capabilities
         The engine, which the caller closes when the server ends.
     """
     from . import confirm_dialog
+    from .playlist_changes import Preparer
 
+    global _preparer
     try:
         parts = parts_of()
         warning = confirm_dialog.startup_check(level, parts)
         engine = parts.engine()
+        preparer = Preparer(parts.music, engine)
     except (ValueError, OSError, KeyError) as e:
         print(f"applemusic-mcp-secure: {e}", file=sys.stderr)
         sys.exit(2)
     if warning:
         print(warning, file=sys.stderr)
     policy.enter_confirmed_writes()
+    _preparer = preparer
     _add_operation_tool(engine)
     return engine
 

@@ -5,6 +5,7 @@
 - **Clarification:** On 2026-12-30 the engine contract was completed. Added: the result `not_attempted`, the effects of a cancellation up to and after the first write, a time limit for every real write, the refusal of a new name that is not in its cleaned form, a count of the pause that stops at three, and a limit of 1,024 bytes for its record. The approved times, pauses and length limits are the same.
 - **Amendment:** On 2026-12-31 the maintainer accepted that write mode can run when the app that hosts the server has the macOS permission to control the interface, only to create a playlist and to add tracks to a playlist. A program that uses that permission can then give the approval by itself. An unknown permission is still a refusal. The rule on interface control inside the server has not changed. The maintainer also accepted that a service started inside the open graphical session cannot be told apart from a local start. A session without graphic access, or one established over the network such as SSH, is a refusal.
 - **Amendment:** On 2027-01-01 the maintainer approved the integration of the confirmation flow on synthetic evidence. No real write is connected to it. The native checks, with QA (#38) and the audit (#39), remain mandatory before any real write becomes reachable. See [the note of 2027-01-01](#note-of-2027-01-01-synthetic-integration-first). The security decisions, the acceptance criteria and the stop conditions have not changed.
+- **Amendment:** On 2027-01-02 the maintainer approved connecting the two requests to Music.app, in the draft of AM-005C (#13), on synthetic evidence. This replaces the order set on 2027-01-01: checks 1–9, 14 and 15 are no longer a condition for the integration. The maintainer tries the exact commit of the draft on a real Mac before the merge. QA (#38) and the audit (#39) follow that trial. Three risks are accepted, see [the note of 2027-01-02](#note-of-2027-01-02-the-two-requests-and-their-real-writes). Every check that the server makes while it runs is the same.
 - **Date:** 2026-12-26
 - **Backlog item:** AM-005A. Implemented by AM-005B (confirmation engine) and AM-005C (first two operations).
 - **Scope:** how a person approves a change before this server makes it. No code changes in this document.
@@ -29,15 +30,42 @@ The decision does not change. Some examples below describe the startup settings 
 
 ### Note of 2027-01-01: synthetic integration first
 
-AM-005B (#12) connects the engine, the window, the startup option and the `operation` tool. Its evidence is synthetic: fake window, clock, session, hosting app, library and writer. This is what the change allows, and what it does not:
+AM-005B (#12) connects the engine, the window, the startup option and the `operation` tool. Its evidence is synthetic: fake window, clock, session, hosting app, library and writer. This is what the change allowed, and what it did not. The note of 2027-01-02 replaces **No real write** and **Native checks before real writes**; the other points hold.
 
-- **No real write.** The server that ships has no writer and no preview tool. In write mode `operation` is registered, and every operation ID is unknown to it. Connecting the two real writes belongs to AM-005C (#13).
+- **No real write.** The server that ships has no writer and no preview tool. In write mode `operation` is registered, and every operation ID is unknown to it. Connecting the two requests belongs to AM-005C (#13), see the note of 2027-01-02.
 - **Off by default.** Only an explicit option of the `serve` command turns write mode on. No environment variable, preference or tool call does.
 - **Native checks before real writes.** A separate verification on real macOS covers the window (checks 1 to 7), the sessions (F08, check 8), lock and sleep (F09, check 9), F14 (check 14) and F15 (check 15), with the client apps and the displays in use. Its positive result, QA (#38), the audit (#39) and a separate explicit approval come before any real write becomes reachable. Synthetic evidence does not replace any of them.
 - **Level.** Write mode runs at level `music` only. The network, the catalog and the account data stay off. A request for another level together with write mode stops the server. This is narrower than the rest of this document, which also allowed `api`.
 - **Credentials.** In write mode a tool call, and the thread that runs an approved operation, can never delete a stored credential or the browser profile (#32). The supported commands in the terminal still can.
 - **Reading the hosting app.** A native check showed that a process that is already running can keep an old answer of `AXIsProcessTrusted`. So both permission checks are read in a new child process at every reading, as check 15 already provided. The child is the Python interpreter of the server with one fixed file of this package, no arguments, a reduced environment and a limit of 2 seconds at most. While the window is open the limit is what the current check has left, see **Loop** below. It is started directly, so that macOS holds the same app responsible for it. Only four exact answers are valid. A signal, an exit code other than 0, a timeout or any other output is `unknown`, which is a refusal. This is the second program that the server can start, after `osascript` ([ADR 0003](0003-startup-access.md), REQ-05).
 - **Keys.** The maintainer reported that `Return` presses `Cancel`, also with the focus ring on `Approve`, and that `Space` presses the button with the focus. The records of the native checks show the refusal and the number of keys, not which keys. An earlier observation, with the keyboard navigation of macOS on, had `Esc` leave the window open, and the recorded cases for it were not carried out. So what `Esc` does stays open (check 2), and no text promises it. The text that follows a cancellation and the documentation say so to the person.
+
+### Note of 2027-01-02: the two requests and their real writes
+
+AM-005C (#13) connects `playlist(action='create')` and `playlist(action='add')` to the engine, and the engine to Music.app. `music_app.py` holds the reads and the two writes.
+
+- **When it can write.** Only in a server started with `serve --allow-writes`, only after `Approve` and after the second comparison with the library. The port looks at the mode again before each write, and refuses inside a tool call that only prepares. No network, no account, no deletion and no replacement.
+- **How it writes.** One new `osascript` for each read and each write, with a constant script. Names and IDs are arguments. Tracks and playlists are found by exact persistent ID. The script that adds checks the kind of the playlist once more and can say that it refused only before its one statement that writes.
+- **Evidence before the merge.** Tests with a made-up program in place of `osascript`, which also hangs, fails and sends wrong answers. None of them reaches Music.app, so they prove nothing about how Music.app behaves. That is what the maintainer's own trial is for, on the exact commit of the draft and before the merge. A new commit needs a new trial. Before it, the maintainer can run `scripts/check_music_reads.py`, which runs only the three read scripts and prints only their outcomes and error numbers ([testing](../TESTING_AND_CI.md#check-the-reads-of-write-mode)).
+- **After the trial.** QA (#38) and the audit (#39). Checks 1–9, 14 and 15 stay on the list as checks, not as conditions for the integration. Their stop conditions still hold if one of them fails.
+- **Accepted risks.** The maintainer accepted these three on 2027-01-02:
+  1. A program that has the permission to control the interface can give the approval.
+  2. A change of that permission can be missed.
+  3. A complete stop while the window is open is still to be proved.
+- **What Music.app can't tell.** It has no property for "explicit", so no marker is shown and rows that look identical get their exact ID. It has none for "editable" either: a playlist is accepted if it is a normal one of the user, so not smart, Genius, a folder, built in or added from Apple Music.
+- **A property that Music.app leaves out.** A playlist without a description counts as one with an empty description, in the list and when a new playlist is read back. A playlist is normal only if Music.app says all four: it is a user playlist, of no special kind, not smart and not Genius. If one of these is missing, its kind is `unknown` and it gets no tracks. A playlist without an ID, a name or a count, or whose ID or name is a missing value or empty, ends the read, because leaving it out could hide one with the same name.
+- **A read that fails** while a request is prepared, for example because Automation for Music was refused, answers `unavailable`.
+
+The rules of the two requests:
+
+- **What a request can hold.** `create` takes `name` and `description`; `add` takes `playlist` and `track`. Both take `dry_run`. Any other option that would change the result is refused, so that none is ignored in silence. The code that used to write at once is never reached.
+- **The same name.** `create` stops at preparation if a playlist with that name exists, whatever its kind. Names are compared as in [Names are data](#names-are-data), and also without regard to case. The sentence about an existing playlist stays in the text of the window, but no request leads to it.
+- **Which playlist.** An exact ID, or a name that only one playlist has. With more than one, the answer lists them with their IDs and nothing is prepared. Only a normal playlist that the user can edit is accepted.
+- **Which tracks.** Exact IDs, 25 at most. An ID that is not found stops the whole request. Tracks that are already there are left out and listed, in the preview and in the results. Every ID has to resolve to a song in the library, also when two IDs lead to the same one. If their answers differ, the whole request is refused.
+- **Editions.** `[explicit]` or `[clean]` is shown whenever Apple Music states it. When two rows look identical and the markers don't settle it, because one is missing or both are the same, each row also shows its exact ID. A missing marker alone is not a refusal. A track without a valid exact ID is.
+- **The library.** Decision of the maintainer: one track that is not in the library refuses the whole request before the window, with any credential tier and with `auto_add` saved or in the call. Nothing is written and no other way is tried. This replaces, for AM-005C, the addition with tier 2 of [ADR 0001](0001-credential-storage-and-access-routes.md). The engine keeps the `[+library]` marker, but no request leads to it, and the writer refuses such a record.
+- **The write.** It uses the IDs of the record only, and reads the track and the playlist before and after each write. An approved ID that gives a song with another ID is not written, and after the write it makes the result `unknown`. `added` and `created` are said only after the second read. `failed` means that nothing was written, and what can't be read back is `unknown`, for example during a delay of iCloud. Before each track the playlist has to be the approved one plus exactly the tracks that were confirmed as added. Any other change, also an approved track that somebody else added, stops the remaining writes. Nothing is ever removed. The same request again adds only what is missing.
+- **Time limits.** See [Time limit of the writes](#time-limit-of-the-writes).
 
 ### Choices of the maintainer
 
@@ -292,11 +320,11 @@ This window closes by itself after 2 minutes, without changes.
 
 - With one element: `Add 1 track to the playlist "{playlist}"?`, `Track to add:`, `1 requested track is already in the playlist and is skipped.`, `1 playlist with this name already exists. Another one is created.`
 - The lines about the library, the shortened names, the skipped tracks, the description and the existing playlists appear only when they apply. The line about the app that runs the server appears only when that app has the interface-control permission.
-- AM-005C decides whether a second playlist with the same name can be created. If it cannot, the operation stops at preparation and that line is not needed.
+- A second playlist with the same name can't be created: the operation stops at preparation (note of 2027-01-02).
 - Markers come before the names and outside the quotes, so a name cannot imitate them or push them out of sight.
 - `[shortened]` marks every row with a shortened name, because the missing part can be the one that tells two tracks apart. In the first line it comes before the name of the playlist.
 - The ID in the window is the one of the playlist. Track IDs stay in the record and in the audit log, because they say little to a person. A row shows its own, as `[ID {track ID}]`, only when two rows would look identical, as defined in [Names are data](#names-are-data), or the title is `(no name)`.
-- If title, artist and album do not tell two editions apart, the row gets another marker before the names, such as `[explicit]`. AM-005C defines when.
+- If title, artist and album do not tell two editions apart, the row gets another marker before the names, `[explicit]` or `[clean]`, as defined in the note of 2027-01-02.
 - Duplicates are never added. If AM-005C ever allows them, those rows need a marker of their own.
 - The preview in the chat uses the same text, without the last two lines and without the line about the app that runs the server. The person must trust the window and not the chat.
 
@@ -421,7 +449,22 @@ The engine checks its limits between two tracks. It cannot interrupt a write, an
 - when that limit passes, end the program or the connection that it started before it returns to the engine, so that it starts nothing more once the lock is free;
 - then report the result as unknown, by raising or with `unknown`, unless it knows for certain that nothing was written. It never tries again by itself.
 
-AM-005C sets the values and tests them with a program and a connection that do not answer.
+AM-005C sets these values and tests them with a program that does not answer and ignores the polite signal. No write uses a connection of the server.
+
+| Limit | Value |
+|---|---|
+| One write | 20 seconds |
+| One read | 30 seconds |
+| Each request to Music.app, inside the script | 2 seconds less than its program |
+| The end of a program that was killed | 5 seconds |
+| One track: five reads and one write, each with its end | 200 seconds, below the 300 of the whole execution |
+
+- The program is killed and collected before the call returns. The same happens after a wrong answer or an error.
+- A kill is not the end of a program: the system can be late. If it is not collected within its 5 seconds, the call returns and the server keeps the program in its records. Until it is known to be gone, that server starts no other script of these changes, neither a write nor a read for one, and the thread of the engine keeps the lock of this Mac user. So every other request for a window gets "busy", in this server and in every other one of that user. The tools that only read do not depend on this: their scripts cannot change anything. The caller still gets its result at once: `unknown` for that write, and nothing is tried again.
+- The stop of the server does not wait for such a program. It kills it once more, and the lock ends with the process, as always. The program does not inherit the lock. So after a stop, the only thing that keeps it from doing more is the kill that it has already received.
+- The 60 seconds from the approval are checked again right before the program of the first write starts, with the clock of the engine, because the writer reads the library once more before it writes. Tracks that need no write, such as those already present, do not end this limit. If it has passed, nothing is started and the operation ends as `expired`. It covers the start of the program: what the program then asks of Music.app has the limits of the table. A later track has only the limit of the execution.
+- Killing it does not call back what Music.app had already received. So the result is what the next read shows, and `unknown` if that read fails or does not show the change. A playlist created without an answer is always `unknown`, because its ID was never received.
+- At the end of the server the engine waits 5 seconds for the track in progress. A program that still runs after that is killed, and no other one starts. If the server itself is killed, nobody is left to do it: the script gives up by itself, because each of its requests to Music.app has a limit.
 
 ## Requests at the same time and repeated requests
 
@@ -498,9 +541,9 @@ No window was opened and no permission was requested for this document.
 - The name rules, tried in a throwaway script on 400,000 random combinations of the characters listed above, with Python 3.9 (Unicode 13) and 3.15 (Unicode 17): no double quotation mark, no two look-alikes of an apostrophe in a row, no blank character and no more than 3 marks in a row are left, also when invisible characters stand between them, and applying the rules again changes nothing.
 - In the code of `mcp` 1.30.0 an asynchronous tool can wait for a worker thread, and a cancellation reaches it while it waits [S14].
 
-**Required evidence for AM-005B.** The isolated engine (#40) may be built while native feasibility (#27) remains open, once #29 and the other non-native dependencies are satisfied. AM-005B (#12) retains #27 as a blocker and keeps all its acceptance criteria. Since 2027-01-01 the integration of AM-005B may come first, on synthetic evidence and with no real writer. Complete checks 1–9, 14 and 15 before any real write becomes reachable, including AM-005C (#13). Run checks 10–13 on the integrated candidate before release.
+**Required evidence for AM-005B.** The isolated engine (#40) may be built while native feasibility (#27) remains open, once #29 and the other non-native dependencies are satisfied. AM-005B (#12) retains #27 as a blocker and keeps all its acceptance criteria. Since 2027-01-01 the integration of AM-005B may come first, on synthetic evidence. Since 2027-01-02 the same holds for the real writes of AM-005C (#13): checks 1–9, 14 and 15 are not a condition for it. The maintainer tries the exact commit of the draft before the merge. Run checks 10–13 on the integrated candidate before release.
 
-Checks 9, 14 and 15 and the native dialog tests require direct observation on real macOS in a controlled environment before any write path becomes accessible. Record only what each test establishes. A fake clock or channel cannot prove native behavior, blanking a VM display cannot prove system sleep, and a permission snapshot cannot prove a transition. A dialog result alone does not measure writer invocations. If a stop condition applies, keep writes inaccessible and return the evidence to the maintainer.
+Checks 9, 14 and 15 and the native dialog tests require direct observation on real macOS. Until they are done, what they would prove stays unproved, and the [note of 2027-01-02](#note-of-2027-01-02-the-two-requests-and-their-real-writes) lists the risks accepted for that. Record only what each test establishes. A fake clock or channel cannot prove native behavior, blanking a VM display cannot prove system sleep, and a permission snapshot cannot prove a transition. A dialog result alone does not measure writer invocations. If a stop condition applies, keep writes inaccessible and return the evidence to the maintainer.
 
 | # | Check | Pass | If it fails |
 |---|---|---|---|
@@ -524,7 +567,7 @@ Checks 9, 14 and 15 and the native dialog tests require direct observation on re
 
 - **Modules.** Proposed: `confirmation.py` for the engine (record, states, times, pauses, lock) and `confirm_dialog.py` for the window (text, script, process). Rules 1 to 7 for names are in `confirmation.py`, because the engine enforces them. `server.py` only gets the wiring.
 - **Channel interface.** The engine receives the channel, the clock, the session check, the check of the hosting app and the folder of the lock as Python objects. Tests pass their own. Nothing outside the code can replace them. The test suite must fail if a test starts the real window process.
-- **Runner.** `run_applescript` is not suitable for the window: it stops at 30 seconds and takes a whole script instead of arguments. The window needs its own runner.
+- **Runner.** `run_applescript` is not suitable for the window: it stops at 30 seconds and takes a whole script instead of arguments. The window needs its own runner. So do the writes: its answer does not tell a program that never started from one that was stopped halfway.
 - **Tool wrapper.** `_tool` registers a synchronous function, so an asynchronous tool needs its own branch, chosen with `inspect.iscoroutinefunction(fn)`, with the same handling of `CapabilityDenied`.
 - **Waiting.** `await anyio.to_thread.run_sync(wait, abandon_on_cancel=True)`. On cancellation of the open call, call `cancel` in the engine and raise again. Do nothing when a call has already answered. Nothing blocks the event loop.
 - **Worker.** One daemon thread runs window, second check and write as one job. Not `ThreadPoolExecutor`: Python waits for its threads before it runs the `atexit` handlers, so the window would hold the shutdown. An `atexit` handler closes the window, then waits at most 5 seconds for the current track.
@@ -547,11 +590,11 @@ The first release (#18–#20) is read-only. Its installation artifacts and suppo
 1. **Isolated engine (#40, blocked by #29).** Build `confirmation.py` and its tests using an injected fake channel, clock, playlist snapshot and write adapter. Exercise the internal API or a test-only launcher. Defer production registration, the write-mode startup option, reachable write adapters and approval endpoints until integration. No switch may enable writes in the app.
 2. **Synthetic verification.** Test immutable previews and exact binding, single use and replay, expiry, cancellation, uncertain session state, remote sessions, host permission states and changes, an operation type that is not allowed, the second snapshot comparison, audit failure, concurrency and restart. Measure exactly one fake writer invocation for a valid single-item approval and zero additional calls for denials or replay. Require at least 95% engine module coverage and verify that shipped MCP entry points remain read-only.
 3. **Synthetic integration (#12).** Complete AM-005B with `confirm_dialog.py` and its tests, the `operation` tool, asynchronous branch, startup checks and end-to-end tests under the constraints above, with fake writers only. Measure the writer with a positive control: one approved operation reaches it, and a refusal, a repeated request or a closed window never does.
-4. **Native verification (#27, with QA #38 and audit #39).** Complete checks 1–9, 14 and 15 with the constant script where applicable. Validate the three size constants and earliest valid approval time. Review the open window and keyboard findings before activation. Defer any window simplification to that review. The channel remains unchanged. A different mechanism requires a separate explicit decision.
-5. **Real writes after native verification.** Integrate only playlist creation and track addition in AM-005C (#13). Run checks 10–13 on the integrated candidate.
-6. **Write release.** Complete documentation (#37), including `SECURITY.md` and usage instructions, QA (#38) and audit (#39). Obtain explicit approval before enabling writes in a distributed app. One test on a real library with a development build may come before this step, only with a separate written approval that names the operation.
+4. **Native verification (#27).** Since 2027-01-02 it no longer comes before step 5. Complete checks 1–9, 14 and 15 with the constant script where applicable. Validate the three size constants and earliest valid approval time. Review the open window and keyboard findings before activation. Defer any window simplification to that review. The channel remains unchanged. A different mechanism requires a separate explicit decision.
+5. **Real writes (#13).** Integrate only playlist creation and track addition, on synthetic evidence. The maintainer tries the exact commit of the draft on a real Mac before the merge. Run checks 10–13 on the integrated candidate.
+6. **Write release.** Complete documentation (#37), including `SECURITY.md` and usage instructions, QA (#38) and audit (#39), which follow the trial of step 5. Obtain explicit approval before enabling writes in a distributed app. The trial of step 5 is the one test on a real library that comes before this step, and only the maintainer makes it.
 
-This amendment grants no permission to use real libraries, credentials or a new test environment, deliver changes through Git or activate writes.
+This document grants no permission to anyone else to use real libraries, credentials or a new test environment, to deliver changes through Git or to merge.
 
 ## Differences from the backlog items
 

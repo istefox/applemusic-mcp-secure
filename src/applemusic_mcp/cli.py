@@ -547,7 +547,7 @@ def main():
         "--allow-writes",
         action="store_true",
         help="Start in write mode, where a window on this Mac asks you to approve each change "
-        "(macOS, level music only). Unset: read-only. This version has no change to offer yet.",
+        "(macOS, level music only): a new playlist, or tracks added to one. Unset: read-only.",
     )
     # Still parsed, so that an old client config gets the reason and not a usage error.
     serve.add_argument("--allow-ui", action="store_true", help=argparse.SUPPRESS)

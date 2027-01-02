@@ -3,9 +3,9 @@
 A read-only server starts one program, ``/usr/bin/osascript``, by absolute path so that
 ``PATH`` cannot choose another one, with separate arguments and never through a shell.
 
-A server with confirmed writes (ADR 0002) also starts two fixed commands, which take nothing
-from a caller but the text of the window: the window itself, and a copy of the running Python
-that reads two permission checks.
+A server with confirmed writes (ADR 0002) also starts the window of the approval, a copy of the
+running Python that reads two permission checks, and the constant scripts of ``music_app``.
+What comes from a caller reaches them as an argument, never as part of a script.
 
 AppleScript is itself a way to run programs and to reach other apps, so the
 script is checked before it starts: it may address Music.app and nothing else.
@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Final, Optional
 
@@ -43,7 +44,7 @@ end run
 HOST_TIMEOUT: Final = 2.0  # at most, with the end of a child that is too slow
 _HOST_CLEANUP: Final = 0.1  # kept free of that time, to end the child
 _HOST_READER: Final = Path(__file__).with_name("_host_permissions.py")
-# Nothing of the environment of the server reaches the two commands of the approvals.
+# Nothing of the environment of the server reaches the commands of write mode.
 _BARE_ENVIRONMENT: Final = {"PATH": "/usr/bin:/bin", "LC_CTYPE": "UTF-8"}
 
 # One pass over the source, so that a quote inside a comment, or "--" inside a
@@ -188,6 +189,37 @@ def start_window(text: str) -> subprocess.Popen[str]:
         close_fds=True,
         encoding="utf-8",
         errors="replace",
+    )
+
+
+def start_music(script: str, arguments: Sequence[str]) -> subprocess.Popen[bytes]:
+    """Start one script of ``music_app``, without waiting for it.
+
+    The caller has to end it: ``run_applescript`` can't be used for a write, because its
+    answer doesn't tell a program that never started from one that was stopped halfway.
+
+    Args:
+        script: The constant source. It is checked like every other one.
+        arguments: Its data. The first one must not start with a hyphen.
+
+    Returns:
+        The process. It inherits no open file, so it can't hold a lock.
+
+    Raises:
+        CapabilityDenied: ``check_script`` refuses the script. Nothing was started.
+        OSError: It did not start.
+        ValueError: An argument can't be passed to a program. Nothing was started.
+    """
+    check_script(script)
+    return subprocess.Popen(
+        [OSASCRIPT, "-e", script, *arguments],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        # It can hold names. Whoever calls needs only the exit code.
+        stderr=subprocess.DEVNULL,
+        cwd="/",
+        env=_BARE_ENVIRONMENT,
+        close_fds=True,
     )
 
 

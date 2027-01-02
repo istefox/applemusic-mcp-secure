@@ -382,6 +382,10 @@ def _check_sub_action(tool: str, action: str, sub: SubActions, value: object) ->
     return name
 
 
+class InvalidChange(PolicyDenied):
+    """A change that can be prepared was asked for with a wrong or foreign parameter."""
+
+
 def is_excluded(tool: str, action: str, arguments: Mapping[str, Any]) -> bool:
     """Return whether a call asks for an operation that this release never runs.
 
@@ -446,6 +450,8 @@ def authorize(tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     rule = rules[action]
     if is_excluded(tool, action, arguments):
         destructive.deny()
+    if is_change(tool, action):
+        return _authorize_change(tool, action, arguments)
     # An excluded call would be refused below as well: this check does not
     # depend on the one above.
     if rule.access is not Access.READ:
@@ -469,6 +475,54 @@ def authorize(tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         )
     if "export" in checked:
         checked["export"] = "none"
+    return checked
+
+
+# What can be prepared in the mode with confirmed writes, and the parameters that each one
+# reads. Preparing writes nothing: only an approval of ``operation`` leads to a write.
+CHANGES: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = MappingProxyType(
+    {
+        "playlist": MappingProxyType(
+            {"create": ("name", "description"), "add": ("playlist", "track")}
+        )
+    }
+)
+# They only shape the answer of a read, so they promise nothing that would not happen.
+# ``auto_add`` is here because no change adds a track to the library: the refusal names it.
+_NO_EFFECT: Final = (
+    "action",
+    "limit",
+    "offset",
+    "format",
+    "full",
+    "fetch_explicit",
+    "verify",
+    "auto_add",
+)
+
+
+def is_change(tool: str, action: str) -> bool:
+    """Whether this server prepares this action as a change that a person can approve."""
+    return current_mode() is Mode.CONFIRMED_WRITES and action in CHANGES.get(tool, {})
+
+
+def _authorize_change(tool: str, action: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Check the parameters of a change. Any other one that is set is refused, not ignored."""
+    own = CHANGES[tool][action]
+    checked: dict[str, Any] = {"action": action}
+    for name, value in arguments.items():
+        if name in _NO_EFFECT:
+            continue
+        if name == "dry_run":
+            right = value is None or type(value) is bool
+            value = value is True
+        else:
+            right = isinstance(value, str) or not value
+        unset = not value or (name == "export" and _match(value, ("none",)) is not None)
+        if not right or not (unset or name in own or name == "dry_run"):
+            raise InvalidChange(f"{tool} action '{action}' does not accept this '{name}'.")
+        if name in own or name == "dry_run":
+            checked[name] = value or ("" if isinstance(value, str) or value is None else False)
     return checked
 
 
@@ -880,6 +934,17 @@ _DETAILS: Final[Mapping[str, tuple[tuple[str, bool, bool], ...]]] = MappingProxy
 )
 
 
+_PREPARES: Final = (
+    "It changes nothing in Apple Music by itself. create (name, description) and add "
+    "(playlist, track) only prepare a change and return its preview and operation_id; the "
+    "change is made only if the person at the Mac approves it through the operation tool. "
+    "With dry_run=True they return the preview alone. create makes an empty playlist and "
+    "stops if the name is taken. For add, playlist is an ID from list, or a name that only "
+    "one playlist has; track is one or more exact track IDs, separated by commas, at most "
+    "25. A track that is not in the library refuses the whole request, also with auto_add."
+)
+
+
 def describe(tool: str, level: Level, music_app: bool = True) -> str:
     """Return the tool description for this mode, permission level and system."""
     details = [
@@ -887,11 +952,16 @@ def describe(tool: str, level: Level, music_app: bool = True) -> str:
         for text, network, web in _DETAILS[tool]
         if (level.network or not network) and (level.web or not web)
     ]
+    effect = (
+        "Read-only: it changes nothing in Apple Music. The server still updates its own "
+        "cache and audit log."
+    )
+    if current_mode() is Mode.CONFIRMED_WRITES and tool in CHANGES:
+        effect = _PREPARES
     return " ".join(
         [
             _SUMMARY[tool],
-            "Read-only: it changes nothing in Apple Music. The server still updates its own "
-            "cache and audit log.",
+            effect,
             f"Answers are JSON: ok, code, message, data.items, meta. {TRUST_NOTICE} "
             f"limit is 1 to {MAX_LIMIT}; meta.more says whether rows are left.",
             f"Actions: {', '.join(available_actions(tool, level, music_app))}.",

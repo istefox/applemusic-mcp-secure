@@ -790,6 +790,77 @@ def operation_answer(text: str, rows: Iterable[Mapping[str, Any]], *, known: boo
     return _envelope(text, code, items, _meta(MAX_LIMIT, len(items), False, False, "no"))
 
 
+_CHANGE_FIELDS: Final[Mapping[str, Kind]] = MappingProxyType(
+    {
+        "id": Kind.ID,
+        "name": Kind.TEXT,
+        "artist": Kind.TEXT,
+        "album": Kind.TEXT,
+        "description": Kind.TEXT,
+        "track_count": Kind.NUMBER,
+        "edition": Kind.ID,
+        "state": Kind.ID,
+    }
+)
+# A random value of ``secrets.token_urlsafe``, which can start with "-" or "_".
+_OPERATION_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_LINE_LIMIT: Final = 2 * FIELD_LIMIT  # one row of the window: three names and the marks
+
+
+def change_answer(
+    text: str,
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    code: str = "ok",
+    operation_id: Optional[str] = None,
+    preview: Iterable[str] = (),
+) -> str:
+    """Return the envelope for a change that was prepared, previewed or declined.
+
+    Args:
+        text: One of the fixed sentences of ``playlist_changes``. Never a name.
+        rows: ``type`` and any of ``_CHANGE_FIELDS``. Names are data and are cleaned here.
+        code: ``ok``, or the fixed code of the reason.
+        operation_id: The ID of a prepared change. None when there is nothing to approve.
+        preview: The lines of the preview.
+
+    Returns:
+        The JSON text. A row with another type of value gives ``upstream_error``.
+    """
+    items: list[dict[str, Any]] = []
+    clipped = False
+    try:
+        lines = []
+        for line in preview:
+            shown, held_path = without_paths(redaction.redact_registered(clean(line)))
+            shown, cut = clip(redaction.safe_display(shown), _LINE_LIMIT)
+            clipped = clipped or held_path or cut
+            lines.append(shown)
+        if lines:
+            first: dict[str, Any] = {"type": "operation", "state": "preview"}
+            if operation_id is not None:
+                if not _OPERATION_ID_RE.fullmatch(operation_id):
+                    raise OutputRefused("an operation has a wrong ID")
+                first.update(state="prepared", operation_id=operation_id)
+            items.append({**first, "preview": lines})
+        for row in rows:
+            if row["type"] not in _RESULT_TYPES:
+                raise OutputRefused("a row has an unknown type")
+            item = {"type": row["type"]}
+            for name, kind in _CHANGE_FIELDS.items():
+                value, short = _value(kind, row.get(name), False)
+                clipped = clipped or short
+                if value is not None:
+                    item[name] = value
+            items.append(item)
+    except OutputRefused:
+        return failure("upstream_error")
+    cut_rows = len(items) > MAX_LIMIT
+    items = items[:MAX_LIMIT]
+    more = "yes" if cut_rows else "no"
+    return _envelope(text, code, items, _meta(MAX_LIMIT, len(items), cut_rows, clipped, more))
+
+
 def _meta(limit: int, returned: int, cut: bool, clipped: bool, more: str) -> dict[str, Any]:
     return {
         "limit": limit,

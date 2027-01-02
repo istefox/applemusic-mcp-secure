@@ -25,7 +25,7 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Final, Optional, Protocol, Union
+from typing import ContextManager, Final, Optional, Protocol, Union
 
 from . import paths
 
@@ -88,6 +88,8 @@ _APOSTROPHES: Final = frozenset(
     "\u055b\u055d\u05f3\u07f4\u07f5\u1fbd\u1fbf\u1ffe\u2018\u2019\u201b\u2032\u2035\u275b"
     "\u275c\u2cff\uff07\uff40\U0001e94b"
 )
+# The characters that Unicode defines as default ignorable and ``clean_text`` can keep.
+_IGNORABLE: Final = frozenset("\u200c\u200d\ufe0e\ufe0f")
 _QUOTES: Final = frozenset(
     '"\u00ab\u00bb\u02ba\u02dd\u02ee\u02f5\u02f6\u05f4\u1cd3\u1fcd\u1fce\u1fdd\u1fde\u201c'
     "\u201d\u201e\u201f\u2033\u2034\u2036\u2037\u2057\u275d\u275e\u2760\u2e42\u3003\u301d"
@@ -154,6 +156,19 @@ def clean_text(text: str) -> str:
     return ""
 
 
+def compare_form(text: str) -> str:
+    """Give a clean name the form that is used only to compare it with another one.
+
+    Args:
+        text: A name that went through ``clean_text``.
+
+    Returns:
+        The name without the characters that are not drawn, and with one apostrophe for
+        all that look like it. Never shown, written or compared with an approved record.
+    """
+    return "".join("'" if c in _APOSTROPHES else c for c in text if c not in _IGNORABLE)
+
+
 # ------------------------------------------------------------------ the record
 
 
@@ -162,6 +177,13 @@ class Route(Enum):
 
     MUSIC_APP = "music_app"
     OFFICIAL_API = "official_api"
+
+
+class Edition(str, Enum):
+    """The version of a song, as Apple Music states it. None stands for a missing one."""
+
+    EXPLICIT = "explicit"
+    CLEAN = "clean"
 
 
 @dataclass(frozen=True)
@@ -174,6 +196,7 @@ class Track:
         artist: Artist, not shortened.
         album: Album, not shortened.
         enters_library: Whether adding it also puts it in the library.
+        edition: Explicit or clean, only when that is verified. None is never a guess.
     """
 
     id: str
@@ -181,6 +204,7 @@ class Track:
     artist: str
     album: str
     enters_library: bool = False
+    edition: Optional[Edition] = None
 
 
 @dataclass(frozen=True)
@@ -272,6 +296,12 @@ def _flag(value: object) -> bool:
     return value
 
 
+def _edition(value: object) -> Optional[Edition]:
+    if value is not None and not isinstance(value, Edition):
+        raise NotPrepared("invalid")
+    return value
+
+
 def _route(value: object) -> Route:
     if not isinstance(value, Route):
         raise NotPrepared("invalid")
@@ -292,6 +322,7 @@ def _tracks(values: object) -> tuple[Track, ...]:
                 _text(track.artist),
                 _text(track.album),
                 _flag(track.enters_library),
+                _edition(track.edition),
             )
         )
     return tuple(copies)
@@ -503,19 +534,59 @@ class Library(Protocol):
         """Count the playlists that have this name."""
 
 
+class TooLate(Exception):
+    """The approval is too old for the first write, which was not started."""
+
+
+class FirstWrite:
+    """Keeps the start of the first write within ``APPROVAL_AGE`` of the approval.
+
+    A writer reads the library again before it writes, and that can take long. So the check
+    of the engine, before it calls the writer, is not enough: the writer enters this around
+    the one statement that starts a write, with nothing slow in between.
+    """
+
+    def __init__(self, clock: Clock, approved_at: float) -> None:
+        """Measure from ``approved_at``, with the clock that read it."""
+        self._clock = clock
+        self._approved_at = approved_at
+        self._begun = False
+        self.expired = False
+
+    def __enter__(self) -> None:
+        """Let a write start.
+
+        Raises:
+            TooLate: It would be the first one, and it comes too late.
+        """
+        if not self._begun and self._clock.now() - self._approved_at > APPROVAL_AGE:
+            self.expired = True
+            raise TooLate()
+
+    def __exit__(self, kind: object, error: object, trace: object) -> None:
+        """Remember a write that started. One that could not start leaves the limit on."""
+        if kind is None:
+            self._begun = True
+
+
 class Writer(Protocol):
     """Makes one change, one time. Raising means that the result is unknown.
 
     The engine can't interrupt a call, and holds the lock of this Mac user until it
     returns. So a real writer has to give every call a time limit. When the limit
     passes it ends the program or the connection that it started, and raises.
+
+    It enters ``start`` around the statement that starts the write, and lets ``TooLate`` pass.
     """
 
-    def create(self, operation: CreatePlaylist) -> Outcome:
+    def create(self, operation: CreatePlaylist, start: ContextManager[None]) -> Outcome:
         """Create the playlist."""
 
-    def add(self, operation: AddTracks, track: Track) -> Outcome:
+    def add(self, operation: AddTracks, track: Track, start: ContextManager[None]) -> Outcome:
         """Add one of the tracks of the operation, by its ID and its route."""
+
+    def settled(self) -> bool:
+        """Whether everything that it started is known to have ended. Never waits."""
 
 
 class Audit(Protocol):
@@ -585,7 +656,9 @@ _TEXTS: Final = {
     State.EXECUTED: "Approved and done.",
     State.PARTIAL: (
         "Approved, but not everything is confirmed as done. "
-        "Check the playlist before preparing it again."
+        "Each result says what happened to it; an unknown one can be a delay of iCloud. "
+        "Check the playlist before preparing it again. "
+        "A new request adds only the tracks that are missing."
     ),
     State.FAILED: "Approved, but nothing was written.",
     State.REJECTED: _NOT_APPROVED + _RETURN_KEY,
@@ -610,8 +683,9 @@ class Status:
         reason: Why, when the state is ``refused``.
         notice: ``busy`` or ``paused`` when a request opened no window and the
             operation is still prepared.
-        results: The ID and the outcome of each track. For a new playlist, one
-            outcome with no ID. Empty until the first write.
+        results: The ID and the outcome of each requested track: first the approved
+            ones, then those that were in the playlist already. For a new playlist,
+            one outcome with no ID. Empty until the first write.
         audit_failed: Whether the end of an approved operation is missing in the log.
     """
 
@@ -678,7 +752,11 @@ class _Job:
 
     def report(self, state: State, reason: Optional[str]) -> Status:
         ids = [None if track is None else track.id for track in self.items()]
-        return Status(self.id, state, reason, results=tuple(zip(ids, self.outcomes)))
+        results: list[tuple[Optional[str], Outcome]] = list(zip(ids, self.outcomes))
+        if results and isinstance(self.record, AddTracks):
+            # Kept out of ``outcomes``: they were not written, so they don't decide the state.
+            results += [(track.id, Outcome.PRESENT) for track in self.record.skipped]
+        return Status(self.id, state, reason, results=tuple(results))
 
 
 class _Stop(Exception):
@@ -750,6 +828,23 @@ class Engine:
 
     # ---- what a caller can do
 
+    def preview(self, operation: Operation) -> Operation:
+        """Check an operation as ``prepare`` does, without keeping it.
+
+        Args:
+            operation: The resolved change.
+
+        Returns:
+            A copy of what would be frozen. It has no ID, so nobody can approve it.
+
+        Raises:
+            NotPrepared: A value or a limit is wrong, or the text doesn't fit in the window.
+        """
+        record = _freeze(operation)
+        if not self._fits(record):
+            raise NotPrepared("too_long")
+        return record
+
     def prepare(self, operation: Operation) -> Prepared:
         """Freeze an operation and give it an ID.
 
@@ -763,9 +858,7 @@ class Engine:
             NotPrepared: A value or a limit is wrong, the text doesn't fit in the
                 window, too many operations are prepared, or the engine is closed.
         """
-        record = _freeze(operation)
-        if not self._fits(record):
-            raise NotPrepared("too_long")
+        record = self.preview(operation)
         with self._news:
             self._sweep()
             if self._closed:
@@ -1040,10 +1133,27 @@ class Engine:
                 except BaseException:  # noqa: BLE001 - the effects stay, the caller is told
                     status = replace(status, audit_failed=True)
             # First the lock: who sees the end can ask for the next window at once.
-            with contextlib.suppress(OSError):
-                os.close(lock)
+            settled = self._settled()
+            if settled:
+                with contextlib.suppress(OSError):
+                    os.close(lock)
             with self._news:
                 self._end(job, status)
+            if not settled:
+                # The caller has its result, but a program of this operation may still be
+                # there. No server of this user gets the lock before it is known to be gone.
+                # ``close`` doesn't wait for this: the lock then ends with the process.
+                while not self._settled():
+                    with self._news:
+                        self._clock.wait(self._news, TICK)
+                with contextlib.suppress(OSError):
+                    os.close(lock)
+
+    def _settled(self) -> bool:
+        try:
+            return self._writer.settled() is True
+        except Exception:  # noqa: BLE001 - what is not known to have ended still runs
+            return False
 
     def _before_window(self, job: _Job) -> HostState:
         """Everything that has to hold before a person is asked.
@@ -1167,8 +1277,13 @@ class Engine:
         self._compare(job)
 
     def _write(self, job: _Job, approved_at: float) -> None:
-        """Write the items of the record, each at most once."""
+        """Write the items of the record, each at most once.
+
+        Raises:
+            _Stop: The approval was withdrawn or too old before the first write started.
+        """
         items = job.items()
+        first = FirstWrite(self._clock, approved_at)
         begun = 0.0
         for place, track in enumerate(items):
             # A cancellation comes either before this block, and nothing more is
@@ -1187,17 +1302,22 @@ class Engine:
                     return
                 # Unknown until the writer says otherwise, also if this thread dies.
                 job.outcomes[place] = Outcome.UNKNOWN
-            outcome = self._write_one(job.record, track)
+            outcome = self._write_one(job.record, track, first)
             with self._news:
-                job.outcomes[place] = outcome
+                job.outcomes[place] = Outcome.NOT_ATTEMPTED if first.expired else outcome
+                if first.expired:
+                    if set(job.outcomes) & {Outcome.ADDED, Outcome.CREATED, Outcome.UNKNOWN}:
+                        return  # no write of ours, but "nothing has changed" is not certain
+                    job.outcomes = []
+                    raise _Stop(State.EXPIRED)
 
-    def _write_one(self, record: Operation, track: Optional[Track]) -> Outcome:
+    def _write_one(self, record: Operation, track: Optional[Track], first: FirstWrite) -> Outcome:
         try:
             if isinstance(record, CreatePlaylist):
-                outcome, impossible = self._writer.create(record), Outcome.ADDED
+                outcome, impossible = self._writer.create(record, first), Outcome.ADDED
             else:
                 assert track is not None
-                outcome, impossible = self._writer.add(record, track), Outcome.CREATED
+                outcome, impossible = self._writer.add(record, track, first), Outcome.CREATED
         except Exception:  # noqa: BLE001 - it may have been written before it failed
             return Outcome.UNKNOWN
         if not isinstance(outcome, Outcome) or outcome in (impossible, Outcome.NOT_ATTEMPTED):

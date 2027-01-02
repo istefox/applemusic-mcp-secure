@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import threading
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
@@ -848,13 +849,16 @@ class World:
     def same_name(self, name: str) -> int:
         return 0
 
-    def create(self, operation: CreatePlaylist) -> Outcome:
+    def create(self, operation: CreatePlaylist, start: Any) -> Outcome:
         self.calls.append(("create", operation.name))
         return Outcome.CREATED
 
-    def add(self, operation: AddTracks, track: Track) -> Outcome:
+    def add(self, operation: AddTracks, track: Track, start: Any) -> Outcome:
         self.calls.append(("add", operation.playlist.id, track.id))
         return Outcome.ADDED
+
+    def settled(self) -> bool:
+        return True
 
     def parts(self) -> Parts:
         return Parts(
@@ -911,6 +915,24 @@ def test_an_approval_writes_what_the_window_showed(world: World, warned: bool) -
     assert finished["details"]["approval_outcomes"] == ["added", "added"]
     shown = json.dumps(audit_log.get_recent_entries())
     assert "host_state" not in shown and state.value not in shown
+
+
+def test_the_log_has_one_outcome_for_each_approved_track(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With names off. The log keeps only IDs of a form that Apple Music uses."""
+    monkeypatch.delenv(audit_log.NAMES_ENV, raising=False)
+    first, second, there = (track(n, id=f"i.FakeTrack{n}") for n in (1, 2, 3))
+    given = {first.id: Outcome.ADDED, second.id: Outcome.FAILED}
+    monkeypatch.setattr(world, "add", lambda operation, item, start: given[item.id])
+
+    status = world.run(add(first, second, skipped=(there,)))
+
+    assert status.state is State.PARTIAL
+    assert status.results == (*given.items(), (there.id, Outcome.PRESENT))
+    details = log_rows()[-1]["details"]
+    assert details["track_ids"] == ["i.FakeTrack1", "i.FakeTrack2"]
+    assert details["approval_outcomes"] == ["added", "failed"]
 
 
 def _sleep(world: World) -> None:
@@ -1099,19 +1121,20 @@ def test_the_shipped_parts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     assert parts.clock.now() > now
 
 
-def test_no_shipped_part_reaches_apple_music() -> None:
+def test_no_part_that_stands_in_reaches_apple_music() -> None:
     library, writer = confirm_dialog.NoLibrary(), confirm_dialog.NoWriter()
     for call in (
         lambda: library.playlist("P1"),
         lambda: library.same_name("Road"),
-        lambda: writer.create(CreatePlaylist("New list", "", 0)),
-        lambda: writer.add(add(), track(1)),
+        lambda: writer.create(CreatePlaylist("New list", "", 0), nullcontext()),
+        lambda: writer.add(add(), track(1), nullcontext()),
     ):
         with pytest.raises(confirm_dialog.NotConnected):
             call()
+    assert writer.settled() is True
 
 
-def test_an_approval_with_the_shipped_library_changes_nothing(world: World) -> None:
+def test_an_approval_without_a_library_changes_nothing(world: World) -> None:
     parts = replace(
         world.parts(), library=confirm_dialog.NoLibrary(), writer=confirm_dialog.NoWriter()
     )

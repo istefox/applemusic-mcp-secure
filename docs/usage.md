@@ -217,7 +217,7 @@ A refusal has the code `denied` when the action changes something, and `unavaila
 
 ## Not in this release
 
-[This fork only reads](../README.md#read-only-in-this-fork) for now. The operations below stay excluded even when creating playlists and adding songs become available. They are refused at every permission level, and no setting turns them on. The assistant gets the code `denied`.
+[This fork only reads](../README.md#read-only-in-this-fork) unless you start it in [write mode](configuration.md#write-mode), which can only create a playlist and add songs after your approval. The operations below stay excluded there too. They are refused at every permission level, and no setting turns them on. The assistant gets the code `denied`.
 
 | Area | Excluded | Do this instead |
 |---|---|---|

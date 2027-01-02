@@ -24,7 +24,7 @@ from typing import Any, Optional, Union
 
 import pytest
 
-from applemusic_mcp import audit_log, confirmation, server
+from applemusic_mcp import audit_log, confirm_dialog, confirmation, playlist_changes, server
 from applemusic_mcp.confirmation import (
     AddTracks,
     Answer,
@@ -92,6 +92,7 @@ class World:
         self.playlists: Any = Playlist("P1", "Road", ("OLD1", "OLD2"))
         self.names: Any = 0
         self.outcomes: list[Any] = []
+        self.is_settled: Any = True
         # The answer of the window, and when it comes, in seconds from the opening.
         self.answer: Any = APPROVED
         self.after = 5.0
@@ -101,6 +102,16 @@ class World:
         self.read_times: list[float] = []  # when each read of the hosting app began
         self.limits: list[Optional[float]] = []
         self.reading: Callable[[Optional[float]], None] = lambda limit: None
+        # This double stands for both, unless ``connect`` puts the real ones here.
+        self.library: Any = self
+        self.writer: Any = self
+        self.music: Any = confirm_dialog.NoMusic()
+
+    def connect(self, music: Any) -> None:
+        """Use the library and the writer that ship, over a double of Apple Music."""
+        self.music = music
+        self.library = playlist_changes.MusicLibrary(music)
+        self.writer = playlist_changes.MusicWriter(music)
 
     def _event(self, name: str) -> None:
         self.events.append(name)
@@ -160,14 +171,20 @@ class World:
         return self._give(self.names)
 
     # The writer.
-    def create(self, operation: CreatePlaylist) -> Outcome:
-        return self._wrote(operation, None, Outcome.CREATED)
+    def create(self, operation: CreatePlaylist, start: Any) -> Outcome:
+        return self._wrote(operation, None, Outcome.CREATED, start)
 
-    def add(self, operation: AddTracks, track: Track) -> Outcome:
-        return self._wrote(operation, track, Outcome.ADDED)
+    def add(self, operation: AddTracks, track: Track, start: Any) -> Outcome:
+        return self._wrote(operation, track, Outcome.ADDED, start)
 
-    def _wrote(self, operation: Operation, track: Optional[Track], usual: Outcome) -> Outcome:
-        self.written.append((operation, track))
+    def settled(self) -> bool:
+        return self._give(self.is_settled)
+
+    def _wrote(
+        self, operation: Operation, track: Optional[Track], usual: Outcome, start: Any
+    ) -> Outcome:
+        with start:
+            self.written.append((operation, track))
         self._event("write")
         return self._give(self.outcomes.pop(0) if self.outcomes else usual)
 
@@ -188,8 +205,8 @@ class World:
             channel=self,
             checks=self,
             clock=self.clock,
-            library=self,
-            writer=self,
+            library=self.library,
+            writer=self.writer,
             audit=self,
             folder=self.folder,
         )
@@ -346,7 +363,24 @@ def test_all_parts_of_the_record_reach_the_writer(world: World) -> None:
     )
     status = run(world, operation)
     assert world.written == [(operation, operation.tracks[0]), (operation, operation.tracks[1])]
-    assert [key for key, _ in status.results] == ["T2", "T1"]
+    assert [key for key, _ in status.results] == ["T2", "T1", "T3"]
+
+
+@pytest.mark.parametrize(
+    "answer, state",
+    [
+        (Outcome.ADDED, State.EXECUTED),
+        (Outcome.FAILED, State.FAILED),
+        (Outcome.UNKNOWN, State.PARTIAL),
+    ],
+)
+def test_a_skipped_track_is_reported_and_does_not_decide_the_state(
+    world: World, answer: Outcome, state: State
+) -> None:
+    world.outcomes = [answer]
+    status = run(world, add(1, skipped=(track(9),)))
+    assert status.state is state and len(world.written) == 1
+    assert status.results == (("T1", answer), ("T9", Outcome.PRESENT))
 
 
 class _Text(str):
@@ -1143,6 +1177,51 @@ def test_an_approval_is_not_kept_for_later(world: World, seconds: int, state: St
     assert status.state is state and len(world.written) == (state is State.EXECUTED)
 
 
+def test_a_first_write_that_can_not_start_leaves_the_limit_on() -> None:
+    clock = Clock()
+    first = confirmation.FirstWrite(clock, clock.now())
+    with pytest.raises(OSError), first:
+        raise OSError
+    clock.time += 61
+    with pytest.raises(confirmation.TooLate), first:
+        pytest.fail("a write was started")
+    assert first.expired
+
+
+def test_the_limit_ends_with_the_first_write() -> None:
+    clock = Clock()
+    first = confirmation.FirstWrite(clock, clock.now())
+    clock.time += 60
+    with first:
+        pass
+    clock.time += 61
+    with first:  # the limit of the execution holds from here on
+        pass
+    assert not first.expired
+
+
+@pytest.mark.parametrize(
+    "earlier, state",
+    [(Outcome.NOT_FOUND, State.EXPIRED), (Outcome.UNKNOWN, State.PARTIAL)],
+)
+def test_a_late_first_write_never_hides_an_open_effect(
+    world: World, monkeypatch: pytest.MonkeyPatch, earlier: Outcome, state: State
+) -> None:
+    """The writer reports the first track without a start, and comes too late with the second."""
+
+    def add_one(operation: AddTracks, item: Track, start: Any) -> Outcome:
+        if item.id == "T1":
+            return earlier
+        world.clock.time += 61
+        return world._wrote(operation, item, Outcome.ADDED, start)
+
+    monkeypatch.setattr(world, "add", add_one)
+    status = run(world, add(1, 2, 3))
+    assert status.state is state and world.written == []
+    left = [(f"T{n}", Outcome.NOT_ATTEMPTED) for n in (2, 3)]
+    assert status.results == (() if state is State.EXPIRED else (("T1", earlier), *left))
+
+
 # ------------------------------------------------------ AC4: the log and the results
 
 
@@ -1335,6 +1414,40 @@ def test_one_window_or_write_at_a_time(world: World, same_engine: bool, event: s
     assert second.status(loser).state is State.PREPARED and other.events == []
     world.hooks.clear()
     assert finish(second, loser).state is State.EXECUTED
+
+
+@pytest.mark.parametrize("unsure", [False, OSError(PRIVATE), None])
+@pytest.mark.parametrize("same_engine", [True, False])
+def test_the_lock_stays_until_every_program_is_gone(
+    world: World, monkeypatch: pytest.MonkeyPatch, same_engine: bool, unsure: Any
+) -> None:
+    """The caller gets its result at once. The next window has to wait, in every server."""
+    usual = world.clock.wait
+
+    def wait(news: threading.Condition, seconds: float) -> None:
+        """Keep the time while the engine waits for the program, or previews get too old."""
+        if world.finished_as and world.is_settled is not True:
+            news.wait(0.001)
+        else:
+            usual(news, seconds)
+
+    monkeypatch.setattr(world.clock, "wait", wait)
+    world.is_settled = unsure
+    world.outcomes = [OSError(PRIVATE)]
+    first, other = world.engine(), World(world.folder)
+    second = first if same_engine else other.engine()
+    try:
+        status = run(world, add(1), first)
+        assert status.results == (("T1", Outcome.UNKNOWN),)
+        assert run(other, add(2), second).notice == "busy"
+        first.close()  # does not wait for the program, and does not free the lock either
+        assert run(other, add(2), other.engine()).notice == "busy"
+        assert len(world.written) == 1 and other.written == []
+    finally:
+        world.is_settled = True
+        join_worker()
+    last = World(world.folder, world.clock)
+    assert run(last, add(2)).state is State.EXECUTED
 
 
 def test_engines_that_start_together_have_one_winner(world: World) -> None:
@@ -1794,10 +1907,11 @@ def _imports(tree: ast.AST) -> set[str]:
 def test_only_the_confirmed_writes_use_the_engine() -> None:
     """In ``server`` and ``cli`` the import stands inside the code that the option starts."""
     package = Path(confirmation.__file__).parent
-    engine, users = {"confirmation", "confirm_dialog"}, {}
+    engine, users = {"confirmation", "confirm_dialog", "music_app", "playlist_changes"}, {}
+    own = {f"{name}.py" for name in engine}
     for path in package.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        if path.name not in ("confirmation.py", "confirm_dialog.py") and _imports(tree) & engine:
+        if path.name not in own and _imports(tree) & engine:
             users[path.name] = sorted(
                 getattr(node, "name", type(node).__name__)
                 for node in tree.body
@@ -1806,7 +1920,7 @@ def test_only_the_confirmed_writes_use_the_engine() -> None:
     assert users == {
         "cli.py": ["cmd_serve"],
         # ``If`` is the block that only a type checker runs.
-        "server.py": ["If", "_add_operation_tool", "_start_confirmed_writes"],
+        "server.py": ["If", "_add_operation_tool", "_prepare_change", "_start_confirmed_writes"],
     }
 
 
