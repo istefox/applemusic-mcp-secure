@@ -15,7 +15,7 @@ Fixes made here may also be proposed to upstream. The rule for each change:
 
 **State on 2026-12-28**, version 0.25.3, with server code based on upstream 0.25.1:
 
-- **Read-only** (AM-004, AM-006). Each action is classified in `src/applemusic_mcp/policy.py`, and only reads are run. Destructive operations are also refused where they would start: see [what this release excludes](usage.md#not-in-this-release).
+- **Read-only** (AM-004, AM-006). Each action is classified in `src/applemusic_mcp/policy.py`, and only reads are run, unless the server is started in [write mode](configuration.md#write-mode). Destructive operations are also refused where they would start: see [what this release excludes](usage.md#not-in-this-release).
 - **Two routes** (AM-007, [ADR 0003](adr/0003-startup-access.md)): Music.app and, at level `api`, Apple's public search and official catalog. The browser, control of the interface and personal data online are disabled.
 - **Credentials only in the macOS login keychain** (AM-003B, AM-003C, [ADR 0001](adr/0001-credential-storage-and-access-routes.md)), with a command that helps remove those left in files.
 - **Filtered logs and answers** (AM-008A, AM-008B): see the [logging policy](logging-policy.md) and the [output format](usage.md#patterns).
@@ -29,8 +29,8 @@ How changes are tested: [testing and CI](TESTING_AND_CI.md). What is marked "Pla
 
 | Risk the fork targets | Status |
 |---|---|
-| **Wrong deletion target.** A delete or edit reaches a playlist, folder or track other than the intended one. Upstream already refuses some ambiguous and built-in targets; the fork aims to go further. | In place: AM-004 (only reads are run), AM-006 (destructive operations are blocked). Planned: AM-005A/B/C (preview and confirm writes) |
-| **Hostile instructions in names.** Text in a track, artist or playlist name is read by the assistant as a command. | In place: AM-008B (names are marked as data in every answer, and can't start a write). This lowers the risk, it can't exclude it. Planned: AM-005A/B/C |
+| **Wrong deletion target.** A delete or edit reaches a playlist, folder or track other than the intended one. Upstream already refuses some ambiguous and built-in targets; the fork aims to go further. | In place: AM-004 (only reads are run), AM-006 (destructive operations are blocked), AM-005A/B/C (in write mode, a preview and an approval in a window before each change) |
+| **Hostile instructions in names.** Text in a track, artist or playlist name is read by the assistant as a command. | In place: AM-008B (names are marked as data in every answer, and can't start a write). This lowers the risk, it can't exclude it. AM-005A/B/C (a change needs an approval outside the chat) |
 | **Token exposure.** Apple Music credentials leak through files, logs or output. | In place: AM-003B (credentials only in the login keychain, [details](sign-in.md)), AM-003C (help to remove credentials of earlier versions), AM-008A (log redaction) |
 
 Not covered, now or by this plan:

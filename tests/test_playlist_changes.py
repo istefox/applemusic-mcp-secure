@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
@@ -92,16 +93,20 @@ class FakeMusic:
         self._read("song")
         return self.songs.get(song_id)
 
-    def _write(self, *what: str) -> Any:
-        self.writes.append(what)
+    def settled(self) -> bool:
+        return True
+
+    def _write(self, start: Any, *what: str) -> Any:
+        with start:
+            self.writes.append(what)
         self.before_write()
         fault = self.faults.pop(0) if self.faults else None
         if isinstance(fault, Exception):
             raise fault
         return fault
 
-    def create(self, name: str, description: str) -> str:
-        fault = self._write("create", name, description)
+    def create(self, name: str, description: str, start: Any) -> str:
+        fault = self._write(start, "create", name, description)
         if fault != "lost":
             self.lists.append(Listed("NEW", name, Kind.NORMAL, True, 0, description))
             self.held["NEW"] = []
@@ -109,8 +114,8 @@ class FakeMusic:
             raise fault[1]
         return "NEW"
 
-    def add(self, playlist_id: str, song_id: str) -> None:
-        fault = self._write("add", playlist_id, song_id)
+    def add(self, playlist_id: str, song_id: str, start: Any) -> None:
+        fault = self._write(start, "add", playlist_id, song_id)
         if fault != "lost":
             self.held[playlist_id].append(self.songs[song_id].id)
         if isinstance(fault, tuple):
@@ -309,9 +314,9 @@ def test_the_writer_makes_no_addition_to_the_library(
     """Also if a record that asks for one got past the preparation."""
     for item in (track(1, enters_library=True), track(1, id="901", title="Far 1")):
         operation = replace(adding(item), **changes)
-        assert MusicWriter(music).add(operation, item) is Outcome.FAILED
+        assert MusicWriter(music).add(operation, item, nullcontext()) is Outcome.FAILED
     operation = replace(adding(track(1)), route=Route.OFFICIAL_API)
-    assert MusicWriter(music).add(operation, track(1)) is Outcome.FAILED
+    assert MusicWriter(music).add(operation, track(1), nullcontext()) is Outcome.FAILED
     assert music.writes == []
 
 
@@ -460,17 +465,17 @@ CREATE = CreatePlaylist("New list", "", 0)
 )
 def test_a_new_playlist_is_read_back(music: FakeMusic, fault: Any, expected: Outcome) -> None:
     music.faults = [fault]
-    assert MusicWriter(music).create(CREATE) is expected and len(music.writes) == 1
+    assert MusicWriter(music).create(CREATE, nullcontext()) is expected and len(music.writes) == 1
 
 
 def test_no_new_playlist_if_the_name_is_taken_or_unread(music: FakeMusic) -> None:
-    assert MusicWriter(music).create(replace(CREATE, name="Road")) is Outcome.FAILED
+    assert MusicWriter(music).create(replace(CREATE, name="Road"), nullcontext()) is Outcome.FAILED
 
     def fail(what: str) -> None:
         raise OSError
 
     music.before_read = fail
-    assert MusicWriter(music).create(CREATE) is Outcome.FAILED and music.writes == []
+    assert MusicWriter(music).create(CREATE, nullcontext()) is Outcome.FAILED and music.writes == []
 
 
 def test_a_new_playlist_that_can_not_be_read_is_unknown(music: FakeMusic) -> None:
@@ -479,7 +484,7 @@ def test_a_new_playlist_that_can_not_be_read_is_unknown(music: FakeMusic) -> Non
             raise OSError
 
     music.before_read = fail
-    assert MusicWriter(music).create(CREATE) is Outcome.UNKNOWN
+    assert MusicWriter(music).create(CREATE, nullcontext()) is Outcome.UNKNOWN
 
 
 # ------------------------------------------------------------------ what came of it
@@ -606,16 +611,78 @@ def test_an_addition_that_was_not_confirmed_stops_the_rest_when_it_shows_up(
     assert [what for _, _, what in music.writes] == ["T1"]
 
 
+def _after_approval(world: World, music: FakeMusic, step: Callable[[str, int], None]) -> None:
+    """Call ``step`` at each read after the approval, with how often this one was made."""
+    seen: list[str] = []
+
+    def read(what: str) -> None:
+        if world.count("log approval"):
+            seen.append(what)
+            step(what, seen.count(what))
+
+    music.before_read = read
+
+
+@pytest.mark.parametrize("seconds, state", [(60, State.EXECUTED), (61, State.EXPIRED)])
+@pytest.mark.parametrize("action, slow", [("add", ("song", 1)), ("create", ("playlists", 2))])
+def test_the_last_reads_count_for_the_age_of_the_approval(
+    world: World, music: FakeMusic, action: str, slow: Any, seconds: int, state: State
+) -> None:
+    """These reads are made by the writer, after the engine has looked at the time."""
+
+    def step(what: str, times: int) -> None:
+        if (what, times) == slow:
+            world.clock.time += seconds
+
+    _after_approval(world, music, step)
+    status = approve(world, action=action)
+    assert status.state is state
+    assert len(music.writes) == (state is State.EXECUTED)
+    if state is State.EXPIRED:
+        assert status.results == () and "Nothing has changed." in status.text
+
+
+@pytest.mark.parametrize("earlier", [Outcome.PRESENT, Outcome.NOT_FOUND])
+def test_tracks_without_a_write_do_not_end_the_age_of_the_approval(
+    world: World, music: FakeMusic, earlier: Outcome
+) -> None:
+    held, song = music.held["P1"], music.songs["T1"]
+
+    def step(what: str, times: int) -> None:
+        if (what, times) == ("song", 1):
+            if earlier is Outcome.PRESENT:
+                held.append("T1")
+            else:
+                del music.songs["T1"]
+        elif (what, times) == ("song", 2):  # as it was: only the time is in the way
+            music.songs["T1"] = song
+            held[:] = ["OLD1", "OLD2"]
+            world.clock.time += 61
+
+    _after_approval(world, music, step)
+    assert approve(world, track="T1,T2").state is State.EXPIRED
+    assert music.writes == [] and held == ["OLD1", "OLD2"]
+
+
+def test_a_change_that_has_begun_goes_on_after_that_age(world: World, music: FakeMusic) -> None:
+    def later() -> None:
+        world.clock.time += 61
+
+    music.before_write = later
+    status = approve(world, track="T1,T2")
+    assert outcomes(status) == [Outcome.ADDED, Outcome.ADDED] and len(music.writes) == 2
+
+
 def test_a_new_approval_starts_from_its_own_record(music: FakeMusic) -> None:
     """The writer forgets what it added for an earlier operation, also for an equal one."""
     writer = MusicWriter(music)
     for _ in range(2):
-        assert writer.add(adding(track(1)), track(1)) is Outcome.ADDED
+        assert writer.add(adding(track(1)), track(1), nullcontext()) is Outcome.ADDED
         music.held["P1"].remove("T1")
 
 
 def _one(music: FakeMusic) -> Outcome:
-    return MusicWriter(music).add(adding(track(1)), track(1))
+    return MusicWriter(music).add(adding(track(1)), track(1), nullcontext())
 
 
 def _stand_in(music: FakeMusic) -> None:
@@ -716,19 +783,16 @@ def test_the_preview_is_the_text_of_the_window(world: World) -> None:
     assert not any("This window" in line for line in lines)
 
 
-def test_the_shipped_port_refuses_everything() -> None:
+def test_the_port_that_stands_in_refuses_everything() -> None:
     music = confirm_dialog.NoMusic()
     calls: list[Callable[[], Any]] = [
         music.playlists,
         lambda: music.track_ids("P1"),
         lambda: music.song("T1"),
-        lambda: music.create("New list", ""),
-        lambda: music.add("P1", "T1"),
+        lambda: music.create("New list", "", nullcontext()),
+        lambda: music.add("P1", "T1", nullcontext()),
     ]
     for call in calls:
         with pytest.raises(confirm_dialog.NotConnected):
             call()
-    parts = confirm_dialog.production_parts()
-    assert type(parts.music) is confirm_dialog.NoMusic
-    assert type(parts.library) is confirm_dialog.NoLibrary
-    assert type(parts.writer) is confirm_dialog.NoWriter
+    assert music.settled() is True

@@ -6,8 +6,8 @@ reads before and after every write, and never removes anything. Neither adds a s
 library: a request with a song from outside it is refused as a whole. Between the two stands the
 approval of ``confirmation`` (docs/adr/0002-write-confirmation.md).
 
-``Music`` is the only way to Apple Music from here. The server that ships has none:
-``confirm_dialog.production_parts`` passes one that refuses, so only tests get past it.
+``Music`` is the only way to Apple Music from here. ``music_app`` has the real one, which
+``confirm_dialog.production_parts`` passes to a server started for confirmed writes.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Final, Optional, Protocol
+from typing import Any, ContextManager, Final, Optional, Protocol
 
 from .confirmation import (
     MAX_TRACKS,
@@ -30,6 +30,7 @@ from .confirmation import (
     Outcome,
     Playlist,
     Route,
+    TooLate,
     Track,
     clean_text,
     compare_form,
@@ -129,6 +130,10 @@ class NotWritten(Exception):
     """A write was refused before it had any effect. Any other error leaves that open."""
 
 
+class NoAnswer(RuntimeError):
+    """Apple Music gave no answer that can be used. After a write, it may have been made."""
+
+
 class Music(Protocol):
     """Apple Music, as far as these two changes need it. A read that fails raises.
 
@@ -148,11 +153,14 @@ class Music(Protocol):
         ``Song.id`` can differ from the ID that was asked. The caller has to compare them.
         """
 
-    def create(self, name: str, description: str) -> str:
-        """Create an empty playlist, one time. Returns its ID."""
+    def create(self, name: str, description: str, start: ContextManager[None]) -> str:
+        """Create an empty playlist, one time. Returns its ID. ``start``: see ``Writer``."""
 
-    def add(self, playlist_id: str, song_id: str) -> None:
+    def add(self, playlist_id: str, song_id: str, start: ContextManager[None]) -> None:
         """Add one song of the library to the end of a playlist, one time, with Music.app."""
+
+    def settled(self) -> bool:
+        """Whether everything that it started is known to have ended. Never waits."""
 
 
 def _is_id(value: object) -> bool:
@@ -426,7 +434,7 @@ class MusicWriter:
         self._current: Optional[AddTracks] = None
         self._added: tuple[str, ...] = ()
 
-    def create(self, operation: CreatePlaylist) -> Outcome:
+    def create(self, operation: CreatePlaylist, start: ContextManager[None]) -> Outcome:
         """Create the playlist, unless its name was taken in the meantime."""
         try:
             if self._library.same_name(operation.name) != 0:
@@ -436,7 +444,9 @@ class MusicWriter:
         made: Optional[str] = None
         refused = False
         try:
-            made = self._music.create(operation.name, operation.description)
+            made = self._music.create(operation.name, operation.description, start)
+        except TooLate:
+            raise
         except NotWritten:
             refused = True
         except Exception:  # noqa: BLE001 - it may exist all the same: the read below tells
@@ -456,7 +466,7 @@ class MusicWriter:
             return Outcome.UNKNOWN
         return Outcome.CREATED if exact else Outcome.UNKNOWN
 
-    def add(self, operation: AddTracks, track: Track) -> Outcome:
+    def add(self, operation: AddTracks, track: Track, start: ContextManager[None]) -> Outcome:
         """Add one of the approved tracks, unless it or the playlist changed."""
         if operation is not self._current:  # an equal one is still another approval
             self._current, self._added = operation, ()
@@ -468,7 +478,9 @@ class MusicWriter:
             return stop
         refused = False
         try:
-            self._music.add(operation.playlist.id, track.id)
+            self._music.add(operation.playlist.id, track.id, start)
+        except TooLate:
+            raise
         except NotWritten:
             refused = True
         except Exception:  # noqa: BLE001 - it may be there all the same: the read below tells
@@ -487,6 +499,10 @@ class MusicWriter:
             return Outcome.UNKNOWN
         self._added += (track.id,)
         return Outcome.ADDED
+
+    def settled(self) -> bool:
+        """Whether every program that it started is known to have ended."""
+        return self._music.settled()
 
     def _reason_to_stop(self, operation: AddTracks, track: Track) -> Optional[Outcome]:
         """Compare the track and the playlist with what was approved, before the write."""

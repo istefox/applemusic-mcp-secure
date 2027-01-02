@@ -25,7 +25,7 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Final, Optional, Protocol, Union
+from typing import ContextManager, Final, Optional, Protocol, Union
 
 from . import paths
 
@@ -534,19 +534,59 @@ class Library(Protocol):
         """Count the playlists that have this name."""
 
 
+class TooLate(Exception):
+    """The approval is too old for the first write, which was not started."""
+
+
+class FirstWrite:
+    """Keeps the start of the first write within ``APPROVAL_AGE`` of the approval.
+
+    A writer reads the library again before it writes, and that can take long. So the check
+    of the engine, before it calls the writer, is not enough: the writer enters this around
+    the one statement that starts a write, with nothing slow in between.
+    """
+
+    def __init__(self, clock: Clock, approved_at: float) -> None:
+        """Measure from ``approved_at``, with the clock that read it."""
+        self._clock = clock
+        self._approved_at = approved_at
+        self._begun = False
+        self.expired = False
+
+    def __enter__(self) -> None:
+        """Let a write start.
+
+        Raises:
+            TooLate: It would be the first one, and it comes too late.
+        """
+        if not self._begun and self._clock.now() - self._approved_at > APPROVAL_AGE:
+            self.expired = True
+            raise TooLate()
+
+    def __exit__(self, kind: object, error: object, trace: object) -> None:
+        """Remember a write that started. One that could not start leaves the limit on."""
+        if kind is None:
+            self._begun = True
+
+
 class Writer(Protocol):
     """Makes one change, one time. Raising means that the result is unknown.
 
     The engine can't interrupt a call, and holds the lock of this Mac user until it
     returns. So a real writer has to give every call a time limit. When the limit
     passes it ends the program or the connection that it started, and raises.
+
+    It enters ``start`` around the statement that starts the write, and lets ``TooLate`` pass.
     """
 
-    def create(self, operation: CreatePlaylist) -> Outcome:
+    def create(self, operation: CreatePlaylist, start: ContextManager[None]) -> Outcome:
         """Create the playlist."""
 
-    def add(self, operation: AddTracks, track: Track) -> Outcome:
+    def add(self, operation: AddTracks, track: Track, start: ContextManager[None]) -> Outcome:
         """Add one of the tracks of the operation, by its ID and its route."""
+
+    def settled(self) -> bool:
+        """Whether everything that it started is known to have ended. Never waits."""
 
 
 class Audit(Protocol):
@@ -1093,10 +1133,27 @@ class Engine:
                 except BaseException:  # noqa: BLE001 - the effects stay, the caller is told
                     status = replace(status, audit_failed=True)
             # First the lock: who sees the end can ask for the next window at once.
-            with contextlib.suppress(OSError):
-                os.close(lock)
+            settled = self._settled()
+            if settled:
+                with contextlib.suppress(OSError):
+                    os.close(lock)
             with self._news:
                 self._end(job, status)
+            if not settled:
+                # The caller has its result, but a program of this operation may still be
+                # there. No server of this user gets the lock before it is known to be gone.
+                # ``close`` doesn't wait for this: the lock then ends with the process.
+                while not self._settled():
+                    with self._news:
+                        self._clock.wait(self._news, TICK)
+                with contextlib.suppress(OSError):
+                    os.close(lock)
+
+    def _settled(self) -> bool:
+        try:
+            return self._writer.settled() is True
+        except Exception:  # noqa: BLE001 - what is not known to have ended still runs
+            return False
 
     def _before_window(self, job: _Job) -> HostState:
         """Everything that has to hold before a person is asked.
@@ -1220,8 +1277,13 @@ class Engine:
         self._compare(job)
 
     def _write(self, job: _Job, approved_at: float) -> None:
-        """Write the items of the record, each at most once."""
+        """Write the items of the record, each at most once.
+
+        Raises:
+            _Stop: The approval was withdrawn or too old before the first write started.
+        """
         items = job.items()
+        first = FirstWrite(self._clock, approved_at)
         begun = 0.0
         for place, track in enumerate(items):
             # A cancellation comes either before this block, and nothing more is
@@ -1240,17 +1302,22 @@ class Engine:
                     return
                 # Unknown until the writer says otherwise, also if this thread dies.
                 job.outcomes[place] = Outcome.UNKNOWN
-            outcome = self._write_one(job.record, track)
+            outcome = self._write_one(job.record, track, first)
             with self._news:
-                job.outcomes[place] = outcome
+                job.outcomes[place] = Outcome.NOT_ATTEMPTED if first.expired else outcome
+                if first.expired:
+                    if set(job.outcomes) & {Outcome.ADDED, Outcome.CREATED, Outcome.UNKNOWN}:
+                        return  # no write of ours, but "nothing has changed" is not certain
+                    job.outcomes = []
+                    raise _Stop(State.EXPIRED)
 
-    def _write_one(self, record: Operation, track: Optional[Track]) -> Outcome:
+    def _write_one(self, record: Operation, track: Optional[Track], first: FirstWrite) -> Outcome:
         try:
             if isinstance(record, CreatePlaylist):
-                outcome, impossible = self._writer.create(record), Outcome.ADDED
+                outcome, impossible = self._writer.create(record, first), Outcome.ADDED
             else:
                 assert track is not None
-                outcome, impossible = self._writer.add(record, track), Outcome.CREATED
+                outcome, impossible = self._writer.add(record, track, first), Outcome.CREATED
         except Exception:  # noqa: BLE001 - it may have been written before it failed
             return Outcome.UNKNOWN
         if not isinstance(outcome, Outcome) or outcome in (impossible, Outcome.NOT_ATTEMPTED):

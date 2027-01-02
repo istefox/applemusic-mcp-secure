@@ -314,11 +314,11 @@ def engine():
     Path(facts).write_text(json.dumps(ids))
     return made
 
-def add_one(playlist_id, song_id):
+def add_one(playlist_id, song_id, start):
     # On disk at once: a client may end the process before it has closed.
     with open(written, "a") as log:
         log.write(song_id + "\\n")
-    return write(playlist_id, song_id)
+    return write(playlist_id, song_id, start)
 
 world.engine, music.add = engine, add_one
 sys.addaudithook(guard)

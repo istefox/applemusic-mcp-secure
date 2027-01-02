@@ -12,7 +12,7 @@ It is a fork of [applemusic-mcp](https://github.com/epheterson/applemusic-mcp) b
 
 ## Read-only in this fork
 
-The server runs only the actions that it classifies as reads. Everything else is refused before it starts, at every level and whatever preferences are saved: editing playlists or the library, ratings, playback and queue control, exports, new snapshots, changing settings, signing in or out.
+Unless you start it in [write mode](docs/configuration.md#write-mode), the server runs only the actions that it classifies as reads. Everything else is refused before it starts, at every level and whatever preferences are saved: editing playlists or the library, ratings, playback and queue control, exports, new snapshots, changing settings, signing in or out.
 
 - It uses two routes only: Music.app on your Mac and, at level `api`, two official services of Apple.
 - Safari, Chrome and clicking inside apps are disabled, and no setting turns them on. The Up Next queue could be read only in a browser, so the `queue` tool is not offered.

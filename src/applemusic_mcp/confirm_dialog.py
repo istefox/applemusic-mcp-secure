@@ -4,11 +4,14 @@
 window, the process that draws it, the reads of the session and of the hosting app, the
 clock and the audit log. Only a server started with the option for confirmed writes loads it.
 
-The library and the writer here refuse everything: no change to Apple Music is connected.
+``production_parts`` connects it to Music.app, through ``music_app`` and only for the two
+changes of ``playlist_changes``. The classes that refuse everything stand in where no real
+library was passed.
 """
 
 from __future__ import annotations
 
+import atexit
 import ctypes
 import math
 import os
@@ -23,7 +26,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Final, Optional
+from typing import Any, ContextManager, Final, Optional
 
 from . import audit_log, processes
 from .capabilities import Level
@@ -51,7 +54,8 @@ from .confirmation import (
     compare_form,
     host_state,
 )
-from .playlist_changes import Listed, Music, Song
+from .music_app import MusicApp
+from .playlist_changes import Listed, Music, MusicLibrary, MusicWriter, Song
 
 FOLDER_NAME: Final = ".applemusic-mcp-confirm"
 
@@ -511,7 +515,7 @@ class AuditRows:
 
 
 class NotConnected(RuntimeError):
-    """A read or a write of an approved change, which this version does not have."""
+    """A read or a write where no Apple Music was passed."""
 
 
 class NoLibrary:
@@ -529,13 +533,17 @@ class NoLibrary:
 class NoWriter:
     """Stands where the writes will be. It refuses."""
 
-    def create(self, operation: CreatePlaylist) -> Outcome:
+    def create(self, operation: CreatePlaylist, start: ContextManager[None]) -> Outcome:
         """Refuse to create a playlist."""
         raise NotConnected("no change is connected")
 
-    def add(self, operation: AddTracks, track: Track) -> Outcome:
+    def add(self, operation: AddTracks, track: Track, start: ContextManager[None]) -> Outcome:
         """Refuse to add a track."""
         raise NotConnected("no change is connected")
+
+    def settled(self) -> bool:
+        """Say that nothing runs: nothing is ever started here."""
+        return True
 
 
 class NoMusic:
@@ -553,13 +561,17 @@ class NoMusic:
         """Refuse to read a song."""
         raise NotConnected("no change is connected")
 
-    def create(self, name: str, description: str) -> str:
+    def create(self, name: str, description: str, start: ContextManager[None]) -> str:
         """Refuse to create a playlist."""
         raise NotConnected("no change is connected")
 
-    def add(self, playlist_id: str, song_id: str) -> None:
+    def add(self, playlist_id: str, song_id: str, start: ContextManager[None]) -> None:
         """Refuse to add a song."""
         raise NotConnected("no change is connected")
+
+    def settled(self) -> bool:
+        """Say that nothing runs: nothing is ever started here."""
+        return True
 
 
 @dataclass(frozen=True)
@@ -591,7 +603,7 @@ class Parts:
 
 
 def production_parts() -> Parts:
-    """Return the real parts. Nothing of macOS is loaded before it is used.
+    """Return the real parts. Nothing of macOS is loaded, and nothing started, before it is used.
 
     The folder is in the home of the account as macOS knows it, not in ``HOME``: every
     server of this user has to find the same lock.
@@ -603,15 +615,19 @@ def production_parts() -> Parts:
             loaded.append(Mac())
         return loaded[0]
 
+    music = MusicApp()
+    # The last one registered runs first: ``server.main`` registers ``Engine.close`` after this,
+    # so the track in progress gets its time before the program that writes it is ended.
+    atexit.register(music.stop)
     return Parts(
         channel=DialogChannel(lambda: mac().display_height()),
         checks=MacChecks(mac, processes.read_host_permissions),
         clock=SystemClock(),
-        library=NoLibrary(),
-        writer=NoWriter(),
+        library=MusicLibrary(music),
+        writer=MusicWriter(music),
         audit=AuditRows(),
         folder=Path(pwd.getpwuid(os.getuid()).pw_dir) / FOLDER_NAME,
-        music=NoMusic(),
+        music=music,
     )
 
 

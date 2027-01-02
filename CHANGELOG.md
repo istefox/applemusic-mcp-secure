@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Requests in write mode**: `playlist` with `create` and `add` prepares a change and returns its preview, with exact IDs, for the approval of `operation`. It writes nothing, and this version has no real write connected, so the answer is `unavailable`. The read-only server is the same as before. See [ADR 0002](docs/adr/0002-write-confirmation.md).
+- **Write mode can create a playlist and add tracks**: `playlist` with `create` and `add` prepares a change and returns its preview, with exact IDs. After you approve it in the window of `operation`, Music.app makes it. Only a server started with `serve --allow-writes` can do this. It never deletes or replaces anything, and a write that gets no answer is reported as `unknown` and not repeated. The read-only server is the same as before. See [ADR 0002](docs/adr/0002-write-confirmation.md).
 - **`tests/test_documentation.py`** compares the guides, the examples and the skill with the program.
 
 ### Fixed

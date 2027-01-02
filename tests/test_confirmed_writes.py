@@ -784,11 +784,11 @@ def test_the_same_request_is_refused_without_the_mode(
 
 
 @pytest.mark.parametrize("connected", [False, True])
-def test_the_server_that_ships_prepares_nothing(
+def test_a_server_without_apple_music_prepares_nothing(
     monkeypatch: pytest.MonkeyPatch, write_mode: None, world: World, connected: bool
 ) -> None:
-    shipped = playlist_changes.Preparer(confirm_dialog.NoMusic(), world.engine())
-    monkeypatch.setattr(server, "_preparer", shipped if connected else None)
+    refusing = playlist_changes.Preparer(confirm_dialog.NoMusic(), world.engine())
+    monkeypatch.setattr(server, "_preparer", refusing if connected else None)
     for arguments in (
         {"action": "create", "name": "New list"},
         {"action": "create", "name": "New list", "dry_run": True},

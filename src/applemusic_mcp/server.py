@@ -1162,7 +1162,7 @@ def _prepare_change(arguments: dict[str, Any]) -> str:
     """
     # Not at the top: a read-only server does not load the code of the approvals.
     from .confirm_dialog import NotConnected, preview_lines
-    from .playlist_changes import Declined
+    from .playlist_changes import Declined, NoAnswer
 
     if _preparer is None:
         return safe_output.failure("unavailable")
@@ -1170,7 +1170,7 @@ def _prepare_change(arguments: dict[str, Any]) -> str:
         ready = _preparer.prepare(arguments)
     except Declined as no:
         return safe_output.change_answer(no.text, no.rows, code=no.code)
-    except NotConnected as e:
+    except (NotConnected, NoAnswer) as e:
         log.info("%s", redaction.safe_text(e))
         return safe_output.failure("unavailable")
     return safe_output.change_answer(

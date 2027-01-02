@@ -30,15 +30,15 @@ Your personal data online (recently played, recommendations, the library without
 
 ## Write mode
 
-**This version can't change your music, in write mode either.** The option is there to develop and check the approval: the part that would read and write Apple Music for a change isn't connected, so a request to create a playlist or to add tracks answers `unavailable`. Leave it out of your client's config. The design is in [ADR 0002](adr/0002-write-confirmation.md).
+**In write mode this server can create a playlist and add tracks to one, after you approve each change in a window on this Mac.** It can't delete, rename, reorder or replace anything. It is new and was tested only with simulated programs, so leave it out of your client's config unless you want to try it. Read [what it doesn't protect against](../SECURITY.md#write-mode) first. The design is in [ADR 0002](adr/0002-write-confirmation.md).
 
 - Only `serve --allow-writes`, written in full, turns it on. No variable, preference or tool call does.
 - It needs macOS and the level `music`. With another level the server doesn't start.
 - It adds one tool, `operation`, which asks for the approval of a prepared change, follows it or withdraws it. Every other tool still only reads.
-- `playlist` also takes `create` (`name`, `description`) and `add` (`playlist`, `track`). They would only prepare a change and return its preview with an ID for `operation`; with `dry_run=True`, the preview alone. Any other option that would change the result is refused. `track` takes exact IDs, 25 at most. A track that is not in the library refuses the whole request, whatever `auto_add` says.
-- Each change would open a window on this Mac with the complete list. Only `Approve` in that window counts, never a word in the chat. Without an answer it closes after 2 minutes and nothing changes.
+- `playlist` also takes `create` (`name`, `description`) and `add` (`playlist`, `track`). They only prepare a change and return its preview with an ID for `operation`; with `dry_run=True`, the preview alone. Any other option that would change the result is refused. `track` takes exact IDs, 25 at most. A track that is not in the library refuses the whole request, whatever `auto_add` says. A playlist whose name is already used is not created. Tracks go only into a normal playlist of yours: not a smart one, a folder, a built-in one or one added from Apple Music.
+- Each change opens a window on this Mac with the complete list. Only `Approve` in that window counts, never a word in the chat. Without an answer it closes after 2 minutes and nothing changes.
 - In the window, click `Cancel` or press `Return` to refuse: `Return` presses `Cancel` also when `Approve` has the focus ring. `Space` presses the button that has the focus. What `Esc` does is still to be checked on a real Mac, so don't count on it.
-- A prepared change is made once. Asking again after it was made is refused, and `status` still tells the result. When the server refuses, the answer has a short code in `reason`, next to the state.
+- A prepared change is made once. Asking again after it was made is refused, and `status` still tells the result. If Music.app doesn't answer within 20 seconds, the server stops waiting and doesn't try again. A result of `unknown` means that the change may have been made: look in Music.app before you ask again. If the program that asked Music.app can't be ended, further changes are answered with "busy" until it is gone. When the server refuses, the answer has a short code in `reason`, next to the state.
 - If the app that runs the server has the macOS permission to control the interface, a program could press the button for you. The server then says so on its error output at startup, and the window says so too. If the permission can't be read, the server doesn't start.
 - While it runs, this server can't delete a stored credential or the browser profile. `logout` and `reset` in the terminal still can.
 
@@ -52,7 +52,7 @@ Your personal data online (recently played, recommendations, the library without
 | Accessibility | UI search via ui_search_catalog and _post_mouse | Accessibility and System Events Automation | No | Off, reads require no clicks |
 | Safari | safari and safari_player JavaScript | Safari Automation and JavaScript setting | No | Off under ADR 0001 |
 | Chrome and Playwright | browser._cli_signin and musickit_js | Browser process and profile | No | Off under ADR 0001, no profile access |
-| AppleScript | run_applescript for native queries | Same Music grant | Yes | On for reviewed Music read templates only |
+| AppleScript | run_applescript for native queries | Same Music grant | Yes | On for reviewed Music read templates only. Write mode adds constant scripts that create a playlist or add a track after your approval |
 | External processes | Execute those templates via run_applescript | Execute /usr/bin/osascript | Yes | Only this helper, no launcher or installer needed |
 | Files | paths.config_dir, TrackCache, audit_log | App-owned state under the user account | Yes for persisted state | Bounded local access for preferences, cache and permitted records |
 | Public network | _resolve_catalog_track_itunes for public search | api, no credentials | No | Off to keep local mode offline |
@@ -144,7 +144,7 @@ These are the commands of the launcher. `-h` or `--help` works on each one. With
 |---|---|---|
 | `serve` | `--level` | Starts the server at level `music` or `api`. Your client runs this |
 | `serve` | `--allow-ui` | Refused: the server doesn't start |
-| `serve` | `--allow-writes` | Starts in [write mode](#write-mode), which can't change anything yet. Without it the server is read-only |
+| `serve` | `--allow-writes` | Starts in [write mode](#write-mode), where it can create a playlist or add tracks after you approve. Without it the server is read-only |
 | `import-key` | `path` | The full path of the `.p8` file, in quotes, or `-` to read the key from standard input. A path that starts in the current folder is not found |
 | `import-key` | `--team-id`, `--key-id` | The two IDs of the key. Without them the command asks. With `-` both are needed |
 | `login`, `signin` | `--dev`, `--safari`, `--chrome`, `--port` | The command isn't available in this version, and refuses its old options too |
