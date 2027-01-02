@@ -482,7 +482,12 @@ def test_a_request_that_the_client_drops_closes_the_window(
     opened, go_on = holding(world, "open")
     operation_id = prepared(ask)
     _give_up(app, "request_approval", operation_id, opened)
+    engine = ask.engine  # type: ignore[attr-defined]
+    job = engine._jobs[operation_id]
     go_on.set()
+    # ``status`` returns at the first change, which can be the one to ``awaiting_user``.
+    with engine._news:
+        assert engine._news.wait_for(lambda: job.final is not None, 20)
     answer = ask(action="status", operation_id=operation_id)
     assert answer["data"]["items"] == [{"type": "operation", "state": "cancelled"}]
     assert world.written == [] and world.count("close") == 1
