@@ -913,11 +913,22 @@ def test_an_approval_writes_what_the_window_showed(world: World, warned: bool) -
     assert "host_state" not in shown and state.value not in shown
 
 
-def test_the_log_has_one_outcome_for_each_approved_track(world: World) -> None:
-    status = world.run(add(track(1), skipped=(track(9),)))
-    assert [key for key, _ in status.results] == ["T1", "T9"]
+def test_the_log_has_one_outcome_for_each_approved_track(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With names off. The log keeps only IDs of a form that Apple Music uses."""
+    monkeypatch.delenv(audit_log.NAMES_ENV, raising=False)
+    first, second, there = (track(n, id=f"i.FakeTrack{n}") for n in (1, 2, 3))
+    given = {first.id: Outcome.ADDED, second.id: Outcome.FAILED}
+    monkeypatch.setattr(world, "add", lambda operation, item: given[item.id])
+
+    status = world.run(add(first, second, skipped=(there,)))
+
+    assert status.state is State.PARTIAL
+    assert status.results == (*given.items(), (there.id, Outcome.PRESENT))
     details = log_rows()[-1]["details"]
-    assert (details["track_ids"], details["approval_outcomes"]) == (["T1"], ["added"])
+    assert details["track_ids"] == ["i.FakeTrack1", "i.FakeTrack2"]
+    assert details["approval_outcomes"] == ["added", "failed"]
 
 
 def _sleep(world: World) -> None:
