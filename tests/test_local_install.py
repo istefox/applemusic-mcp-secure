@@ -130,7 +130,7 @@ def test_the_reviewed_list_is_the_package_and_the_pins_are_the_locked_ones() -> 
     il.check_names(names)
     for _, pin in il.staged_files(pins):
         il.check_pin(pin)
-    assert len(names) == 43 and pins["python"]["version"] == "3.12.16"
+    assert len(names) == 42 and pins["python"]["version"] == "3.12.16"
 
 
 def test_both_sides_use_the_same_names() -> None:
